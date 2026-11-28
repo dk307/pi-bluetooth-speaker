@@ -490,11 +490,18 @@ pub async fn run_bt_active_device_watcher(conn: Connection, cmd_tx: mpsc::Sender
         backoff = Duration::from_millis(500);
 
         // Initial read on startup (or if state changed across a reconnect).
-        let initial = read_bt_active(&proxy).await;
-        if last_emitted != Some(initial) {
-            last_emitted = Some(initial);
-            if send_bt_active(&cmd_tx, initial).await.is_err() {
-                return;
+        // Ignore transient D-Bus errors (e.g. bt-manager still starting) rather
+        // than masking them as `false` and releasing an active BT slot.
+        match read_bt_active(&proxy).await {
+            Ok(initial) if last_emitted != Some(initial) => {
+                last_emitted = Some(initial);
+                if send_bt_active(&cmd_tx, initial).await.is_err() {
+                    return;
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                debug!(error = %e, "bt-manager ActiveDevice initial read failed; awaiting signal");
             }
         }
 
@@ -545,12 +552,8 @@ pub async fn run_bt_active_device_watcher(conn: Connection, cmd_tx: mpsc::Sender
 }
 
 /// Reads whether `bt-manager` currently reports a non-empty `ActiveDevice`.
-async fn read_bt_active(proxy: &BluetoothIfaceProxy<'_>) -> bool {
-    proxy
-        .active_device()
-        .await
-        .map(|s| !s.is_empty())
-        .unwrap_or(false)
+async fn read_bt_active(proxy: &BluetoothIfaceProxy<'_>) -> zbus::Result<bool> {
+    proxy.active_device().await.map(|s| !s.is_empty())
 }
 
 /// Sends a [`SourceCommandKind::BluetoothActiveDevice`] update.
