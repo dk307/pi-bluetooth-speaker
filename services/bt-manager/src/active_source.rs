@@ -34,6 +34,14 @@ const RECONNECT_BACKOFF_MAX: Duration = Duration::from_secs(30);
 /// A2DP writer (`AVDTP_SUSPEND`) before parking a lingering writer.
 const SETTLE_DEADLINE: Duration = Duration::from_secs(6);
 
+/// PDF `T_retry`: delay before the single AVRCP `Pause` retry, sent only if the
+/// player is still reporting `playing` and the handoff epoch is unchanged.
+const PAUSE_RETRY_DELAY: Duration = Duration::from_millis(1000);
+
+/// PDF `T_resume_debounce`: how long a `paused|stopped -> playing` status must
+/// hold before it is treated as a genuine resume (filters transient flaps).
+const RESUME_DEBOUNCE: Duration = Duration::from_millis(200);
+
 /// The four Bluetooth handoff states from the PDF state machine.
 ///
 /// `Active` is the only state that owns the audio slot. `Draining`, `Idle`, and
@@ -79,10 +87,10 @@ struct PcmEntry {
 #[derive(Debug, Default)]
 pub struct ActiveSourceState {
     pcms: HashMap<Box<str>, PcmEntry>,
-    active: Option<BtAddress>,
     paused_shutout: HashSet<BtAddress>,
     player_playing: HashMap<BtAddress, bool>,
-    /// Single owner of the handoff state machine (shared with the D-Bus layer).
+    /// Single owner of the active device and handoff state machine (shared with
+    /// the D-Bus layer).
     shared: SharedActiveSource,
     seq: u64,
 }
@@ -105,8 +113,8 @@ impl ActiveSourceState {
 
     /// Returns the currently active device, if any.
     #[must_use]
-    pub const fn active(&self) -> Option<BtAddress> {
-        self.active
+    pub fn active(&self) -> Option<BtAddress> {
+        self.shared.get()
     }
 
     /// Returns the current handoff state.
@@ -125,12 +133,12 @@ impl ActiveSourceState {
         &mut self,
         entries: impl IntoIterator<Item = (&'a str, bool)>,
     ) -> ArbiterOutcome {
-        let prev = self.active;
+        let prev = self.shared.get();
         self.pcms.clear();
         self.paused_shutout.clear();
         self.player_playing.clear();
         self.shared.mark_idle();
-        self.active = None;
+        self.shared.set(None);
 
         let mut running_addrs: Vec<(&str, BtAddress)> = Vec::new();
         for (path, running) in entries {
@@ -161,16 +169,17 @@ impl ActiveSourceState {
                 "Multiple A2DP PCMs already running on arbiter seed; picking first"
             );
         }
-        self.active = running_addrs.first().map(|(_, addr)| *addr);
-        if self.active.is_some() {
+        self.shared
+            .set(running_addrs.first().map(|(_, addr)| *addr));
+        if self.shared.get().is_some() {
             self.shared.mark_active();
         }
 
-        let active_changed = (self.active != prev).then_some(self.active);
+        let active_changed = (self.shared.get() != prev).then_some(self.shared.get());
         let pause_device = running_addrs
             .iter()
             .map(|(_, addr)| *addr)
-            .find(|addr| Some(*addr) != self.active);
+            .find(|addr| Some(*addr) != self.shared.get());
         if let Some(addr) = pause_device {
             self.paused_shutout.insert(addr);
         }
@@ -186,6 +195,11 @@ impl ActiveSourceState {
     /// A `paused`/`stopped` -> `playing` transition is the PDF resume trigger:
     /// it re-arms a parked/draining device and promotes it back to `Active`
     /// (cancelling any in-flight handoff for that device).
+    ///
+    /// Always reports `active_changed: Some(Some(device))` on a genuine resume,
+    /// even when the device was already the recorded active source: the DSP route
+    /// was switched to MPD during the handoff, so audio-manager needs the signal
+    /// to reclaim the route and pause MPD. (Callers debounce the raw status edge.)
     pub fn on_player_status_changed(&mut self, device: BtAddress, playing: bool) -> ArbiterOutcome {
         self.player_playing.insert(device, playing);
         if !playing {
@@ -196,11 +210,9 @@ impl ActiveSourceState {
         // Resume trigger (single owner: SharedActiveSource): promote a
         // parked/draining device back to Active, cancelling the handoff.
         if self.shared.on_resume(device) {
-            let changed = self.active != Some(device);
-            self.active = Some(device);
             tracing::info!(device = %device, "Parked Bluetooth source resumed; promoted to active");
             return ArbiterOutcome {
-                active_changed: changed.then_some(Some(device)),
+                active_changed: Some(Some(device)),
                 pause_device: None,
             };
         }
@@ -274,7 +286,7 @@ impl ActiveSourceState {
         if !self.pcms.values().any(|e| e.address == removed.address) {
             self.player_playing.remove(&removed.address);
         }
-        if self.active == Some(removed.address) && !self.has_running_pcm(removed.address) {
+        if self.shared.get() == Some(removed.address) && !self.has_running_pcm(removed.address) {
             return self.promote_next_running();
         }
         ArbiterOutcome::default()
@@ -307,9 +319,9 @@ impl ActiveSourceState {
                 return ArbiterOutcome::default();
             }
 
-            match self.active {
+            match self.shared.get() {
                 None => {
-                    self.active = Some(address);
+                    self.shared.set(Some(address));
                     self.paused_shutout.remove(&address);
                     self.shared.mark_active();
                     tracing::info!(device = %address, "Active Bluetooth source acquired");
@@ -325,7 +337,7 @@ impl ActiveSourceState {
                     // A genuinely new player must not be shut out behind it, so
                     // hand over and park the stale writer (never
                     // DisconnectProfile, which would drop the ACL).
-                    self.active = Some(address);
+                    self.shared.set(Some(address));
                     self.paused_shutout.remove(&address);
                     self.shared.mark_active();
                     tracing::info!(
@@ -357,7 +369,7 @@ impl ActiveSourceState {
             // The writer stopped: the device is no longer a shut-out active
             // stream, so clear its mark and allow a fresh re-pause next time.
             self.paused_shutout.remove(&address);
-            if self.active == Some(address) && !self.has_running_pcm(address) {
+            if self.shared.get() == Some(address) && !self.has_running_pcm(address) {
                 return self.promote_next_running();
             }
             ArbiterOutcome::default()
@@ -375,8 +387,8 @@ impl ActiveSourceState {
         // deterministic lexicographic path order.
         next.sort_by(|(pa, ea), (pb, eb)| eb.delay_seq.cmp(&ea.delay_seq).then_with(|| pa.cmp(pb)));
         let new_active = next.first().map(|(_, e)| e.address);
-        let prev = self.active;
-        self.active = new_active;
+        let prev = self.shared.get();
+        self.shared.set(new_active);
         if let Some(addr) = new_active {
             self.paused_shutout.remove(&addr);
             self.shared.mark_active();
@@ -619,6 +631,16 @@ impl ActiveSourceIface {
         // writer if it lingers past the deadline). Never DisconnectProfile.
         let epoch = self.shared.begin_handoff(device);
         pause_remote_player(conn, device).await;
+        // PDF step 2: one retry Pause at `T_retry` if the player is still
+        // `playing` and the epoch is unchanged (catches apps that drop a
+        // pass-through Pause during track buffering).
+        spawn_pause_retry(
+            conn.clone(),
+            self.shared.clone(),
+            device,
+            epoch,
+            PAUSE_RETRY_DELAY,
+        );
         let handle = spawn_settle_watcher(
             conn.clone(),
             self.shared.clone(),
@@ -826,9 +848,24 @@ async fn drive_arbiter_streams(
     ctx: &ArbiterCtx<'_>,
     mut streams: ArbiterStreams,
 ) {
+    // PDF `T_resume_debounce`: a `paused|stopped -> playing` edge for the
+    // handoff device is held for `RESUME_DEBOUNCE` before promoting, so a
+    // transient status flap cannot steal the slot back from MPD.
+    let mut pending_resume: Option<(BtAddress, tokio::time::Instant)> = None;
     loop {
         tokio::select! {
             biased;
+            () = async {
+                match pending_resume {
+                    Some((_, deadline)) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            }, if pending_resume.is_some() => {
+                if let Some((addr, _)) = pending_resume.take() {
+                    let outcome = state.on_player_status_changed(addr, true);
+                    apply_outcome(outcome, ctx).await;
+                }
+            }
             msg = streams.added.next() => {
                 let Some(Ok(msg)) = msg else { break; };
                 if let Ok((path, ifaces)) = msg.body().deserialize::<(OwnedObjectPath, DbusIfaces)>()
@@ -874,9 +911,24 @@ async fn drive_arbiter_streams(
                     && iface.as_ref() == "org.bluez.MediaPlayer1"
                     && let Some(status) = changed.get("Status").and_then(|v| <&str>::try_from(v).ok())
                 {
-                    let outcome =
-                        state.on_player_status_changed(addr, status.eq_ignore_ascii_case("playing"));
-                    apply_outcome(outcome, ctx).await;
+                    let playing = status.eq_ignore_ascii_case("playing");
+                    let is_handoff_resume = playing
+                        && ctx.shared.handoff_device() == Some(addr)
+                        && matches!(
+                            ctx.shared.handoff(),
+                            BtHandoffState::Draining | BtHandoffState::ParkedRunning
+                        );
+                    if is_handoff_resume {
+                        // Hold the edge; the timer branch promotes if it persists.
+                        pending_resume = Some((addr, tokio::time::Instant::now() + RESUME_DEBOUNCE));
+                    } else {
+                        // A flap back to paused/stopped cancels a pending resume.
+                        if !playing && pending_resume.is_some_and(|(d, _)| d == addr) {
+                            pending_resume = None;
+                        }
+                        let outcome = state.on_player_status_changed(addr, playing);
+                        apply_outcome(outcome, ctx).await;
+                    }
                 }
             }
         }
@@ -960,6 +1012,41 @@ pub const fn settle_step(pcm_found: bool, running: bool, deadline_elapsed: bool)
     }
 }
 
+/// Spawns the PDF single Pause retry for `device`'s handoff.
+///
+/// After [`PAUSE_RETRY_DELAY`], if the handoff epoch is unchanged, the handoff
+/// is still `Draining` for `device`, and `MediaPlayer1.Status` still reports
+/// `playing`, issues one more AVRCP `Pause`. A new handoff or a resume bumps the
+/// epoch, so a stale retry can never fire against a fresh session.
+fn spawn_pause_retry(
+    conn: Connection,
+    shared: SharedActiveSource,
+    device: BtAddress,
+    epoch: u64,
+    delay: Duration,
+) {
+    tokio::spawn(async move {
+        tokio::time::sleep(delay).await;
+        if shared.epoch() != epoch
+            || shared.handoff() != BtHandoffState::Draining
+            || shared.handoff_device() != Some(device)
+        {
+            return;
+        }
+        let Some(objects) = fetch_bluez_objects(&conn).await else {
+            return;
+        };
+        let still_playing = DbusClient::player_playing_states(&objects)
+            .into_iter()
+            .find(|(addr, _)| *addr == device)
+            .is_some_and(|(_, playing)| playing);
+        if still_playing {
+            pause_remote_player(&conn, device).await;
+            tracing::info!(%device, "PauseActive: AVRCP Pause retry sent (still playing)");
+        }
+    });
+}
+
 /// Spawns the PDF background settle watcher for `device`'s handoff and returns
 /// its join handle (stored so a subsequent handoff aborts the stale watcher).
 ///
@@ -979,6 +1066,18 @@ fn spawn_settle_watcher(
         let deadline_at = tokio::time::Instant::now() + deadline;
         loop {
             let Ok(objects) = fetch_bluealsa_objects(&conn).await else {
+                // BlueALSA unreachable: still honour the deadline so a persistently
+                // down `bluealsad` cannot strand the handoff in `BT_DRAINING`.
+                if tokio::time::Instant::now() >= deadline_at {
+                    if shared.epoch() == epoch {
+                        shared.park_lingering();
+                        tracing::warn!(
+                            %device,
+                            "Settle watcher: deadline expired while BlueALSA unreachable; BT_PARKED_RUNNING"
+                        );
+                    }
+                    return;
+                }
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 continue;
             };

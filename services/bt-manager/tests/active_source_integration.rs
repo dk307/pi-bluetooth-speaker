@@ -336,9 +336,10 @@ fn pdf_silent_streaming_deadline_park() {
     assert_eq!(out, ArbiterOutcome::default());
     assert_eq!(st.active(), Some(addr_a()));
 
-    // Resume trigger re-arms the handoff back to Active (device already active).
+    // Resume trigger re-arms the handoff back to Active and notifies
+    // audio-manager (active_changed) so it can reclaim the DSP route.
     let out = st.on_player_status_changed(addr_a(), true);
-    assert_eq!(out.active_changed, None);
+    assert_eq!(out.active_changed, Some(Some(addr_a())));
     assert_eq!(st.handoff(), BtHandoffState::Active);
 }
 
@@ -383,9 +384,10 @@ fn pdf_mid_drain_unpause_race() {
     st.begin_handoff(addr_a());
     assert_eq!(st.handoff(), BtHandoffState::Draining);
 
-    // User unpauses mid-drain: handoff re-armed to Active (device already active).
+    // User unpauses mid-drain: handoff re-armed to Active and audio-manager is
+    // notified to reclaim the route (device already active -> still reported).
     let out = st.on_player_status_changed(addr_a(), true);
-    assert_eq!(out.active_changed, None);
+    assert_eq!(out.active_changed, Some(Some(addr_a())));
     assert_eq!(st.handoff(), BtHandoffState::Active);
 }
 
@@ -420,4 +422,37 @@ fn pdf_reconciler_inhibition_parks_not_disconnects() {
     // The handoff path never emits a release (no DisconnectProfile).
     let out = st.on_pcm_running_changed(PCM_A, true);
     assert_eq!(out, ArbiterOutcome::default());
+}
+
+/// M2: a resume always reports `active_changed` so audio-manager can reclaim the
+/// DSP route, even when the resuming device is already the recorded active source.
+#[test]
+fn resume_reports_active_changed_even_when_already_active() {
+    let mut st = ActiveSourceState::new();
+    st.on_pcm_running_changed(PCM_A, true);
+    st.begin_handoff(addr_a());
+    st.park_lingering();
+    assert_eq!(st.active(), Some(addr_a()));
+
+    let out = st.on_player_status_changed(addr_a(), true);
+    assert_eq!(out.active_changed, Some(Some(addr_a())));
+    assert_eq!(out.pause_device, None);
+    assert_eq!(st.handoff(), BtHandoffState::Active);
+}
+
+/// A `playing` status for a device that is not the handoff device must not
+/// promote it or emit a spurious `active_changed` (the debounce/resume path is
+/// gated on the handoff device).
+#[test]
+fn non_handoff_playing_status_does_not_promote() {
+    let mut st = ActiveSourceState::new();
+    st.on_pcm_running_changed(PCM_A, true);
+    st.begin_handoff(addr_a());
+    st.park_lingering();
+
+    // Device B (not the handoff device) reports playing.
+    let out = st.on_player_status_changed(addr_b(), true);
+    assert_eq!(out, ArbiterOutcome::default());
+    assert_eq!(st.active(), Some(addr_a()));
+    assert_eq!(st.handoff(), BtHandoffState::ParkedRunning);
 }
