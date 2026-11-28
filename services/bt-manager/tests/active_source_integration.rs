@@ -491,3 +491,58 @@ fn has_pcm_tracks_presence_for_resume_revalidation() {
     st.on_pcm_removed(PCM_A);
     assert!(!st.has_pcm(addr_a()));
 }
+
+/// Regression: the reported steal-back. After the phone settles to `BT_IDLE`
+/// (paused, writer closed), a bare `PCM Running == true` edge while
+/// `MediaPlayer1.Status` is still `paused` must NOT re-acquire the slot — a
+/// ~3 s Android `AudioFlinger` standby burst (UI click / web audio) reopens A2DP
+/// without touching `MediaPlayer1.Status` and must not steal the route from a
+/// paused MPD. A genuine `paused -> playing` Status edge then promotes.
+#[test]
+fn idle_pcm_reopen_while_paused_does_not_steal_then_resume_promotes() {
+    let mut st = ActiveSourceState::new();
+    // Phone playing.
+    st.on_pcm_running_changed(PCM_A, true);
+    st.on_player_status_changed(addr_a(), true);
+    assert_eq!(st.active(), Some(addr_a()));
+
+    // MPD starts -> handoff; phone pauses and closes its writer -> Idle.
+    st.begin_handoff(addr_a());
+    st.on_player_status_changed(addr_a(), false);
+    st.on_pcm_running_changed(PCM_A, false);
+    st.settle_idle();
+    assert_eq!(st.handoff(), BtHandoffState::Idle);
+    assert_eq!(st.active(), None);
+
+    // Spurious reopen: PCM Running=true but Status still paused -> no acquire.
+    let out = st.on_pcm_running_changed(PCM_A, true);
+    assert_eq!(out, ArbiterOutcome::default());
+    assert_eq!(st.active(), None);
+    assert_eq!(st.handoff(), BtHandoffState::Idle);
+
+    // Genuine unpause: paused -> playing edge promotes and notifies audio-manager.
+    let out = st.on_player_status_changed(addr_a(), true);
+    assert_eq!(out.active_changed, Some(Some(addr_a())));
+    assert_eq!(st.active(), Some(addr_a()));
+    assert_eq!(st.handoff(), BtHandoffState::Active);
+}
+
+/// A genuinely new player (Status `playing`) still takes over from a paused
+/// active device: the `BT_IDLE` gate only blocks paused/stopped reopens.
+#[test]
+fn idle_gate_allows_genuine_playing_device() {
+    let mut st = ActiveSourceState::new();
+    st.on_pcm_running_changed(PCM_A, true);
+    st.on_player_status_changed(addr_a(), true);
+    st.begin_handoff(addr_a());
+    st.on_player_status_changed(addr_a(), false);
+    st.on_pcm_running_changed(PCM_A, false);
+    st.settle_idle();
+    assert_eq!(st.active(), None);
+
+    // Device B genuinely playing -> acquires even from Idle.
+    st.on_player_status_changed(addr_b(), true);
+    let out = st.on_pcm_running_changed(PCM_B, true);
+    assert_eq!(out.active_changed, Some(Some(addr_b())));
+    assert_eq!(st.active(), Some(addr_b()));
+}

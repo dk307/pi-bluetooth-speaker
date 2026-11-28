@@ -236,6 +236,22 @@ impl ActiveSourceState {
                 pause_device: None,
             };
         }
+        // BT_IDLE: a `paused|stopped -> playing` edge while the writer is already
+        // running is a genuine play intent. (The bare PCM reopen that happened
+        // earlier was ignored by `apply_running_transition`, so this Status edge
+        // is what actually re-acquires the slot.)
+        if self.shared.handoff() == BtHandoffState::Idle
+            && self.has_running_pcm(device)
+            && self.shared.get() != Some(device)
+        {
+            self.shared.set(Some(device));
+            self.shared.mark_active();
+            tracing::info!(device = %device, "Idle Bluetooth source resumed (Status playing); promoted to active");
+            return ArbiterOutcome {
+                active_changed: Some(Some(device)),
+                pause_device: None,
+            };
+        }
         ArbiterOutcome::default()
     }
 
@@ -335,6 +351,20 @@ impl ActiveSourceState {
                     device = %address,
                     state = ?handoff,
                     "Handoff device PCM still/re-opened; suppressing until resume"
+                );
+                return ArbiterOutcome::default();
+            }
+
+            // PDF: a bare `PCM Running == true` edge is NOT a play intent when
+            // the phone's `MediaPlayer1.Status` is `paused`/`stopped`. System
+            // sounds, UI clicks, and web audio reopen A2DP for ~3 s without
+            // touching `MediaPlayer1.Status`; re-acquiring here would steal the
+            // slot from a paused MPD. A genuine `paused|stopped -> playing`
+            // Status edge promotes instead (see `on_player_status_changed`).
+            if self.player_playing.get(&address) == Some(&false) {
+                tracing::debug!(
+                    device = %address,
+                    "PCM running but MediaPlayer1.Status paused/stopped; not acquiring"
                 );
                 return ArbiterOutcome::default();
             }
