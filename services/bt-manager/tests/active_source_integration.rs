@@ -527,6 +527,34 @@ fn idle_pcm_reopen_while_paused_does_not_steal_then_resume_promotes() {
     assert_eq!(st.handoff(), BtHandoffState::Active);
 }
 
+/// Combined-state promotion: when `Status` flips to "playing" a few ms BEFORE
+/// `PCM1.Running` flips true, Bluetooth must still promote on the Running edge.
+/// The gate only blocks paused/stopped, so a Running edge with Status already
+/// "playing" acquires (no strict `paused -> playing` edge ordering required).
+#[test]
+fn status_flips_before_pcm_running_still_promotes() {
+    let mut st = ActiveSourceState::new();
+    // Phone playing, then settles to Idle (paused, writer closed).
+    st.on_pcm_running_changed(PCM_A, true);
+    st.on_player_status_changed(addr_a(), true);
+    st.begin_handoff(addr_a());
+    st.on_player_status_changed(addr_a(), false);
+    st.on_pcm_running_changed(PCM_A, false);
+    st.settle_idle();
+    assert_eq!(st.active(), None);
+
+    // Status flips to "playing" FIRST (Running still false) -> no promote yet.
+    let out = st.on_player_status_changed(addr_a(), true);
+    assert_eq!(out, ArbiterOutcome::default());
+    assert_eq!(st.active(), None);
+
+    // ~20 ms later Running flips true -> acquire on the combined state.
+    let out = st.on_pcm_running_changed(PCM_A, true);
+    assert_eq!(out.active_changed, Some(Some(addr_a())));
+    assert_eq!(st.active(), Some(addr_a()));
+    assert_eq!(st.handoff(), BtHandoffState::Active);
+}
+
 /// A genuinely new player (Status `playing`) still takes over from a paused
 /// active device: the `BT_IDLE` gate only blocks paused/stopped reopens.
 #[test]
