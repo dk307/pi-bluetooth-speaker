@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::sources::registry::{
-    AutoSwitchPolicy, ControlSpec, DEFAULT_SOURCE_RATE_HZ, SourceId, SourceRegistry,
+    AutoSwitchPolicy, DEFAULT_SOURCE_RATE_HZ, SourceId, SourceRegistry,
 };
 use crate::sources::state_file::PersistedSourceState;
 
@@ -173,15 +173,13 @@ impl SourceArbiter {
             // The Bluetooth source is not loopback-driven: its activity is set
             // by bt-manager's Status-gated `ActiveDevice` (`on_bluetooth_active`),
             // so never seed it as streaming from a raw loopback/PCM reading.
-            // Preserve `rate_hz` when the loopback subdevice is already active so
-            // an immediate `on_bluetooth_active(true)` configures CamillaDSP with
+            // Preserve `rt.streaming` if `on_bluetooth_active(true)` arrived
+            // before `seed()`, and preserve `rate_hz` when the loopback
+            // subdevice is already active so `on_bluetooth_active(true)` uses
             // the true stream rate rather than the 48 kHz fallback.
-            let is_bluetooth = self
-                .registry
-                .get(&id)
-                .is_some_and(|d| matches!(d.control, ControlSpec::BluetoothDbus));
-            let streaming = raw_streaming && !is_bluetooth;
+            let is_bt = self.is_bluetooth(&id);
             if let Some(rt) = self.runtime.get_mut(&id) {
+                let streaming = if is_bt { rt.streaming } else { raw_streaming };
                 rt.streaming = streaming;
                 rt.rate_hz = if raw_streaming { rate_hz } else { 0 };
                 if streaming {
@@ -253,25 +251,23 @@ impl SourceArbiter {
 
     /// Processes a streaming/sample-rate update for `id`.
     pub fn on_activity(&mut self, id: &SourceId, streaming: bool, rate_hz: u32) -> ArbiterOutcome {
-        let is_bluetooth = self
-            .registry
-            .get(id)
-            .is_some_and(|d| matches!(d.control, ControlSpec::BluetoothDbus));
+        let is_bt = self.is_bluetooth(id);
         let Some(rt) = self.runtime.get_mut(id) else {
             return ArbiterOutcome::default();
         };
         let was_streaming = rt.streaming;
         let prev_rate = rt.rate_hz;
 
-        if is_bluetooth {
+        if is_bt {
             // PDF: the Bluetooth source's play/pause is driven by bt-manager's
             // Status-gated `ActiveDevice` (see `on_bluetooth_active`), never by
             // the raw loopback/PCM edge. A ~3 s AudioFlinger standby burst
             // reopens A2DP with the player still `paused`; treating that pipe
             // edge as a play intent would steal the route from a paused MPD.
-            // Only track the sample rate for DSP configuration here.
-            rt.rate_hz = if streaming { rate_hz } else { 0 };
-            if self.active.as_ref() == Some(id) && (prev_rate != rate_hz || rate_hz > 0) {
+            // Only push a DSP update when the non-zero sample rate actually changes.
+            let next_rate = if streaming { rate_hz } else { 0 };
+            rt.rate_hz = next_rate;
+            if self.active.as_ref() == Some(id) && prev_rate != next_rate && next_rate > 0 {
                 return ArbiterOutcome {
                     dsp_target: self.target_for(id, false),
                     ..ArbiterOutcome::default()
@@ -587,10 +583,7 @@ impl SourceArbiter {
         // device and pause the new source. Only a genuine `on_bluetooth_active(true)`
         // resume from `bt-manager` may re-enable it.
         if let Some(ref displaced) = pause_displaced
-            && self
-                .registry
-                .get(displaced)
-                .is_some_and(|d| matches!(d.control, ControlSpec::BluetoothDbus))
+            && self.is_bluetooth(displaced)
             && let Some(rt) = self.runtime.get_mut(displaced)
         {
             rt.streaming = false;
@@ -604,6 +597,10 @@ impl SourceArbiter {
             dsp_target: self.target_for(id, force_detach),
             persist: changed,
         }
+    }
+
+    fn is_bluetooth(&self, id: &SourceId) -> bool {
+        self.registry.bluetooth_source().as_ref() == Some(id)
     }
 
     fn effective_rate(&self, id: &SourceId) -> u32 {

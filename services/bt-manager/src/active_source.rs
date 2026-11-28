@@ -222,6 +222,39 @@ impl ActiveSourceState {
         self.pcms.values().any(|e| e.address == address)
     }
 
+    /// Handles a decoded `MediaPlayer1.Status` event, managing the handoff
+    /// resume debounce (`pending_resume`) and returning an [`ArbiterOutcome`]
+    /// when immediate state transition is required.
+    pub fn handle_player_status_event(
+        &mut self,
+        addr: BtAddress,
+        playing: bool,
+        now: tokio::time::Instant,
+        pending_resume: &mut Option<(BtAddress, tokio::time::Instant)>,
+    ) -> Option<ArbiterOutcome> {
+        let is_handoff_resume = playing
+            && self.shared.handoff_device() == Some(addr)
+            && matches!(
+                self.shared.handoff(),
+                BtHandoffState::Draining | BtHandoffState::ParkedRunning
+            );
+        if is_handoff_resume {
+            // Record the playing status immediately so a concurrent PCM
+            // transition on another device does not mistake this resuming
+            // device for paused; only the promotion is debounced.
+            self.note_player_status(addr, true);
+            if pending_resume.is_none_or(|(d, _)| d != addr) {
+                *pending_resume = Some((addr, now + RESUME_DEBOUNCE));
+            }
+            None
+        } else {
+            if !playing && pending_resume.is_some_and(|(d, _)| d == addr) {
+                *pending_resume = None;
+            }
+            Some(self.on_player_status_changed(addr, playing))
+        }
+    }
+
     /// Updates the known AVRCP `MediaPlayer1.Status` (`playing` vs paused/stopped)
     /// for `device`.
     ///
@@ -575,6 +608,15 @@ impl SharedInner {
     }
 }
 
+/// Timer slot owned by [`SharedActiveSource`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatcherSlot {
+    /// Settle deadline timer (`Draining -> ParkedRunning`).
+    Settle,
+    /// Single AVRCP `Pause` retry timer (`T_retry`).
+    Retry,
+}
+
 impl SharedActiveSource {
     /// Creates an empty shared active source.
     #[must_use]
@@ -630,18 +672,14 @@ impl SharedActiveSource {
         g.epoch
     }
 
-    /// Records the settle deadline timer handle for the current handoff.
-    pub fn set_watcher(&self, handle: tokio::task::JoinHandle<()>) {
+    /// Records a timer handle in `slot` for the current handoff, aborting any prior handle.
+    pub fn set_timer(&self, slot: WatcherSlot, handle: tokio::task::JoinHandle<()>) {
         let mut g = self.lock();
-        if let Some(old) = g.watcher.replace(handle) {
-            old.abort();
-        }
-    }
-
-    /// Records the AVRCP Pause retry timer handle for the current handoff.
-    pub fn set_retry_watcher(&self, handle: tokio::task::JoinHandle<()>) {
-        let mut g = self.lock();
-        if let Some(old) = g.retry_watcher.replace(handle) {
+        let target = match slot {
+            WatcherSlot::Settle => &mut g.watcher,
+            WatcherSlot::Retry => &mut g.retry_watcher,
+        };
+        if let Some(old) = target.replace(handle) {
             old.abort();
         }
     }
@@ -774,9 +812,9 @@ impl ActiveSourceIface {
             epoch,
             PAUSE_RETRY_DELAY,
         );
-        self.shared.set_retry_watcher(retry_handle);
+        self.shared.set_timer(WatcherSlot::Retry, retry_handle);
         let settle_handle = spawn_settle_timer(self.shared.clone(), device, epoch, SETTLE_DEADLINE);
-        self.shared.set_watcher(settle_handle);
+        self.shared.set_timer(WatcherSlot::Settle, settle_handle);
         tracing::info!(%device, "PauseActive: AVRCP Pause sent; BT handoff draining");
     }
 }
@@ -828,19 +866,27 @@ async fn fetch_bluez_objects(conn: &Connection) -> Option<ManagedObjects> {
     }
 }
 
+/// Selects the `BlueZ` D-Bus object path and interface (`MediaPlayer1` preferred,
+/// falling back to `MediaControl1`) to pause `device`.
+#[must_use]
+pub fn select_pause_target(
+    objects: &ManagedObjects,
+    device: BtAddress,
+) -> Option<(Box<str>, &'static str)> {
+    if let Some(player_path) = DbusClient::find_player_path_for_device(objects, device) {
+        return Some((player_path, "org.bluez.MediaPlayer1"));
+    }
+    find_media_control_path(objects, device).map(|p| (p, "org.bluez.MediaControl1"))
+}
+
 async fn pause_remote_player(conn: &Connection, device: BtAddress) {
     let Some(objects) = fetch_bluez_objects(conn).await else {
         return;
     };
-    let (target_path, iface) =
-        if let Some(player_path) = DbusClient::find_player_path_for_device(&objects, device) {
-            (player_path, "org.bluez.MediaPlayer1")
-        } else if let Some(control_path) = find_media_control_path(&objects, device) {
-            (control_path, "org.bluez.MediaControl1")
-        } else {
-            tracing::debug!(%device, "No BlueZ MediaPlayer1 or MediaControl1 found for device");
-            return;
-        };
+    let Some((target_path, iface)) = select_pause_target(&objects, device) else {
+        tracing::debug!(%device, "No BlueZ MediaPlayer1 or MediaControl1 found for device");
+        return;
+    };
     let builder = match zbus::proxy::Builder::<Proxy<'_>>::new(conn)
         .destination("org.bluez")
         .and_then(|b| b.path(target_path.as_ref()))
@@ -1007,33 +1053,20 @@ async fn handle_player_props_msg(
     let Some(path) = msg.header().path().map(ToString::to_string) else {
         return;
     };
+    let body = msg.body();
     if let Some(addr) = device_address_from_path(&path)
         && let Ok((iface, changed, _)) =
-            msg.body()
-                .deserialize::<(Box<str>, HashMap<String, Value<'_>>, Vec<String>)>()
+            body.deserialize::<(Box<str>, HashMap<String, Value<'_>>, Vec<String>)>()
         && iface.as_ref() == "org.bluez.MediaPlayer1"
         && let Some(status) = changed.get("Status").and_then(|v| <&str>::try_from(v).ok())
     {
         let playing = status.eq_ignore_ascii_case("playing");
-        let is_handoff_resume = playing
-            && ctx.shared.handoff_device() == Some(addr)
-            && matches!(
-                ctx.shared.handoff(),
-                BtHandoffState::Draining | BtHandoffState::ParkedRunning
-            );
-        if is_handoff_resume {
-            // Record the playing status immediately so a concurrent PCM
-            // transition on another device does not mistake this resuming
-            // device for paused; only the promotion is debounced.
-            state.note_player_status(addr, true);
-            if pending_resume.is_none_or(|(d, _)| d != addr) {
-                *pending_resume = Some((addr, tokio::time::Instant::now() + RESUME_DEBOUNCE));
-            }
-        } else {
-            if !playing && pending_resume.is_some_and(|(d, _)| d == addr) {
-                *pending_resume = None;
-            }
-            let outcome = state.on_player_status_changed(addr, playing);
+        if let Some(outcome) = state.handle_player_status_event(
+            addr,
+            playing,
+            tokio::time::Instant::now(),
+            pending_resume,
+        ) {
             apply_outcome(outcome, ctx).await;
         }
     }

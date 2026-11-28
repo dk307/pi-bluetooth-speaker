@@ -1517,3 +1517,37 @@ fn mpd_takeover_from_bluetooth_does_not_fall_back_on_brief_mpd_dip() {
     assert!(dip.pause_sources.is_empty());
     assert_eq!(arbiter.active(), Some(&sid("rmpd")));
 }
+
+/// Steady-state Bluetooth loopback rate updates must NOT re-emit `dsp_target`;
+/// only an actual sample-rate change emits a DSP reconfigure.
+#[test]
+fn bluetooth_steady_state_rate_does_not_reemit_dsp_target() {
+    let reg = SourceRegistry::default_appliance();
+    let mut arbiter = SourceArbiter::new(reg, PersistedSourceState::default());
+    arbiter.seed([(sid("bluetooth"), true, 48_000), (sid("rmpd"), false, 0)]);
+    arbiter.on_bluetooth_active(true);
+
+    // Same rate (48_000 -> 48_000) -> no DSP reconfigure.
+    let steady = arbiter.on_activity(&sid("bluetooth"), true, 48_000);
+    assert_eq!(steady.dsp_target, None);
+
+    // Actual rate change (48_000 -> 44_100) -> emits DSP reconfigure.
+    let changed = arbiter.on_activity(&sid("bluetooth"), true, 44_100);
+    assert_eq!(changed.dsp_target.as_ref().map(|t| t.rate_hz), Some(44_100));
+}
+
+/// If `on_bluetooth_active(true)` arrives before `seed()`, `seed()` must preserve
+/// Bluetooth's active state rather than clobbering it.
+#[test]
+fn seed_preserves_early_bluetooth_activation() {
+    let reg = SourceRegistry::default_appliance();
+    let mut arbiter = SourceArbiter::new(reg, PersistedSourceState::default());
+    arbiter.on_bluetooth_active(true);
+
+    let seeded = arbiter.seed([
+        (sid("bluetooth"), true, 48_000),
+        (sid("rmpd"), true, 44_100),
+    ]);
+    assert_eq!(arbiter.active(), Some(&sid("bluetooth")));
+    assert_eq!(seeded.pause_sources, vec![sid("rmpd")]);
+}

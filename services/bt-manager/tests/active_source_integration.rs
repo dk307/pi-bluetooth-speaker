@@ -627,3 +627,76 @@ fn seed_with_players_ignores_paused_lingering_pcm() {
     assert_eq!(st.active(), None);
     assert_eq!(st.handoff(), BtHandoffState::Idle);
 }
+
+#[test]
+fn handle_player_status_event_debounces_handoff_resume_and_cancels_on_flap() {
+    let mut st = ActiveSourceState::new();
+    st.on_pcm_running_changed(PCM_A, true);
+    st.begin_handoff(addr_a());
+    let mut pending = None;
+    let t0 = tokio::time::Instant::now();
+
+    // First `playing` during Draining arms debounce without immediate promotion.
+    assert!(
+        st.handle_player_status_event(addr_a(), true, t0, &mut pending)
+            .is_none()
+    );
+    let first_deadline = pending.expect("pending resume armed").1;
+
+    // Duplicate `playing` keeps the original deadline (no reset).
+    let t1 = t0 + std::time::Duration::from_millis(50);
+    assert!(
+        st.handle_player_status_event(addr_a(), true, t1, &mut pending)
+            .is_none()
+    );
+    assert_eq!(pending.unwrap().1, first_deadline);
+
+    // Flap back to paused cancels the pending resume and returns an outcome.
+    assert!(
+        st.handle_player_status_event(addr_a(), false, t1, &mut pending)
+            .is_some()
+    );
+    assert!(pending.is_none());
+
+    // Non-handoff device `playing` returns an immediate outcome.
+    assert!(
+        st.handle_player_status_event(addr_b(), true, t1, &mut pending)
+            .is_some()
+    );
+}
+
+#[test]
+fn select_pause_target_prefers_player_falls_back_to_control() {
+    use bt_manager::active_source::select_pause_target;
+    use speaker_bluetooth::connection::ManagedObjects;
+    use std::collections::HashMap;
+    use zbus::zvariant::OwnedObjectPath;
+
+    let mut objs: ManagedObjects = HashMap::new();
+    assert!(select_pause_target(&objs, addr_a()).is_none());
+
+    let ctrl_path: OwnedObjectPath = "/org/bluez/hci0/dev_C4_03_A8_BD_EF_74".try_into().unwrap();
+    let mut ctrl_ifaces = HashMap::new();
+    ctrl_ifaces.insert(
+        "org.bluez.MediaControl1".try_into().unwrap(),
+        HashMap::new(),
+    );
+    objs.insert(ctrl_path.clone(), ctrl_ifaces);
+
+    assert_eq!(
+        select_pause_target(&objs, addr_a()),
+        Some((Box::from(ctrl_path.as_str()), "org.bluez.MediaControl1"))
+    );
+
+    let player_path: OwnedObjectPath = "/org/bluez/hci0/dev_C4_03_A8_BD_EF_74/avrcp/player0"
+        .try_into()
+        .unwrap();
+    let mut player_ifaces = HashMap::new();
+    player_ifaces.insert("org.bluez.MediaPlayer1".try_into().unwrap(), HashMap::new());
+    objs.insert(player_path.clone(), player_ifaces);
+
+    assert_eq!(
+        select_pause_target(&objs, addr_a()),
+        Some((Box::from(player_path.as_str()), "org.bluez.MediaPlayer1"))
+    );
+}

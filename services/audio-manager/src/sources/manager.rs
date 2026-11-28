@@ -493,7 +493,7 @@ pub async fn run_bt_active_device_watcher(conn: Connection, cmd_tx: mpsc::Sender
         // Ignore transient D-Bus errors (e.g. bt-manager still starting) rather
         // than masking them as `false` and releasing an active BT slot.
         match read_bt_active(&proxy).await {
-            Ok(initial) if last_emitted != Some(initial) => {
+            Ok(initial) if initial || last_emitted != Some(initial) => {
                 last_emitted = Some(initial);
                 if send_bt_active(&cmd_tx, initial).await.is_err() {
                     return;
