@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::sources::registry::{
-    AutoSwitchPolicy, DEFAULT_SOURCE_RATE_HZ, SourceId, SourceRegistry,
+    AutoSwitchPolicy, ControlSpec, DEFAULT_SOURCE_RATE_HZ, SourceId, SourceRegistry,
 };
 use crate::sources::state_file::PersistedSourceState;
 
@@ -170,6 +170,14 @@ impl SourceArbiter {
     ) -> ArbiterOutcome {
         let prev_active = self.active.clone();
         for (id, streaming, rate_hz) in readings {
+            // The Bluetooth source is not loopback-driven: its activity is set
+            // by bt-manager's Status-gated `ActiveDevice` (`on_bluetooth_active`),
+            // so never seed it as streaming from a raw loopback/PCM reading.
+            let is_bluetooth = self
+                .registry
+                .get(&id)
+                .is_some_and(|d| matches!(d.control, ControlSpec::BluetoothDbus));
+            let streaming = streaming && !is_bluetooth;
             if let Some(rt) = self.runtime.get_mut(&id) {
                 rt.streaming = streaming;
                 rt.rate_hz = if streaming { rate_hz } else { 0 };
@@ -242,11 +250,33 @@ impl SourceArbiter {
 
     /// Processes a streaming/sample-rate update for `id`.
     pub fn on_activity(&mut self, id: &SourceId, streaming: bool, rate_hz: u32) -> ArbiterOutcome {
+        let is_bluetooth = self
+            .registry
+            .get(id)
+            .is_some_and(|d| matches!(d.control, ControlSpec::BluetoothDbus));
         let Some(rt) = self.runtime.get_mut(id) else {
             return ArbiterOutcome::default();
         };
         let was_streaming = rt.streaming;
         let prev_rate = rt.rate_hz;
+
+        if is_bluetooth {
+            // PDF: the Bluetooth source's play/pause is driven by bt-manager's
+            // Status-gated `ActiveDevice` (see `on_bluetooth_active`), never by
+            // the raw loopback/PCM edge. A ~3 s AudioFlinger standby burst
+            // reopens A2DP with the player still `paused`; treating that pipe
+            // edge as a play intent would steal the route from a paused MPD.
+            // Only track the sample rate for DSP configuration here.
+            rt.rate_hz = if streaming { rate_hz } else { 0 };
+            if self.active.as_ref() == Some(id) && (prev_rate != rate_hz || rate_hz > 0) {
+                return ArbiterOutcome {
+                    dsp_target: self.target_for(id, false),
+                    ..ArbiterOutcome::default()
+                };
+            }
+            return ArbiterOutcome::default();
+        }
+
         rt.streaming = streaming;
         rt.rate_hz = if streaming { rate_hz } else { 0 };
 
@@ -273,6 +303,37 @@ impl SourceArbiter {
         }
 
         ArbiterOutcome::default()
+    }
+
+    /// Applies a Bluetooth play/pause change reported by `bt-manager`
+    /// (`ActiveDevice` non-empty ⇔ the phone is the genuine active source).
+    ///
+    /// This is the *only* path that activates the Bluetooth source: a
+    /// `true` is a real play intent (promote the phone), a `false` releases it
+    /// (the phone paused/stopped, so another source may take over).
+    pub fn on_bluetooth_active(&mut self, active: bool) -> ArbiterOutcome {
+        let Some(bt) = self.registry.bluetooth_source() else {
+            return ArbiterOutcome::default();
+        };
+        if active {
+            if let Some(rt) = self.runtime.get_mut(&bt) {
+                rt.streaming = true;
+            }
+            self.on_play_intent(&bt)
+        } else {
+            let was_streaming = self
+                .runtime
+                .get_mut(&bt)
+                .map(|rt| std::mem::replace(&mut rt.streaming, false))
+                .unwrap_or(false);
+            if was_streaming
+                && self.active.as_ref() == Some(&bt)
+                && self.pinned.as_ref() != Some(&bt)
+            {
+                return self.on_active_stream_stopped(&bt);
+            }
+            ArbiterOutcome::default()
+        }
     }
 
     /// Reports an application-level playback start/resume (e.g. MPD `Paused -> Playing`

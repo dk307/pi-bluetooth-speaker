@@ -249,14 +249,16 @@ fn arbiter_handles_last_play_first_play_priority_pinning_and_release() {
     assert_eq!(arbiter.active(), Some(&rmpd));
     assert_eq!(arbiter.pinned(), None);
 
-    // Seed with multiple streaming sources: prefers restored last_source (`rmpd`)
+    // Seed: the Bluetooth source is not loopback-driven, so it is never seeded
+    // streaming from a raw loopback reading; `rmpd` is the only streaming source
+    // and the restored last_source.
     let seed_out = arbiter.seed([
         (bt.clone(), true, 48_000),
         (rmpd.clone(), true, 44_100),
         (airplay.clone(), false, 0),
     ]);
     assert_eq!(arbiter.active(), Some(&rmpd));
-    assert_eq!(seed_out.pause_sources, vec![bt.clone()]);
+    assert!(seed_out.pause_sources.is_empty());
     assert_eq!(
         seed_out
             .dsp_target
@@ -268,14 +270,16 @@ fn arbiter_handles_last_play_first_play_priority_pinning_and_release() {
     );
     assert_eq!(seed_out.dsp_target.as_ref().unwrap().rate_hz, 44_100);
 
-    // Lingering steady-state `streaming=true` on non-active `bt` must NOT steal focus
+    // Lingering loopback `streaming=true` on `bt` must NOT steal focus: the
+    // Bluetooth source is driven by `on_bluetooth_active`, not the PCM edge.
     let linger = arbiter.on_activity(&bt, true, 48_000);
     assert_eq!(linger.active_changed, None);
     assert!(linger.pause_sources.is_empty());
+    assert_eq!(arbiter.active(), Some(&rmpd));
 
-    // `bt` stops then restarts (false -> true edge): LastPlayWins switches to `bt` and pauses `rmpd`
-    arbiter.on_activity(&bt, false, 0);
-    let takeover = arbiter.on_activity(&bt, true, 48_000);
+    // A genuine Bluetooth play intent (ActiveDevice non-empty) switches to `bt`
+    // (LastPlayWins) and pauses `rmpd`.
+    let takeover = arbiter.on_bluetooth_active(true);
     assert_eq!(takeover.active_changed, Some(Some(bt.clone())));
     assert_eq!(takeover.pause_sources, vec![rmpd.clone()]);
     assert_eq!(
@@ -312,8 +316,8 @@ fn arbiter_handles_last_play_first_play_priority_pinning_and_release() {
     let eq_prio = arbiter.on_activity(&airplay, true, 44_100);
     assert_eq!(eq_prio.pause_sources, vec![airplay.clone()]);
 
-    // When `bt` stops, Priority promotes `airplay` (50 > rmpd 40)
-    let promo = arbiter.on_activity(&bt, false, 0);
+    // When `bt` yields (ActiveDevice empty), Priority promotes `airplay` (50 > rmpd 40)
+    let promo = arbiter.on_bluetooth_active(false);
     assert_eq!(promo.active_changed, Some(Some(airplay.clone())));
 
     // Pinning to `rmpd` switches from streaming `airplay` -> `rmpd` and pauses `airplay`
@@ -322,13 +326,13 @@ fn arbiter_handles_last_play_first_play_priority_pinning_and_release() {
     assert_eq!(pin_out.active_changed, Some(Some(rmpd.clone())));
     assert_eq!(pin_out.pause_sources, vec![airplay.clone()]);
 
-    // While pinned to `rmpd`, `bt` starting is blocked and paused
-    let blocked = arbiter.on_activity(&bt, true, 48_000);
+    // While pinned to `rmpd`, a Bluetooth play intent is blocked and paused
+    let blocked = arbiter.on_bluetooth_active(true);
     assert_eq!(blocked.pause_sources, vec![bt.clone()]);
     assert_eq!(arbiter.active(), Some(&rmpd));
 
     // Selecting `bt` explicitly unpins and detaches if `bt` is idle
-    arbiter.on_activity(&bt, false, 0);
+    arbiter.on_bluetooth_active(false);
     let sel_out = arbiter.select_source(&bt).unwrap();
     assert_eq!(sel_out.pinned_changed, Some(None));
     assert_eq!(sel_out.active_changed, Some(Some(bt.clone())));
@@ -359,18 +363,23 @@ fn arbiter_handles_last_play_first_play_priority_pinning_and_release() {
     );
     let pinned_seed = arb2.seed([(bt.clone(), true, 48_000), (rmpd.clone(), false, 0)]);
     assert_eq!(arb2.active(), Some(&rmpd));
-    assert_eq!(pinned_seed.pause_sources, vec![bt.clone()]);
+    assert!(pinned_seed.pause_sources.is_empty());
     // Stopping while pinned stays on pinned
     arb2.on_activity(&rmpd, true, 44_100);
     let stop_pinned = arb2.on_activity(&rmpd, false, 0);
     assert_eq!(arb2.active(), Some(&rmpd));
     assert!(!stop_pinned.dsp_target.as_ref().unwrap().streaming);
 
-    // Unpinned seed with no last_source picks highest priority (`bt` = 50 > `rmpd` = 40)
+    // Unpinned seed with no last_source: the Bluetooth source is not seeded
+    // streaming, so `rmpd` is the only streaming source and becomes active.
     let mut arb3 = SourceArbiter::new(reg, PersistedSourceState::default());
     let prio_seed = arb3.seed([(bt.clone(), true, 48_000), (rmpd.clone(), true, 44_100)]);
-    assert_eq!(arb3.active(), Some(&bt));
-    assert_eq!(prio_seed.pause_sources, vec![rmpd.clone()]);
+    assert_eq!(arb3.active(), Some(&rmpd));
+    assert!(prio_seed.pause_sources.is_empty());
+    // A genuine Bluetooth play intent promotes `bt` (LastPlayWins) over `rmpd`.
+    let bt_intent = arb3.on_bluetooth_active(true);
+    assert_eq!(bt_intent.active_changed, Some(Some(bt.clone())));
+    assert_eq!(bt_intent.pause_sources, vec![rmpd.clone()]);
     // No-op operations
     assert_eq!(arb3.select_source(&bt).unwrap().active_changed, None);
     assert_eq!(arb3.pin_source(None).unwrap().pinned_changed, None);
@@ -385,9 +394,9 @@ fn arbiter_handles_last_play_first_play_priority_pinning_and_release() {
         None
     );
 
-    // LastPlayWins promotion & release with no fallback
+    // LastPlayWins release with no fallback
     arb3.on_activity(&rmpd, false, 0);
-    // Start active source when already active (false->true)
+    // Rate update on the active `bt` keeps it streaming
     arb3.on_activity(&bt, false, 0);
     let restart_same = arb3.on_activity(&bt, true, 48_000);
     assert!(restart_same.dsp_target.as_ref().unwrap().streaming);
@@ -400,26 +409,22 @@ fn arbiter_handles_last_play_first_play_priority_pinning_and_release() {
     assert!(rel_idle.dsp_target.is_none());
     assert_eq!(rel_idle.pause_sources, vec![rmpd.clone()]);
 
-    // FirstPlayWins promotion order when active stops
+    // FirstPlayWins promotion order when the active `bt` yields
     arb3.set_policy(AutoSwitchPolicy::FirstPlayWins);
     arb3.on_activity(&rmpd, true, 44_100);
     arb3.on_activity(&airplay, true, 48_000);
-    let fpw_promo = arb3.on_activity(&bt, false, 0);
+    let fpw_promo = arb3.on_bluetooth_active(false);
     assert_eq!(fpw_promo.active_changed, Some(Some(rmpd.clone())));
 
-    // LastPlayWins promotion order when active stops (airplay started after rmpd)
+    // LastPlayWins promotion order when the active `bt` yields (airplay most recent)
     arb3.set_policy(AutoSwitchPolicy::LastPlayWins);
-    arb3.select_source(&bt).unwrap();
-    arb3.on_activity(&bt, true, 48_000);
     arb3.on_activity(&rmpd, false, 0);
     arb3.on_activity(&airplay, false, 0);
     arb3.on_activity(&rmpd, true, 44_100);
     arb3.on_activity(&airplay, true, 48_000); // airplay most recent
-    // Now force bt active via select_source and stop bt -> promotes airplay
-    arb3.select_source(&bt).unwrap();
-    arb3.on_activity(&bt, true, 48_000);
+    arb3.on_bluetooth_active(true); // bt preempts (LastPlayWins)
     arb3.on_activity(&rmpd, true, 44_100);
-    let lpw_promo = arb3.on_activity(&bt, false, 0);
+    let lpw_promo = arb3.on_bluetooth_active(false); // bt yields -> airplay
     assert_eq!(lpw_promo.active_changed, Some(Some(airplay.clone())));
 
     let views = arb3.status_views();
@@ -571,6 +576,7 @@ async fn source_manager_routes_dsp_persists_state_and_serves_dbus() {
     let reg = SourceRegistry::default_appliance();
     let snapshot = AudioSourcesSnapshot::new(AutoSwitchPolicy::LastPlayWins);
     let (cmd_tx, cmd_rx) = mpsc::channel(16);
+    let cmd_tx2 = cmd_tx.clone();
     let iface = AudioSourcesInterface::new(snapshot.clone(), cmd_tx);
     let emitter = audio_manager::export_sources_interface(&server_conn, iface)
         .await
@@ -683,15 +689,11 @@ async fn source_manager_routes_dsp_persists_state_and_serves_dbus() {
         other => panic!("expected ALSA capture, got {other:?}"),
     }
 
-    // Start streaming on subdevice 0 (bluetooth) @ 48000 Hz -> LastPlayWins switches + pauses rmpd
-    loop_tx
-        .send((
-            0,
-            LoopbackState {
-                active: true,
-                rate_hz: 48_000,
-            },
-            true,
+    // bt-manager's ActiveDevice signal (phone becomes active) -> LastPlayWins
+    // switches + pauses rmpd. The raw loopback/PCM edge must NOT activate BT.
+    cmd_tx2
+        .send(SourceCommand::fire_and_forget(
+            SourceCommandKind::BluetoothActiveDevice(true),
         ))
         .await
         .unwrap();
@@ -903,10 +905,35 @@ async fn source_manager_handles_corrupt_state_pause_errors_and_reconcile_timer()
         .await
         .unwrap();
 
-    // Wait for initial DSP push on subdevice 0
+    // Wait for the seed to complete (rmpd config pushed) before activating
+    // Bluetooth, so the seed's "BT idle" default cannot clobber the signal.
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if dsp_mock.last_set_config_json().is_some() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // Activate Bluetooth via bt-manager's ActiveDevice signal (the raw loopback
+    // edge above only seeds state; it must not activate BT).
+    cmd_tx
+        .send(SourceCommand::fire_and_forget(
+            SourceCommandKind::BluetoothActiveDevice(true),
+        ))
+        .await
+        .unwrap();
+
+    // Wait for initial DSP push for Bluetooth (subdevice 0).
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if dsp_mock
+                .last_set_config_json()
+                .is_some_and(|j| j.contains("hw:Loopback,1,0"))
+            {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1012,13 +1039,13 @@ async fn source_manager_seed_deadline_unblocks_partial_loopbacks() {
         mgr.run(cmd_rx, loop_rx).await;
     });
 
-    // Only subdevice 0 reports; subdevice 1 never reports.
+    // Only subdevice 1 (rmpd) reports; subdevice 0 (bluetooth) never reports.
     loop_tx
         .send((
-            0,
+            1,
             LoopbackState {
                 active: true,
-                rate_hz: 48_000,
+                rate_hz: 44_100,
             },
             false,
         ))
@@ -1052,10 +1079,13 @@ fn arbiter_on_play_intent_handles_unknown_last_play_and_pin() {
     let reg = SourceRegistry::default_appliance();
     let mut arbiter = SourceArbiter::new(reg, PersistedSourceState::default());
     let seeded = arbiter.seed([
-        (sid("bluetooth"), true, 48_000),
+        (sid("bluetooth"), false, 48_000),
         (sid("rmpd"), false, 44_100),
     ]);
-    assert_eq!(seeded.active_changed, Some(Some(sid("bluetooth"))));
+    // Bluetooth is seeded idle (the loopback/PCM edge never activates it).
+    assert_eq!(seeded.active_changed, None);
+    // bt-manager's ActiveDevice signal is what activates Bluetooth.
+    arbiter.on_bluetooth_active(true);
 
     // Unknown source ID is ignored.
     let unknown = arbiter.on_play_intent(&sid("unknown"));
@@ -1089,6 +1119,36 @@ fn arbiter_on_play_intent_handles_unknown_last_play_and_pin() {
             .as_ref()
             .is_some_and(|t| !t.streaming && t.capture_device.as_ref() == "hw:Loopback,1,0")
     );
+}
+
+/// Regression: a bare Bluetooth loopback/PCM `Running` edge must NOT activate
+/// the Bluetooth source (that is the ~3 s AudioFlinger standby burst that
+/// reopens A2DP while `MediaPlayer1.Status` stays paused). Only bt-manager's
+/// Status-gated `ActiveDevice` signal (`on_bluetooth_active`) may activate it.
+#[test]
+fn bluetooth_loopback_edge_does_not_activate_only_active_device_signal() {
+    let reg = SourceRegistry::default_appliance();
+    let mut arbiter = SourceArbiter::new(reg, PersistedSourceState::default());
+    arbiter.seed([
+        (sid("bluetooth"), false, 48_000),
+        (sid("rmpd"), true, 44_100),
+    ]);
+    assert_eq!(arbiter.active(), Some(&sid("rmpd")));
+
+    // Bare PCM/loopback Running edge for Bluetooth: no activation, no switch.
+    let out = arbiter.on_activity(&sid("bluetooth"), true, 48_000);
+    assert_eq!(out.active_changed, None);
+    assert_eq!(arbiter.active(), Some(&sid("rmpd")));
+
+    // Only the ActiveDevice signal promotes Bluetooth.
+    let out = arbiter.on_bluetooth_active(true);
+    assert_eq!(out.active_changed, Some(Some(sid("bluetooth"))));
+    assert_eq!(arbiter.active(), Some(&sid("bluetooth")));
+
+    // ...and the ActiveDevice-gone signal releases it back to the fallback.
+    let out = arbiter.on_bluetooth_active(false);
+    assert_eq!(out.active_changed, Some(Some(sid("rmpd"))));
+    assert_eq!(arbiter.active(), Some(&sid("rmpd")));
 }
 
 #[test]
@@ -1233,7 +1293,32 @@ async fn mpd_play_watcher_initial_playing_retry_and_manager_play_intent_cmd() {
         ))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    // Let the seed (BT idle default) settle before signalling BT active, so the
+    // seed cannot clobber the activation.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Activate Bluetooth via bt-manager's ActiveDevice signal (needed so that
+    // selecting rmpd must force-detach an active BT source).
+    cmd_tx2
+        .send(SourceCommand::fire_and_forget(
+            SourceCommandKind::BluetoothActiveDevice(true),
+        ))
+        .await
+        .unwrap();
+    // Wait until Bluetooth is actually active (BT config pushed) before the
+    // force-detach, so selecting rmpd must detach an active BT source.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if dsp_mock
+                .last_set_config_json()
+                .is_some_and(|j| j.contains("hw:Loopback,1,0"))
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("bluetooth should become active");
 
     dsp_mock.inject_fault("transient dsp error");
     let before_detach_uploads = dsp_mock.set_config_json_calls();

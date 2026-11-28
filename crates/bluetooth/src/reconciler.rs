@@ -698,8 +698,11 @@ pub fn reconcile_snapshots<S: BuildHasher>(
         // no A2DP transport during/after a handoff (BT_DRAINING / BT_IDLE /
         // BT_PARKED_RUNNING). Reconnecting the profile here makes the phone
         // auto-resume and steal audio focus back, so take zero recovery action
-        // while the player is paused and no half-open transport exists.
-        if dev.player_paused && !dev.has_bluez_transport {
+        // while the player is paused. This holds even when a half-open
+        // transport is present (the ~3 s AudioFlinger standby burst reopens
+        // A2DP without the player leaving `paused`): cycling the connection
+        // would auto-resume the phone, so a paused player is never healed.
+        if dev.player_paused {
             if let Some(st) = tracked.get_mut(&dev.path) {
                 st.divergence_ticks = 0;
             }

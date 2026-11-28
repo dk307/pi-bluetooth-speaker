@@ -292,7 +292,11 @@ async fn run_i2c_mode(config: Config) -> anyhow::Result<()> {
             source_snapshot,
             Some((connection.clone(), sources_emitter)),
         );
-        tokio::spawn(source_mgr.run_with_alsa_loopback(source_cmd_tx, source_cmd_rx));
+        tokio::spawn(source_mgr.run_with_alsa_loopback(
+            source_cmd_tx,
+            source_cmd_rx,
+            Some(connection.clone()),
+        ));
         info!(
             poll_interval_ms = config.dsp_poll_interval_ms,
             "DSP stream-lifecycle and multi-source loopback watchers enabled"

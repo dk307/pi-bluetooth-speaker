@@ -357,6 +357,19 @@ impl SourceRegistry {
         pairs.sort_unstable_by_key(|(sub, _)| *sub);
         pairs
     }
+
+    /// Returns the source ID whose pause/yield control is the `bt-manager`
+    /// D-Bus (`ControlSpec::BluetoothDbus`), i.e. the Bluetooth source.
+    ///
+    /// The Bluetooth source's play/pause activity is driven by `bt-manager`'s
+    /// Status-gated `ActiveDevice`, never by the raw loopback/PCM edge.
+    #[must_use]
+    pub fn bluetooth_source(&self) -> Option<SourceId> {
+        self.definitions
+            .iter()
+            .find(|d| matches!(d.control, ControlSpec::BluetoothDbus))
+            .map(|d| d.id.clone())
+    }
 }
 
 impl Default for SourceRegistry {
