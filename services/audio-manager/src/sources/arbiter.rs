@@ -318,7 +318,16 @@ impl SourceArbiter {
             if let Some(rt) = self.runtime.get_mut(&bt) {
                 rt.streaming = true;
             }
-            self.on_play_intent(&bt)
+            let outcome = self.on_play_intent(&bt);
+            // If `bt` was blocked (e.g. pinned to another source or Priority
+            // policy) and paused, do not leave `rt.streaming = true` on an
+            // inactive source or a subsequent stop would fall back to it.
+            if outcome.pause_sources.contains(&bt)
+                && let Some(rt) = self.runtime.get_mut(&bt)
+            {
+                rt.streaming = false;
+            }
+            outcome
         } else {
             let was_streaming = self
                 .runtime

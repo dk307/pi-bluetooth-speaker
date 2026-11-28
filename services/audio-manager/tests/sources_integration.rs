@@ -1551,3 +1551,25 @@ fn seed_preserves_early_bluetooth_activation() {
     assert_eq!(arbiter.active(), Some(&sid("bluetooth")));
     assert_eq!(seeded.pause_sources, vec![sid("rmpd")]);
 }
+
+/// When `on_bluetooth_active(true)` is blocked (e.g. pinned to `rmpd`), `bt`'s
+/// `streaming` flag must not stay `true` and steal focus when `rmpd` stops.
+#[test]
+fn blocked_bluetooth_activation_does_not_leave_stale_streaming_flag() {
+    let reg = SourceRegistry::default_appliance();
+    let mut arbiter = SourceArbiter::new(reg, PersistedSourceState::default());
+    arbiter.seed([
+        (sid("bluetooth"), false, 48_000),
+        (sid("rmpd"), true, 44_100),
+    ]);
+    arbiter.pin_source(Some(&sid("rmpd"))).unwrap();
+
+    let blocked = arbiter.on_bluetooth_active(true);
+    assert_eq!(blocked.pause_sources, vec![sid("bluetooth")]);
+
+    // Unpin, then stop rmpd: bluetooth must NOT be promoted as a "streaming" fallback.
+    arbiter.pin_source(None).unwrap();
+    let stopped = arbiter.on_activity(&sid("rmpd"), false, 0);
+    assert_eq!(stopped.active_changed, None);
+    assert_eq!(arbiter.active(), Some(&sid("rmpd")));
+}

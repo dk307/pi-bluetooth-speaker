@@ -700,3 +700,16 @@ fn select_pause_target_prefers_player_falls_back_to_control() {
         Some((Box::from(player_path.as_str()), "org.bluez.MediaPlayer1"))
     );
 }
+
+#[test]
+fn settle_does_not_promote_paused_lingering_second_device() {
+    let mut st = ActiveSourceState::new();
+    st.on_pcm_running_changed(PCM_A, true);
+    st.on_pcm_running_changed(PCM_B, true);
+    st.on_player_status_changed(addr_b(), false);
+
+    st.begin_handoff(addr_a());
+    let out = st.on_transport_state_changed(addr_a(), "idle");
+    assert_eq!(out.active_changed, Some(None));
+    assert_eq!(st.active(), None);
+}

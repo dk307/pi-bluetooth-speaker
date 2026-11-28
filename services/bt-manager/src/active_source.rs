@@ -520,7 +520,7 @@ impl ActiveSourceState {
         let mut next: Vec<(&str, &PcmEntry)> = self
             .pcms
             .iter()
-            .filter(|(_, e)| e.running)
+            .filter(|(_, e)| e.running && self.player_playing.get(&e.address) != Some(&false))
             .map(|(p, e)| (p.as_ref(), e))
             .collect();
         // Prefer the stream with the most recent ClientDelay if any, otherwise
