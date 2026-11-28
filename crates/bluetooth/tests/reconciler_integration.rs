@@ -144,6 +144,7 @@ fn reconcile_snapshots_case_a_orphaned_transport() {
         has_bluez_transport: true,
         has_bluealsa_pcm: false, // orphaned fd1 in BlueZ
         has_voice_call_pcm: false,
+        player_paused: false,
     };
 
     // Tick 1: observed divergence, tick counter advances to 1, no action yet (debounce)
@@ -181,6 +182,7 @@ fn reconcile_snapshots_case_b_acl_half_reconnect() {
         has_bluez_transport: false, // no transport
         has_bluealsa_pcm: false,    // no PCM
         has_voice_call_pcm: false,
+        player_paused: false,
     };
 
     // Tick 1 (3s): debounce
@@ -231,6 +233,7 @@ fn reconcile_snapshots_ignores_unpaired_or_non_a2dp_devices() {
         has_bluez_transport: false,
         has_bluealsa_pcm: false,
         has_voice_call_pcm: false,
+        player_paused: false,
     };
 
     let non_a2dp = BluezDeviceSnapshot {
@@ -243,6 +246,7 @@ fn reconcile_snapshots_ignores_unpaired_or_non_a2dp_devices() {
         has_bluez_transport: false,
         has_bluealsa_pcm: false,
         has_voice_call_pcm: false,
+        player_paused: false,
     };
 
     let actions = reconcile_snapshots(&mut tracked, &[unpaired, non_a2dp]);
@@ -272,6 +276,7 @@ fn reconcile_snapshots_preserves_cap_across_transient_disconnect() {
         has_bluez_transport: false,
         has_bluealsa_pcm: false,
         has_voice_call_pcm: false,
+        player_paused: false,
     };
 
     let actions = reconcile_snapshots(&mut tracked, std::slice::from_ref(&disconnected_snapshot));
@@ -298,6 +303,7 @@ fn reconcile_snapshots_voice_call_protection() {
         has_bluez_transport: false,
         has_bluealsa_pcm: false,
         has_voice_call_pcm: true, // phone call active!
+        player_paused: false,
     };
 
     let actions = reconcile_snapshots(&mut tracked, &[in_call]);
@@ -328,6 +334,7 @@ fn reconcile_snapshots_backs_off_after_max_resets() {
         has_bluez_transport: true,
         has_bluealsa_pcm: false,
         has_voice_call_pcm: false,
+        player_paused: false,
     };
 
     let actions = reconcile_snapshots(&mut tracked, std::slice::from_ref(&snapshot));

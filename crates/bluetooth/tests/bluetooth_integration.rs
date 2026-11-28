@@ -2335,6 +2335,7 @@ async fn reconciler_session_cap_and_recovery_flow() {
         has_bluez_transport: true,
         has_bluealsa_pcm: false,
         has_voice_call_pcm: false,
+        player_paused: false,
     };
 
     // Cycle 1: Tick 1 (divergence 1) -> Tick 2 (Hard reset 1)

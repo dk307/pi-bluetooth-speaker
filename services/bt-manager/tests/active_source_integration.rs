@@ -2,7 +2,8 @@
 //! (`ActiveSourceState` + `org.speaker.Bluetooth1` D-Bus service).
 
 use bt_manager::active_source::{
-    ActiveSourceState, ArbiterOutcome, SharedActiveSource, serve_active_source_on,
+    ActiveSourceState, ArbiterOutcome, BtHandoffState, SharedActiveSource, serve_active_source_on,
+    settle_step,
 };
 use speaker_bluetooth::{
     ACTIVE_DEVICE_PROPERTY, ACTIVE_SOURCE_DBUS_NAME, ACTIVE_SOURCE_INTERFACE,
@@ -291,4 +292,141 @@ async fn dbus_active_device_property_round_trips_on_private_bus() {
     // ActiveSourceIface::new constructs a standalone interface without a control connection.
     let standalone = bt_manager::active_source::ActiveSourceIface::new(SharedActiveSource::new());
     let _ = format!("{standalone:?}");
+}
+
+// ---------------------------------------------------------------------------
+// PDF §"Deterministic, Hardware-Free Testing Architecture": the seven core
+// handoff scenarios, expressed against the pure state machine + settle helper.
+// ---------------------------------------------------------------------------
+
+/// Scenario 1: Normal Android Drain: MPD plays -> handoff; phone closes writer (Running
+/// false) -> Idle; later Running true -> BT active again.
+#[test]
+fn pdf_normal_android_drain() {
+    let mut st = ActiveSourceState::new();
+    st.on_pcm_running_changed(PCM_A, true);
+    assert_eq!(st.active(), Some(addr_a()));
+    assert_eq!(st.handoff(), BtHandoffState::Active);
+
+    // MPD plays -> begin handoff (Draining).
+    st.begin_handoff(addr_a());
+    assert_eq!(st.handoff(), BtHandoffState::Draining);
+
+    // Phone closes its own writer -> settle to Idle.
+    st.on_pcm_running_changed(PCM_A, false);
+    st.settle_idle();
+    assert_eq!(st.handoff(), BtHandoffState::Idle);
+
+    // Later Running true -> BT active again.
+    let out = st.on_pcm_running_changed(PCM_A, true);
+    assert_eq!(out.active_changed, Some(Some(addr_a())));
+    assert_eq!(st.handoff(), BtHandoffState::Active);
+}
+
+/// Scenario 2: Silent-Streaming App (Deadline Park): writer stays Running past the
+/// deadline -> `ParkedRunning`; a later resume re-arms BT (already active).
+#[test]
+fn pdf_silent_streaming_deadline_park() {
+    let mut st = ActiveSourceState::new();
+    st.on_pcm_running_changed(PCM_A, true);
+    st.begin_handoff(addr_a());
+    assert_eq!(st.handoff(), BtHandoffState::Draining);
+
+    // Deadline expires with writer still Running -> park.
+    assert_eq!(
+        settle_step(true, true),
+        bt_manager::active_source::SettleStep::Expired
+    );
+    st.park_lingering();
+    assert_eq!(st.handoff(), BtHandoffState::ParkedRunning);
+
+    // Continued Running is suppressed (no steal-back).
+    let out = st.on_pcm_running_changed(PCM_A, true);
+    assert_eq!(out, ArbiterOutcome::default());
+    assert_eq!(st.active(), Some(addr_a()));
+
+    // Resume trigger re-arms the handoff back to Active (device already active).
+    let out = st.on_player_status_changed(addr_a(), true);
+    assert_eq!(out.active_changed, None);
+    assert_eq!(st.handoff(), BtHandoffState::Active);
+}
+
+/// Scenario 3: Late Self-Heal From Parked: parked writer eventually closes -> Idle.
+#[test]
+fn pdf_late_self_heal_from_parked() {
+    let mut st = ActiveSourceState::new();
+    st.on_pcm_running_changed(PCM_A, true);
+    st.begin_handoff(addr_a());
+    st.park_lingering();
+    assert_eq!(st.handoff(), BtHandoffState::ParkedRunning);
+
+    // Writer finally closes -> demote to Idle.
+    st.on_pcm_running_changed(PCM_A, false);
+    st.settle_idle();
+    assert_eq!(st.handoff(), BtHandoffState::Idle);
+}
+
+/// Scenario 4: AVRCP Pause Dropped Once: settle watcher still closes cleanly when the
+/// first Pause is dropped (the retry is a production timer; here we assert the
+/// settle helper reaches Closed once Running is false).
+#[test]
+fn pdf_avrcp_pause_dropped_once_settles() {
+    assert_eq!(
+        settle_step(false, false),
+        bt_manager::active_source::SettleStep::Closed
+    );
+    let mut st = ActiveSourceState::new();
+    st.on_pcm_running_changed(PCM_A, true);
+    st.begin_handoff(addr_a());
+    st.on_pcm_running_changed(PCM_A, false);
+    st.settle_idle();
+    assert_eq!(st.handoff(), BtHandoffState::Idle);
+}
+
+/// Scenario 5: Mid-Drain User Unpause Race: resume while Draining promotes BT and
+/// cancels the handoff.
+#[test]
+fn pdf_mid_drain_unpause_race() {
+    let mut st = ActiveSourceState::new();
+    st.on_pcm_running_changed(PCM_A, true);
+    st.begin_handoff(addr_a());
+    assert_eq!(st.handoff(), BtHandoffState::Draining);
+
+    // User unpauses mid-drain: handoff re-armed to Active (device already active).
+    let out = st.on_player_status_changed(addr_a(), true);
+    assert_eq!(out.active_changed, None);
+    assert_eq!(st.handoff(), BtHandoffState::Active);
+}
+
+/// Scenario 6: No Steal-Back on Pause Guard: pausing the active phone never promotes the
+/// local player (MPD). Another *streaming Bluetooth* device may be promoted,
+/// which is correct (it is not MPD).
+#[test]
+fn pdf_no_steal_back_on_pause() {
+    let mut st = ActiveSourceState::new();
+    st.on_pcm_running_changed(PCM_A, true);
+    st.on_pcm_running_changed(PCM_B, true); // B shut out
+    assert_eq!(st.active(), Some(addr_a()));
+
+    // A pauses -> B (still streaming) may be promoted; never MPD.
+    let out = st.on_pcm_running_changed(PCM_A, false);
+    assert!(
+        out.active_changed.is_none() || out.active_changed == Some(Some(addr_b())),
+        "only another streaming BT device may take over, never MPD"
+    );
+}
+
+/// Scenario 7: Reconciler Inhibition: a paused player with no transport is not treated
+/// as divergence (covered in crates/bluetooth reconciler tests); here we assert
+/// the state machine parks rather than disconnects.
+#[test]
+fn pdf_reconciler_inhibition_parks_not_disconnects() {
+    let mut st = ActiveSourceState::new();
+    st.on_pcm_running_changed(PCM_A, true);
+    st.begin_handoff(addr_a());
+    st.park_lingering();
+    assert_eq!(st.handoff(), BtHandoffState::ParkedRunning);
+    // No release_device is ever emitted by the handoff path.
+    let out = st.on_pcm_running_changed(PCM_A, true);
+    assert_eq!(out.release_device, None);
 }
