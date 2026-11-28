@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use speaker_bluetooth::connection::{DbusClient, ManagedObjects};
-use speaker_bluetooth::reconciler::{UUID_A2DP_SOURCE, fetch_bluealsa_objects};
+use speaker_bluetooth::reconciler::fetch_bluealsa_objects;
 use speaker_bluetooth::{
     ACTIVE_SOURCE_DBUS_NAME, ACTIVE_SOURCE_OBJECT_PATH, BluetoothDevice, BtAddress,
     device_address_from_path, format_active_device,
@@ -60,9 +60,6 @@ pub struct ArbiterOutcome {
     pub active_changed: Option<Option<BtAddress>>,
     /// `Some(addr)` when a shut-out device should be sent `MediaPlayer1.Pause`.
     pub pause_device: Option<BtAddress>,
-    /// `Some(addr)` when a parked device's stale A2DP transport must be released
-    /// so `bluealsa-aplay --single-audio` unblocks a genuinely new player.
-    pub release_device: Option<BtAddress>,
 }
 
 #[derive(Debug, Clone)]
@@ -75,26 +72,35 @@ struct PcmEntry {
 /// Pure, host-testable state machine for single-active-source arbitration with
 /// the PDF's four-state Bluetooth handoff (`BT_ACTIVE` / `BT_DRAINING` /
 /// `BT_IDLE` / `BT_PARKED_RUNNING`).
+///
+/// The handoff state itself is owned by [`SharedActiveSource`] (single source of
+/// truth); this state machine delegates all handoff reads/writes to it so the
+/// D-Bus `PauseActive` handler and the run loop cannot diverge.
 #[derive(Debug, Default)]
 pub struct ActiveSourceState {
     pcms: HashMap<Box<str>, PcmEntry>,
     active: Option<BtAddress>,
     paused_shutout: HashSet<BtAddress>,
     player_playing: HashMap<BtAddress, bool>,
-    /// Current handoff state (PDF state machine).
-    handoff: BtHandoffState,
-    /// Device whose handoff is in progress (`Draining`/`ParkedRunning`).
-    handoff_device: Option<BtAddress>,
-    /// Monotonic generation counter guarding against stale timers.
-    handoff_epoch: u64,
+    /// Single owner of the handoff state machine (shared with the D-Bus layer).
+    shared: SharedActiveSource,
     seq: u64,
 }
 
 impl ActiveSourceState {
-    /// Creates an empty arbiter state.
+    /// Creates an empty arbiter state with its own private handoff owner.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates an arbiter state that shares its handoff state with `shared`.
+    #[must_use]
+    pub fn with_shared(shared: SharedActiveSource) -> Self {
+        Self {
+            shared,
+            ..Self::default()
+        }
     }
 
     /// Returns the currently active device, if any.
@@ -105,8 +111,8 @@ impl ActiveSourceState {
 
     /// Returns the current handoff state.
     #[must_use]
-    pub const fn handoff(&self) -> BtHandoffState {
-        self.handoff
+    pub fn handoff(&self) -> BtHandoffState {
+        self.shared.handoff()
     }
 
     /// Seeds state from an initial snapshot of `(pcm_path, running)` pairs.
@@ -123,8 +129,7 @@ impl ActiveSourceState {
         self.pcms.clear();
         self.paused_shutout.clear();
         self.player_playing.clear();
-        self.handoff = BtHandoffState::Idle;
-        self.handoff_device = None;
+        self.shared.mark_idle();
         self.active = None;
 
         let mut running_addrs: Vec<(&str, BtAddress)> = Vec::new();
@@ -158,7 +163,7 @@ impl ActiveSourceState {
         }
         self.active = running_addrs.first().map(|(_, addr)| *addr);
         if self.active.is_some() {
-            self.handoff = BtHandoffState::Active;
+            self.shared.mark_active();
         }
 
         let active_changed = (self.active != prev).then_some(self.active);
@@ -172,7 +177,6 @@ impl ActiveSourceState {
         ArbiterOutcome {
             active_changed,
             pause_device,
-            release_device: None,
         }
     }
 
@@ -189,25 +193,16 @@ impl ActiveSourceState {
         }
         // Genuine resume: clear the shut-out mark so the device may re-acquire.
         self.paused_shutout.remove(&device);
-        // Resume trigger: promote a parked/draining device that still holds a
-        // running PCM, cancelling the handoff for it.
-        if matches!(
-            self.handoff,
-            BtHandoffState::Draining | BtHandoffState::ParkedRunning
-        ) && self.handoff_device == Some(device)
-        {
-            self.handoff = BtHandoffState::Active;
-            self.handoff_device = None;
-            self.handoff_epoch = self.handoff_epoch.saturating_add(1);
-            if self.active != Some(device) {
-                self.active = Some(device);
-                tracing::info!(device = %device, "Parked Bluetooth source resumed; promoted to active");
-                return ArbiterOutcome {
-                    active_changed: Some(Some(device)),
-                    pause_device: None,
-                    release_device: None,
-                };
-            }
+        // Resume trigger (single owner: SharedActiveSource): promote a
+        // parked/draining device back to Active, cancelling the handoff.
+        if self.shared.on_resume(device) {
+            let changed = self.active != Some(device);
+            self.active = Some(device);
+            tracing::info!(device = %device, "Parked Bluetooth source resumed; promoted to active");
+            return ArbiterOutcome {
+                active_changed: changed.then_some(Some(device)),
+                pause_device: None,
+            };
         }
         ArbiterOutcome::default()
     }
@@ -297,14 +292,16 @@ impl ActiveSourceState {
             // fresh edge while its AVRCP player is still paused) must not steal
             // the slot back: its `Running == true` is suppressed until a genuine
             // `MediaPlayer1.Status` paused->playing resume trigger.
+            let handoff = self.shared.handoff();
+            let handoff_device = self.shared.handoff_device();
             if matches!(
-                self.handoff,
+                handoff,
                 BtHandoffState::Draining | BtHandoffState::ParkedRunning
-            ) && self.handoff_device == Some(address)
+            ) && handoff_device == Some(address)
             {
                 tracing::debug!(
                     device = %address,
-                    state = ?self.handoff,
+                    state = ?handoff,
                     "Handoff device PCM still/re-opened; suppressing until resume"
                 );
                 return ArbiterOutcome::default();
@@ -314,26 +311,23 @@ impl ActiveSourceState {
                 None => {
                     self.active = Some(address);
                     self.paused_shutout.remove(&address);
-                    self.handoff = BtHandoffState::Active;
-                    self.handoff_device = None;
+                    self.shared.mark_active();
                     tracing::info!(device = %address, "Active Bluetooth source acquired");
                     ArbiterOutcome {
                         active_changed: Some(Some(address)),
                         pause_device: None,
-                        release_device: None,
                     }
                 }
                 Some(current) if current == address => ArbiterOutcome::default(),
                 Some(current) if self.player_playing.get(&current) == Some(&false) => {
                     // The current active device's AVRCP player is already
-                    // paused/stopped (e.g. a phone holding its A2DP stream
-                    // open after pause): a genuinely new player must not be
-                    // shut out behind it, so hand over and release the stale
-                    // A2DP transport once so `--single-audio` unblocks.
+                    // paused/stopped but its A2DP writer lingers `Running`.
+                    // A genuinely new player must not be shut out behind it, so
+                    // hand over and park the stale writer (never
+                    // DisconnectProfile, which would drop the ACL).
                     self.active = Some(address);
                     self.paused_shutout.remove(&address);
-                    self.handoff = BtHandoffState::Active;
-                    self.handoff_device = None;
+                    self.shared.mark_active();
                     tracing::info!(
                         previous = %current,
                         new_active = %address,
@@ -342,7 +336,6 @@ impl ActiveSourceState {
                     ArbiterOutcome {
                         active_changed: Some(Some(address)),
                         pause_device: None,
-                        release_device: Some(current),
                     }
                 }
                 Some(current) => {
@@ -357,7 +350,6 @@ impl ActiveSourceState {
                     ArbiterOutcome {
                         active_changed: None,
                         pause_device,
-                        release_device: None,
                     }
                 }
             }
@@ -387,76 +379,68 @@ impl ActiveSourceState {
         self.active = new_active;
         if let Some(addr) = new_active {
             self.paused_shutout.remove(&addr);
-            self.handoff = BtHandoffState::Active;
-            self.handoff_device = None;
+            self.shared.mark_active();
             tracing::info!(device = %addr, "Active Bluetooth source promoted");
         } else if prev.is_some() {
-            self.handoff = BtHandoffState::Idle;
-            self.handoff_device = None;
+            self.shared.mark_idle();
             tracing::info!("Active Bluetooth source released (idle)");
         }
         ArbiterOutcome {
             active_changed: (new_active != prev).then_some(new_active),
             pause_device: None,
-            release_device: None,
         }
     }
 
     /// PDF critical path: the active Bluetooth device must yield to another
-    /// source (MPD started playing). Sends AVRCP `Pause`, moves to `Draining`,
-    /// and starts a new handoff epoch. The caller drives the background
-    /// retry/settle timers via [`Self::handoff_epoch`].
+    /// source (MPD started playing). Moves to `Draining` and starts a new
+    /// handoff epoch on the shared owner. The caller sends AVRCP `Pause` and
+    /// spawns the settle watcher.
     pub fn begin_handoff(&mut self, device: BtAddress) -> ArbiterOutcome {
-        self.handoff = BtHandoffState::Draining;
-        self.handoff_device = Some(device);
-        self.handoff_epoch = self.handoff_epoch.saturating_add(1);
+        let _epoch = self.shared.begin_handoff(device);
         tracing::info!(device = %device, "Bluetooth handoff started; draining A2DP writer");
         ArbiterOutcome {
             active_changed: None,
             pause_device: Some(device),
-            release_device: None,
         }
     }
 
     /// Current handoff generation (guards stale background timers).
     #[must_use]
-    pub const fn handoff_epoch(&self) -> u64 {
-        self.handoff_epoch
-    }
-
-    /// Records that the AVRCP `Pause` retry fired for the current epoch.
-    pub fn note_retry_sent(&mut self) {
-        tracing::debug!(device = ?self.handoff_device, "AVRCP Pause retry sent");
+    pub fn handoff_epoch(&self) -> u64 {
+        self.shared.epoch()
     }
 
     /// PDF settle completion: the phone closed its own writer (`Running` false).
     pub fn settle_idle(&mut self) {
-        if self.handoff == BtHandoffState::Draining {
-            self.handoff = BtHandoffState::Idle;
-            self.handoff_device = None;
-            self.handoff_epoch = self.handoff_epoch.saturating_add(1);
-            tracing::info!("Bluetooth handoff settled; A2DP writer closed, ACL preserved");
-        }
+        self.shared.settle_idle();
     }
 
     /// PDF settle-deadline expiry: the writer is still `Running` after the
     /// deadline, so park it (never `DisconnectProfile`).
     pub fn park_lingering(&mut self) {
-        if self.handoff == BtHandoffState::Draining {
-            self.handoff = BtHandoffState::ParkedRunning;
-            tracing::info!(
-                device = ?self.handoff_device,
-                "A2DP writer still running past settle deadline; parking (BT_PARKED_RUNNING)"
-            );
-        }
+        self.shared.park_lingering();
     }
 }
 
-/// Shared active-device state mirrored on D-Bus.
+/// Shared active-device state mirrored on D-Bus, and the single owner of the
+/// PDF handoff state machine (`handoff` + `handoff_device` + `handoff_epoch`).
+///
+/// Both the run loop (`ActiveSourceState`) and the D-Bus `PauseActive` handler
+/// operate on the same handoff state through this handle, so there is exactly
+/// one source of truth and one epoch counter.
 #[derive(Debug, Clone, Default)]
 pub struct SharedActiveSource {
-    active: Arc<Mutex<Option<BtAddress>>>,
-    epoch: Arc<Mutex<u64>>,
+    inner: Arc<Mutex<SharedInner>>,
+}
+
+#[derive(Debug, Default)]
+struct SharedInner {
+    active: Option<BtAddress>,
+    handoff: BtHandoffState,
+    handoff_device: Option<BtAddress>,
+    epoch: u64,
+    /// Handle of the in-flight settle watcher, aborted on a new handoff.
+    watcher: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl SharedActiveSource {
@@ -466,49 +450,120 @@ impl SharedActiveSource {
         Self::default()
     }
 
+    fn lock(&self) -> std::sync::MutexGuard<'_, SharedInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Reads the current active device.
     #[must_use]
     pub fn get(&self) -> Option<BtAddress> {
-        *self
-            .active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.lock().active
     }
 
     /// Updates the current active device.
     pub fn set(&self, device: Option<BtAddress>) {
-        *self
-            .active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = device;
+        self.lock().active = device;
     }
 
-    /// Reads the current handoff epoch (guards stale settle timers).
+    /// Returns the current handoff state.
+    #[must_use]
+    pub fn handoff(&self) -> BtHandoffState {
+        self.lock().handoff
+    }
+
+    /// Returns the device whose handoff is in progress, if any.
+    #[must_use]
+    pub fn handoff_device(&self) -> Option<BtAddress> {
+        self.lock().handoff_device
+    }
+
+    /// Returns the current handoff epoch (guards stale settle timers).
     #[must_use]
     pub fn epoch(&self) -> u64 {
-        *self
-            .epoch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.lock().epoch
     }
 
-    /// Advances the handoff epoch (invalidates in-flight settle timers).
-    pub fn bump_epoch(&self) {
-        let mut g = self
-            .epoch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *g = g.saturating_add(1);
+    /// Begins a handoff for `device`: moves to `Draining`, records the device,
+    /// bumps the epoch, and aborts any prior settle watcher. Returns the epoch
+    /// the new watcher must guard on.
+    #[must_use]
+    pub fn begin_handoff(&self, device: BtAddress) -> u64 {
+        let mut g = self.lock();
+        g.handoff = BtHandoffState::Draining;
+        g.handoff_device = Some(device);
+        g.epoch = g.epoch.saturating_add(1);
+        if let Some(h) = g.watcher.take() {
+            h.abort();
+        }
+        g.epoch
+    }
+
+    /// Records the settle watcher handle for the current handoff.
+    pub fn set_watcher(&self, handle: tokio::task::JoinHandle<()>) {
+        self.lock().watcher = Some(handle);
     }
 
     /// Settles the handoff to `Idle` (writer closed) and advances the epoch.
     pub fn settle_idle(&self) {
-        self.bump_epoch();
+        let mut g = self.lock();
+        if g.handoff == BtHandoffState::Draining {
+            g.handoff = BtHandoffState::Idle;
+            g.handoff_device = None;
+            g.epoch = g.epoch.saturating_add(1);
+            tracing::info!("Bluetooth handoff settled; A2DP writer closed, ACL preserved");
+        }
     }
 
     /// Parks the lingering writer (`BT_PARKED_RUNNING`) and advances the epoch.
     pub fn park_lingering(&self) {
-        self.bump_epoch();
+        let mut g = self.lock();
+        if g.handoff == BtHandoffState::Draining {
+            g.handoff = BtHandoffState::ParkedRunning;
+            tracing::info!(
+                device = ?g.handoff_device,
+                "A2DP writer still running past settle deadline; parking (BT_PARKED_RUNNING)"
+            );
+        }
+    }
+
+    /// Applies a resume trigger for `device`: if it is the handoff device and
+    /// the handoff is `Draining`/`ParkedRunning`, promote back to `Active`.
+    /// Returns `true` when the handoff was cancelled (caller promotes the
+    /// device and reports `active_changed` based on its own active state).
+    #[must_use]
+    pub fn on_resume(&self, device: BtAddress) -> bool {
+        let mut g = self.lock();
+        if matches!(
+            g.handoff,
+            BtHandoffState::Draining | BtHandoffState::ParkedRunning
+        ) && g.handoff_device == Some(device)
+        {
+            g.handoff = BtHandoffState::Active;
+            g.handoff_device = None;
+            g.epoch = g.epoch.saturating_add(1);
+            if let Some(h) = g.watcher.take() {
+                h.abort();
+            }
+            g.active = Some(device);
+            return true;
+        }
+        false
+    }
+
+    /// Clears the handoff back to `Active` (a device acquired/promoted the slot).
+    pub fn mark_active(&self) {
+        let mut g = self.lock();
+        g.handoff = BtHandoffState::Active;
+        g.handoff_device = None;
+    }
+
+    /// Clears the handoff to `Idle` (no active device).
+    pub fn mark_idle(&self) {
+        let mut g = self.lock();
+        g.handoff = BtHandoffState::Idle;
+        g.handoff_device = None;
     }
 }
 
@@ -559,19 +614,19 @@ impl ActiveSourceIface {
             return;
         };
         // PDF critical path: the DSP route was already switched to MPD by
-        // audio-manager. Send AVRCP Pause off the critical path, then start the
-        // background settle watcher (parks the writer if it lingers past the
-        // deadline). Never DisconnectProfile (that drops the ACL).
+        // audio-manager. Begin the handoff (single owner: SharedActiveSource),
+        // send AVRCP Pause, then spawn the background settle watcher (parks the
+        // writer if it lingers past the deadline). Never DisconnectProfile.
+        let epoch = self.shared.begin_handoff(device);
         pause_remote_player(conn, device).await;
-        self.shared.bump_epoch();
-        let epoch = self.shared.epoch();
-        spawn_settle_watcher(
+        let handle = spawn_settle_watcher(
             conn.clone(),
             self.shared.clone(),
             device,
             epoch,
             SETTLE_DEADLINE,
         );
+        self.shared.set_watcher(handle);
         tracing::info!(%device, "PauseActive: AVRCP Pause sent; BT handoff draining");
     }
 }
@@ -657,54 +712,7 @@ async fn pause_remote_player(conn: &Connection, device: BtAddress) {
     }
 }
 
-async fn release_lingering_a2dp(conn: &Connection, device: BtAddress) {
-    let Some(objects) = fetch_bluez_objects(conn).await else {
-        return;
-    };
-    let Some(dev_path) = DbusClient::find_device_path(&objects, device) else {
-        tracing::warn!(%device, "No BlueZ Device1 object found to release lingering A2DP");
-        return;
-    };
-    let builder = match zbus::proxy::Builder::<Proxy<'_>>::new(conn)
-        .destination("org.bluez")
-        .and_then(|b| b.path(dev_path.as_ref()))
-        .and_then(|b| b.interface("org.bluez.Device1"))
-    {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::warn!(%device, path = %dev_path, error = %e, "Invalid Device1 proxy params");
-            return;
-        }
-    };
-    let proxy = match builder.build().await {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::warn!(%device, path = %dev_path, error = %e, "Failed to build Device1 proxy");
-            return;
-        }
-    };
-    match proxy
-        .call_method("DisconnectProfile", &(UUID_A2DP_SOURCE,))
-        .await
-    {
-        Ok(_) => tracing::info!(
-            %device,
-            path = %dev_path,
-            "Disconnected lingering A2DP profile on paused device so new source can play"
-        ),
-        Err(e) => tracing::warn!(
-            %device,
-            path = %dev_path,
-            error = %e,
-            "Failed to disconnect lingering A2DP profile on paused device"
-        ),
-    }
-}
-
 async fn apply_outcome(outcome: ArbiterOutcome, ctx: &ArbiterCtx<'_>) {
-    if let Some(addr) = outcome.release_device {
-        release_lingering_a2dp(ctx.control_conn, addr).await;
-    }
     if let Some(new_active) = outcome.active_changed {
         ctx.shared.set(new_active);
         ctx.bt.set_active_source(new_active);
@@ -934,11 +942,16 @@ pub enum SettleStep {
     Expired,
 }
 
-/// Pure settle-watcher decision: given whether the PCM is still `Running` and
-/// whether the deadline has elapsed, decide the next step (PDF §settle).
+/// Pure settle-watcher decision: given whether the PCM object was found, whether
+/// it is still `Running`, and whether the deadline has elapsed, decide the next
+/// step (PDF §settle).
+///
+/// An absent PCM object is treated as "still settling" (not closed): bluez-alsa
+/// can transiently drop and re-create the object during teardown, so only a
+/// found object with `Running == false` counts as a real close.
 #[must_use]
-pub const fn settle_step(running: bool, deadline_elapsed: bool) -> SettleStep {
-    if !running {
+pub const fn settle_step(pcm_found: bool, running: bool, deadline_elapsed: bool) -> SettleStep {
+    if pcm_found && !running {
         SettleStep::Closed
     } else if deadline_elapsed {
         SettleStep::Expired
@@ -947,7 +960,8 @@ pub const fn settle_step(running: bool, deadline_elapsed: bool) -> SettleStep {
     }
 }
 
-/// Spawns the PDF background settle watcher for `device`'s handoff.
+/// Spawns the PDF background settle watcher for `device`'s handoff and returns
+/// its join handle (stored so a subsequent handoff aborts the stale watcher).
 ///
 /// Waits up to [`SETTLE_DEADLINE`] for the phone to close its own A2DP writer
 /// (`org.bluealsa.PCM1.Running` -> false). If it closes, settles to
@@ -959,7 +973,7 @@ fn spawn_settle_watcher(
     device: BtAddress,
     epoch: u64,
     deadline: Duration,
-) {
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut pcm_path: Option<String> = None;
         let deadline_at = tokio::time::Instant::now() + deadline;
@@ -972,7 +986,11 @@ fn spawn_settle_watcher(
                 pcm_path = find_a2dp_pcm_path(&objects, device);
             }
             let running = pcm_path.as_ref().is_some_and(|p| pcm_running(&objects, p));
-            match settle_step(running, tokio::time::Instant::now() >= deadline_at) {
+            match settle_step(
+                pcm_path.is_some(),
+                running,
+                tokio::time::Instant::now() >= deadline_at,
+            ) {
                 SettleStep::Wait => {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
@@ -992,7 +1010,7 @@ fn spawn_settle_watcher(
                 }
             }
         }
-    });
+    })
 }
 
 /// Runs the active-source arbiter task forever.
@@ -1011,7 +1029,7 @@ pub async fn run_task(
         return;
     };
 
-    let mut state = ActiveSourceState::new();
+    let mut state = ActiveSourceState::with_shared(shared.clone());
     let mut backoff = RECONNECT_BACKOFF_BASE;
     let mut need_reconnect = false;
     let mut seeded = false;

@@ -35,7 +35,6 @@ fn first_play_wins_and_pauses_shutout_once_per_transition() {
         ArbiterOutcome {
             active_changed: Some(Some(addr_a())),
             pause_device: None,
-            release_device: None,
         }
     );
     assert_eq!(state.active(), Some(addr_a()));
@@ -53,7 +52,6 @@ fn first_play_wins_and_pauses_shutout_once_per_transition() {
         ArbiterOutcome {
             active_changed: None,
             pause_device: Some(addr_b()),
-            release_device: None,
         }
     );
     assert_eq!(state.active(), Some(addr_a()));
@@ -71,7 +69,6 @@ fn first_play_wins_and_pauses_shutout_once_per_transition() {
         ArbiterOutcome {
             active_changed: None,
             pause_device: Some(addr_b()),
-            release_device: None,
         }
     );
 }
@@ -91,7 +88,6 @@ fn paused_active_device_with_lingering_pcm_hands_over_to_new_player() {
         ArbiterOutcome {
             active_changed: Some(Some(addr_b())),
             pause_device: None,
-            release_device: Some(addr_a()),
         }
     );
     assert_eq!(state.active(), Some(addr_b()));
@@ -102,7 +98,6 @@ fn paused_active_device_with_lingering_pcm_hands_over_to_new_player() {
     state.seed([(PCM_A, true), (PCM_B, false)]);
     let out = state.on_pcm_running_changed(PCM_B, true);
     assert_eq!(out.pause_device, Some(addr_b()));
-    assert_eq!(out.release_device, None);
 }
 
 #[test]
@@ -118,7 +113,6 @@ fn release_promotes_still_running_device_or_goes_idle() {
         ArbiterOutcome {
             active_changed: Some(Some(addr_b())),
             pause_device: None,
-            release_device: None,
         }
     );
     assert_eq!(state.active(), Some(addr_b()));
@@ -130,7 +124,6 @@ fn release_promotes_still_running_device_or_goes_idle() {
         ArbiterOutcome {
             active_changed: Some(None),
             pause_device: None,
-            release_device: None,
         }
     );
     assert_eq!(state.active(), None);
@@ -153,7 +146,6 @@ fn promotion_prefers_recent_client_delay_and_ignores_hfp() {
         ArbiterOutcome {
             active_changed: Some(Some(addr_b())),
             pause_device: None,
-            release_device: None,
         }
     );
 }
@@ -173,7 +165,6 @@ fn seed_handles_zero_one_and_two_running_pcms() {
         ArbiterOutcome {
             active_changed: Some(Some(addr_a())),
             pause_device: None,
-            release_device: None,
         }
     );
 
@@ -334,7 +325,7 @@ fn pdf_silent_streaming_deadline_park() {
 
     // Deadline expires with writer still Running -> park.
     assert_eq!(
-        settle_step(true, true),
+        settle_step(true, true, true),
         bt_manager::active_source::SettleStep::Expired
     );
     st.park_lingering();
@@ -372,7 +363,7 @@ fn pdf_late_self_heal_from_parked() {
 #[test]
 fn pdf_avrcp_pause_dropped_once_settles() {
     assert_eq!(
-        settle_step(false, false),
+        settle_step(true, false, false),
         bt_manager::active_source::SettleStep::Closed
     );
     let mut st = ActiveSourceState::new();
@@ -426,7 +417,7 @@ fn pdf_reconciler_inhibition_parks_not_disconnects() {
     st.begin_handoff(addr_a());
     st.park_lingering();
     assert_eq!(st.handoff(), BtHandoffState::ParkedRunning);
-    // No release_device is ever emitted by the handoff path.
+    // The handoff path never emits a release (no DisconnectProfile).
     let out = st.on_pcm_running_changed(PCM_A, true);
-    assert_eq!(out.release_device, None);
+    assert_eq!(out, ArbiterOutcome::default());
 }
