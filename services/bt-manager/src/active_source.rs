@@ -189,6 +189,26 @@ impl ActiveSourceState {
         }
     }
 
+    /// Records the known AVRCP `MediaPlayer1.Status` (`playing` vs paused/stopped)
+    /// for `device` **without** triggering the resume promotion.
+    ///
+    /// The run loop uses this to record a `paused|stopped -> playing` edge the
+    /// moment it arrives, so a concurrent PCM transition on another device sees
+    /// the up-to-date status during the debounce window (otherwise a resuming
+    /// handoff device could be mistaken for paused and lose the slot).
+    pub fn note_player_status(&mut self, device: BtAddress, playing: bool) {
+        self.player_playing.insert(device, playing);
+    }
+
+    /// Returns whether any A2DP PCM entry (running or not) exists for `address`.
+    ///
+    /// Used to re-validate a debounced resume: a device that disconnected during
+    /// the debounce window has no PCM entry and must not be promoted.
+    #[must_use]
+    pub fn has_pcm(&self, address: BtAddress) -> bool {
+        self.pcms.values().any(|e| e.address == address)
+    }
+
     /// Updates the known AVRCP `MediaPlayer1.Status` (`playing` vs paused/stopped)
     /// for `device`.
     ///
@@ -862,8 +882,20 @@ async fn drive_arbiter_streams(
                 }
             }, if pending_resume.is_some() => {
                 if let Some((addr, _)) = pending_resume.take() {
-                    let outcome = state.on_player_status_changed(addr, true);
-                    apply_outcome(outcome, ctx).await;
+                    // Re-validate at fire time: the device may have disconnected
+                    // during the debounce window (no PCM left) or the handoff may
+                    // have ended, in which case there is nothing to promote.
+                    let still_handoff = ctx.shared.handoff_device() == Some(addr)
+                        && matches!(
+                            ctx.shared.handoff(),
+                            BtHandoffState::Draining | BtHandoffState::ParkedRunning
+                        );
+                    if still_handoff && state.has_pcm(addr) {
+                        let outcome = state.on_player_status_changed(addr, true);
+                        apply_outcome(outcome, ctx).await;
+                    } else {
+                        tracing::debug!(%addr, "Resume debounce cancelled: device gone or handoff ended");
+                    }
                 }
             }
             msg = streams.added.next() => {
@@ -919,7 +951,11 @@ async fn drive_arbiter_streams(
                             BtHandoffState::Draining | BtHandoffState::ParkedRunning
                         );
                     if is_handoff_resume {
-                        // Hold the edge; the timer branch promotes if it persists.
+                        // Record the playing status immediately so a concurrent
+                        // PCM transition on another device does not mistake this
+                        // resuming device for paused; only the promotion is
+                        // debounced (the timer branch re-validates and promotes).
+                        state.note_player_status(addr, true);
                         pending_resume = Some((addr, tokio::time::Instant::now() + RESUME_DEBOUNCE));
                     } else {
                         // A flap back to paused/stopped cancels a pending resume.

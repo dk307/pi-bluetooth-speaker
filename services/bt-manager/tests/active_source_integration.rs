@@ -456,3 +456,38 @@ fn non_handoff_playing_status_does_not_promote() {
     assert_eq!(st.active(), Some(addr_a()));
     assert_eq!(st.handoff(), BtHandoffState::ParkedRunning);
 }
+
+/// L2-a: recording the playing status immediately (`note_player_status`) closes the
+/// debounce window so another device starting playback is shut out instead of
+/// stealing the slot from the resuming handoff device.
+#[test]
+fn noted_resume_status_prevents_pcm_steal_during_debounce() {
+    let mut st = ActiveSourceState::new();
+    st.on_pcm_running_changed(PCM_A, true);
+    st.begin_handoff(addr_a());
+    st.park_lingering();
+
+    // The run loop records the playing edge immediately, before the timer fires.
+    st.note_player_status(addr_a(), true);
+    // Handoff is still ParkedRunning (no promotion yet).
+    assert_eq!(st.handoff(), BtHandoffState::ParkedRunning);
+
+    // Device B starts streaming during the debounce window: because A is now
+    // recorded as playing, B is shut out rather than handed the slot.
+    let out = st.on_pcm_running_changed(PCM_B, true);
+    assert_eq!(out.pause_device, Some(addr_b()));
+    assert_eq!(out.active_changed, None);
+    assert_eq!(st.active(), Some(addr_a()));
+}
+
+/// L2-b: `has_pcm` reflects whether a device still has a PCM entry, so a
+/// debounced resume can be cancelled when the device disconnected mid-window.
+#[test]
+fn has_pcm_tracks_presence_for_resume_revalidation() {
+    let mut st = ActiveSourceState::new();
+    assert!(!st.has_pcm(addr_a()));
+    st.on_pcm_running_changed(PCM_A, true);
+    assert!(st.has_pcm(addr_a()));
+    st.on_pcm_removed(PCM_A);
+    assert!(!st.has_pcm(addr_a()));
+}
