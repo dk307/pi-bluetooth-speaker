@@ -580,6 +580,22 @@ impl SourceArbiter {
         self.active = Some(id.clone());
         self.last_source = Some(id.clone());
 
+        // A displaced Bluetooth source enters `BT_DRAINING` in `bt-manager`
+        // (keeping `ActiveDevice` non-empty until its writer closes). Clear its
+        // `streaming` flag immediately so a brief loopback dip on the new source
+        // (e.g. MPD buffering HLS) cannot fall back to the draining Bluetooth
+        // device and pause the new source. Only a genuine `on_bluetooth_active(true)`
+        // resume from `bt-manager` may re-enable it.
+        if let Some(ref displaced) = pause_displaced
+            && self
+                .registry
+                .get(displaced)
+                .is_some_and(|d| matches!(d.control, ControlSpec::BluetoothDbus))
+            && let Some(rt) = self.runtime.get_mut(displaced)
+        {
+            rt.streaming = false;
+        }
+
         ArbiterOutcome {
             active_changed: changed.then(|| Some(id.clone())),
             pinned_changed: None,

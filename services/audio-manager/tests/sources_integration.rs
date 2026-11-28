@@ -1490,3 +1490,30 @@ async fn bt_active_device_watcher_tracks_initial_resume_and_shutdown() {
         .expect("watcher should exit cleanly on shutdown")
         .unwrap();
 }
+
+/// Regression: when MPD (`rmpd`) takes over from an active Bluetooth source, a
+/// brief loopback `active=false` dip while MPD opens/buffers its stream must NOT
+/// fall back to the draining Bluetooth source and pause MPD.
+#[test]
+fn mpd_takeover_from_bluetooth_does_not_fall_back_on_brief_mpd_dip() {
+    let reg = SourceRegistry::default_appliance();
+    let mut arbiter = SourceArbiter::new(reg, PersistedSourceState::default());
+    arbiter.seed([(sid("bluetooth"), false, 48_000), (sid("rmpd"), false, 0)]);
+
+    // Bluetooth is playing.
+    let bt_on = arbiter.on_bluetooth_active(true);
+    assert_eq!(bt_on.active_changed, Some(Some(sid("bluetooth"))));
+
+    // MPD resumes -> ReportPlayIntent switches to `rmpd` and pauses `bluetooth`.
+    let mpd_takeover = arbiter.on_play_intent(&sid("rmpd"));
+    assert_eq!(mpd_takeover.active_changed, Some(Some(sid("rmpd"))));
+    assert_eq!(mpd_takeover.pause_sources, vec![sid("bluetooth")]);
+
+    // MPD opens loopback, then briefly dips while buffering: must stay on `rmpd`
+    // and must NOT pause `rmpd` or fall back to draining `bluetooth`.
+    arbiter.on_activity(&sid("rmpd"), true, 44_100);
+    let dip = arbiter.on_activity(&sid("rmpd"), false, 0);
+    assert_eq!(dip.active_changed, None);
+    assert!(dip.pause_sources.is_empty());
+    assert_eq!(arbiter.active(), Some(&sid("rmpd")));
+}
