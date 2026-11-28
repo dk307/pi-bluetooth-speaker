@@ -3,7 +3,6 @@
 
 use bt_manager::active_source::{
     ActiveSourceState, ArbiterOutcome, BtHandoffState, SharedActiveSource, serve_active_source_on,
-    settle_step,
 };
 use speaker_bluetooth::{
     ACTIVE_DEVICE_PROPERTY, ACTIVE_SOURCE_DBUS_NAME, ACTIVE_SOURCE_INTERFACE,
@@ -324,10 +323,6 @@ fn pdf_silent_streaming_deadline_park() {
     assert_eq!(st.handoff(), BtHandoffState::Draining);
 
     // Deadline expires with writer still Running -> park.
-    assert_eq!(
-        settle_step(true, true, true),
-        bt_manager::active_source::SettleStep::Expired
-    );
     st.park_lingering();
     assert_eq!(st.handoff(), BtHandoffState::ParkedRunning);
 
@@ -358,21 +353,21 @@ fn pdf_late_self_heal_from_parked() {
     assert_eq!(st.handoff(), BtHandoffState::Idle);
 }
 
-/// Scenario 4: AVRCP Pause Dropped Once: settle watcher still closes cleanly when the
-/// first Pause is dropped (the retry is a production timer; here we assert the
-/// settle helper reaches Closed once Running is false).
+/// Scenario 4: AVRCP Pause Dropped Once: after the single retry pauses the
+/// phone, either `PCM1.Running=false` or `MediaTransport1.State="idle"` settles
+/// the handoff cleanly to `BT_IDLE` and bumps the epoch.
 #[test]
 fn pdf_avrcp_pause_dropped_once_settles() {
-    assert_eq!(
-        settle_step(true, false, false),
-        bt_manager::active_source::SettleStep::Closed
-    );
     let mut st = ActiveSourceState::new();
     st.on_pcm_running_changed(PCM_A, true);
     st.begin_handoff(addr_a());
-    st.on_pcm_running_changed(PCM_A, false);
-    st.settle_idle();
+    let draining_epoch = st.handoff_epoch();
+
+    // Corroborating BlueZ MediaTransport1.State="idle" settles immediately.
+    let out = st.on_transport_state_changed(addr_a(), "idle");
+    assert_eq!(out.active_changed, Some(None));
     assert_eq!(st.handoff(), BtHandoffState::Idle);
+    assert!(st.handoff_epoch() > draining_epoch);
 }
 
 /// Scenario 5: Mid-Drain User Unpause Race: resume while Draining promotes BT and
@@ -573,4 +568,62 @@ fn idle_gate_allows_genuine_playing_device() {
     let out = st.on_pcm_running_changed(PCM_B, true);
     assert_eq!(out.active_changed, Some(Some(addr_b())));
     assert_eq!(st.active(), Some(addr_b()));
+}
+
+/// Disconnect (`InterfacesRemoved`) during `BT_DRAINING` settles cleanly to
+/// `BT_IDLE` and bumps the epoch rather than parking a disconnected device.
+#[test]
+fn disconnect_during_draining_settles_idle_and_bumps_epoch() {
+    let mut st = ActiveSourceState::new();
+    st.on_pcm_running_changed(PCM_A, true);
+    st.begin_handoff(addr_a());
+    let epoch = st.handoff_epoch();
+
+    let out = st.on_pcm_removed(PCM_A);
+    assert_eq!(out.active_changed, Some(None));
+    assert_eq!(st.handoff(), BtHandoffState::Idle);
+    assert!(st.handoff_epoch() > epoch);
+}
+
+/// Late self-heal from `BT_PARKED_RUNNING` via either `PCM1.Running=false` or
+/// `MediaTransport1.State="idle"` settles directly to `BT_IDLE` and bumps epoch.
+#[test]
+fn parked_running_late_self_heal_via_pcm_or_transport_settles_idle() {
+    let mut st = ActiveSourceState::new();
+    st.on_pcm_running_changed(PCM_A, true);
+    st.begin_handoff(addr_a());
+    st.park_lingering();
+    let epoch = st.handoff_epoch();
+    assert_eq!(st.handoff(), BtHandoffState::ParkedRunning);
+
+    let out = st.on_pcm_running_changed(PCM_A, false);
+    assert_eq!(out.active_changed, Some(None));
+    assert_eq!(st.handoff(), BtHandoffState::Idle);
+    assert!(st.handoff_epoch() > epoch);
+
+    // Same via MediaTransport1.State="idle"
+    st.on_pcm_running_changed(PCM_A, true);
+    st.begin_handoff(addr_a());
+    st.park_lingering();
+    let epoch2 = st.handoff_epoch();
+    // Non-idle transport states are ignored.
+    assert_eq!(
+        st.on_transport_state_changed(addr_a(), "active"),
+        ArbiterOutcome::default()
+    );
+    let out = st.on_transport_state_changed(addr_a(), "idle");
+    assert_eq!(out.active_changed, Some(None));
+    assert_eq!(st.handoff(), BtHandoffState::Idle);
+    assert!(st.handoff_epoch() > epoch2);
+}
+
+/// `seed_with_players` must not promote a device whose `MediaPlayer1.Status` is
+/// already paused/stopped even if its A2DP PCM is lingering `Running=true`.
+#[test]
+fn seed_with_players_ignores_paused_lingering_pcm() {
+    let mut st = ActiveSourceState::new();
+    let out = st.seed_with_players([(PCM_A, true), (PCM_B, false)], [(addr_a(), false)]);
+    assert_eq!(out, ArbiterOutcome::default());
+    assert_eq!(st.active(), None);
+    assert_eq!(st.handoff(), BtHandoffState::Idle);
 }

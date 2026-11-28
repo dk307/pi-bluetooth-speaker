@@ -1151,6 +1151,21 @@ fn bluetooth_loopback_edge_does_not_activate_only_active_device_signal() {
     assert_eq!(arbiter.active(), Some(&sid("rmpd")));
 }
 
+/// Regression: `seed()` must preserve Bluetooth's observed loopback `rate_hz`
+/// (e.g. 44.1 kHz) so an immediate `on_bluetooth_active(true)` routes CamillaDSP
+/// at the real stream rate instead of falling back to 48 kHz.
+#[test]
+fn seed_preserves_bluetooth_rate_hz_for_subsequent_activation() {
+    let reg = SourceRegistry::default_appliance();
+    let mut arbiter = SourceArbiter::new(reg, PersistedSourceState::default());
+    let seeded = arbiter.seed([(sid("bluetooth"), true, 44_100), (sid("rmpd"), false, 0)]);
+    assert_eq!(seeded.active_changed, None);
+
+    let active = arbiter.on_bluetooth_active(true);
+    assert_eq!(active.active_changed, Some(Some(sid("bluetooth"))));
+    assert_eq!(active.dsp_target.as_ref().map(|t| t.rate_hz), Some(44_100));
+}
+
 #[test]
 fn mpd_host_and_port_serde_enforces_invariants() {
     assert!(serde_json::from_str::<MpdHost>("\"\"").is_err());
@@ -1374,4 +1389,104 @@ fn source_manager_honors_default_policy_when_state_file_missing() {
     );
     assert_eq!(mgr.arbiter().policy(), AutoSwitchPolicy::Priority);
     assert_eq!(snapshot.policy_str(), "priority");
+}
+
+#[derive(Default)]
+struct FakeBluetoothIface {
+    active_device: std::sync::Mutex<String>,
+}
+
+#[interface(name = "org.speaker.Bluetooth1")]
+impl FakeBluetoothIface {
+    #[zbus(property)]
+    fn active_device(&self) -> String {
+        self.active_device.lock().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn bt_active_device_watcher_tracks_initial_resume_and_shutdown() {
+    use audio_manager::sources::manager::run_bt_active_device_watcher;
+    use zbus::object_server::SignalEmitter;
+
+    let (_daemon, address) = spawn_private_bus();
+    let server_conn = zbus::connection::Builder::address(address.as_str())
+        .unwrap()
+        .name("org.speaker.Bluetooth")
+        .unwrap()
+        .serve_at("/org/speaker/bluetooth", FakeBluetoothIface::default())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+
+    let client_conn = zbus::connection::Builder::address(address.as_str())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+
+    let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+    let watcher = tokio::spawn(run_bt_active_device_watcher(client_conn, cmd_tx.clone()));
+
+    async fn next_bt_active(rx: &mut mpsc::Receiver<SourceCommand>) -> bool {
+        match tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("watcher command should arrive")
+            .expect("channel open")
+            .kind
+        {
+            SourceCommandKind::BluetoothActiveDevice(active) => active,
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    // 1. Initial snapshot: empty ActiveDevice -> false.
+    assert!(!next_bt_active(&mut cmd_rx).await);
+
+    // Helper to update property and emit PropertiesChanged.
+    let emitter = SignalEmitter::new(&server_conn, "/org/speaker/bluetooth").unwrap();
+    let iface_ref = server_conn
+        .object_server()
+        .interface::<_, FakeBluetoothIface>("/org/speaker/bluetooth")
+        .await
+        .unwrap();
+
+    // 2. false -> true: device acquires BT slot.
+    *iface_ref.get().await.active_device.lock().unwrap() = "AA:BB:CC:DD:EE:FF".to_string();
+    iface_ref
+        .get()
+        .await
+        .active_device_changed(&emitter)
+        .await
+        .unwrap();
+    assert!(next_bt_active(&mut cmd_rx).await);
+
+    // 3. Same-value true -> true resume signal (BT_DRAINING / BT_PARKED_RUNNING
+    //    resume): must NOT be dropped by zbus cache or watcher deduplication.
+    iface_ref
+        .get()
+        .await
+        .active_device_changed(&emitter)
+        .await
+        .unwrap();
+    assert!(next_bt_active(&mut cmd_rx).await);
+
+    // 4. true -> false: device releases BT slot.
+    iface_ref.get().await.active_device.lock().unwrap().clear();
+    iface_ref
+        .get()
+        .await
+        .active_device_changed(&emitter)
+        .await
+        .unwrap();
+    assert!(!next_bt_active(&mut cmd_rx).await);
+
+    // 5. Dropping cmd_rx causes watcher to exit cleanly on cmd_tx.closed().
+    drop(cmd_rx);
+    drop(cmd_tx);
+    tokio::time::timeout(Duration::from_secs(2), watcher)
+        .await
+        .expect("watcher should exit cleanly on shutdown")
+        .unwrap();
 }

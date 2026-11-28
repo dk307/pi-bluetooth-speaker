@@ -169,18 +169,21 @@ impl SourceArbiter {
         readings: impl IntoIterator<Item = (SourceId, bool, u32)>,
     ) -> ArbiterOutcome {
         let prev_active = self.active.clone();
-        for (id, streaming, rate_hz) in readings {
+        for (id, raw_streaming, rate_hz) in readings {
             // The Bluetooth source is not loopback-driven: its activity is set
             // by bt-manager's Status-gated `ActiveDevice` (`on_bluetooth_active`),
             // so never seed it as streaming from a raw loopback/PCM reading.
+            // Preserve `rate_hz` when the loopback subdevice is already active so
+            // an immediate `on_bluetooth_active(true)` configures CamillaDSP with
+            // the true stream rate rather than the 48 kHz fallback.
             let is_bluetooth = self
                 .registry
                 .get(&id)
                 .is_some_and(|d| matches!(d.control, ControlSpec::BluetoothDbus));
-            let streaming = streaming && !is_bluetooth;
+            let streaming = raw_streaming && !is_bluetooth;
             if let Some(rt) = self.runtime.get_mut(&id) {
                 rt.streaming = streaming;
-                rt.rate_hz = if streaming { rate_hz } else { 0 };
+                rt.rate_hz = if raw_streaming { rate_hz } else { 0 };
                 if streaming {
                     self.seq = self.seq.saturating_add(1);
                     rt.last_active_seq = self.seq;

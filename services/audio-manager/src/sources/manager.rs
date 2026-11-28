@@ -442,7 +442,11 @@ pub async fn run_bt_active_device_watcher(conn: Connection, cmd_tx: mpsc::Sender
         if cmd_tx.is_closed() {
             return;
         }
-        let proxy = match BluetoothIfaceProxy::new(&conn).await {
+        let proxy = match BluetoothIfaceProxy::builder(&conn)
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
+        {
             Ok(p) => p,
             Err(e) => {
                 debug!(error = %e, "bt-manager ActiveDevice proxy build failed; retrying");
@@ -453,15 +457,26 @@ pub async fn run_bt_active_device_watcher(conn: Connection, cmd_tx: mpsc::Sender
         };
         backoff = Duration::from_millis(500);
 
+        // Subscribe BEFORE reading the initial property so no `ActiveDevice`
+        // change can be missed between snapshot and signal registration.
+        let mut changes = proxy.receive_active_device_changed().await;
+
         // Initial read so the arbiter converges to the current state at startup.
         let mut last = read_bt_active(&proxy).await;
         if send_bt_active(&cmd_tx, last).await.is_err() {
             return;
         }
 
-        let mut changes = proxy.receive_active_device_changed().await;
-
-        while let Some(ev) = changes.next().await {
+        loop {
+            let ev = tokio::select! {
+                () = cmd_tx.closed() => return,
+                maybe_ev = changes.next() => {
+                    let Some(ev) = maybe_ev else {
+                        break;
+                    };
+                    ev
+                }
+            };
             let active = match ev.get().await {
                 Ok(d) => !d.is_empty(),
                 Err(e) => {
@@ -469,7 +484,13 @@ pub async fn run_bt_active_device_watcher(conn: Connection, cmd_tx: mpsc::Sender
                     continue;
                 }
             };
-            if active != last {
+            // Always forward non-empty `ActiveDevice` signals even when `last`
+            // was already `true`: during a `BT_DRAINING` / `BT_PARKED_RUNNING`
+            // handoff, `bt-manager` keeps `ActiveDevice` non-empty and re-emits
+            // `ActiveDeviceChanged` on a genuine resume so audio-manager can
+            // reclaim the DSP route and pause MPD. Only deduplicate repeated
+            // empty (`false -> false`) signals.
+            if active || active != last {
                 last = active;
                 info!(active, "bt-manager ActiveDevice changed");
                 if send_bt_active(&cmd_tx, active).await.is_err() {
