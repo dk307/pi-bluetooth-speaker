@@ -144,6 +144,7 @@ fn reconcile_snapshots_case_a_orphaned_transport() {
         has_bluez_transport: true,
         has_bluealsa_pcm: false, // orphaned fd1 in BlueZ
         has_voice_call_pcm: false,
+        player_paused: false,
     };
 
     // Tick 1: observed divergence, tick counter advances to 1, no action yet (debounce)
@@ -181,6 +182,7 @@ fn reconcile_snapshots_case_b_acl_half_reconnect() {
         has_bluez_transport: false, // no transport
         has_bluealsa_pcm: false,    // no PCM
         has_voice_call_pcm: false,
+        player_paused: false,
     };
 
     // Tick 1 (3s): debounce
@@ -231,6 +233,7 @@ fn reconcile_snapshots_ignores_unpaired_or_non_a2dp_devices() {
         has_bluez_transport: false,
         has_bluealsa_pcm: false,
         has_voice_call_pcm: false,
+        player_paused: false,
     };
 
     let non_a2dp = BluezDeviceSnapshot {
@@ -243,6 +246,7 @@ fn reconcile_snapshots_ignores_unpaired_or_non_a2dp_devices() {
         has_bluez_transport: false,
         has_bluealsa_pcm: false,
         has_voice_call_pcm: false,
+        player_paused: false,
     };
 
     let actions = reconcile_snapshots(&mut tracked, &[unpaired, non_a2dp]);
@@ -272,6 +276,7 @@ fn reconcile_snapshots_preserves_cap_across_transient_disconnect() {
         has_bluez_transport: false,
         has_bluealsa_pcm: false,
         has_voice_call_pcm: false,
+        player_paused: false,
     };
 
     let actions = reconcile_snapshots(&mut tracked, std::slice::from_ref(&disconnected_snapshot));
@@ -298,6 +303,7 @@ fn reconcile_snapshots_voice_call_protection() {
         has_bluez_transport: false,
         has_bluealsa_pcm: false,
         has_voice_call_pcm: true, // phone call active!
+        player_paused: false,
     };
 
     let actions = reconcile_snapshots(&mut tracked, &[in_call]);
@@ -328,6 +334,7 @@ fn reconcile_snapshots_backs_off_after_max_resets() {
         has_bluez_transport: true,
         has_bluealsa_pcm: false,
         has_voice_call_pcm: false,
+        player_paused: false,
     };
 
     let actions = reconcile_snapshots(&mut tracked, std::slice::from_ref(&snapshot));
@@ -577,4 +584,66 @@ async fn test_mock_reconciler_new_mocked_and_controller() {
     assert_eq!(ctrl.connect_profile_calls().len(), 2);
     assert_eq!(ctrl.disconnect_calls().len(), 2);
     assert_eq!(ctrl.connect_calls().len(), 2);
+}
+
+#[test]
+fn build_snapshots_and_reconcile_inhibit_recovery_when_player_paused() {
+    let dev_path = "/org/bluez/hci0/dev_30_E0_44_67_38_A2";
+    let player_path = "/org/bluez/hci0/dev_30_E0_44_67_38_A2/avrcp/player0";
+    let mut bluez_objs: ManagedObjects = HashMap::new();
+
+    let mut dev_props: HashMap<String, OwnedValue> = HashMap::new();
+    dev_props.insert("Connected".to_string(), OwnedValue::from(true));
+    dev_props.insert("Paired".to_string(), OwnedValue::from(true));
+    dev_props.insert(
+        "UUIDs".to_string(),
+        Value::from(vec![UUID_A2DP_SOURCE]).try_into().unwrap(),
+    );
+    let mut dev_ifaces = HashMap::new();
+    dev_ifaces.insert(owned_iface("org.bluez.Device1"), dev_props);
+    bluez_objs.insert(owned_path(dev_path), dev_ifaces);
+
+    // 1. Paused player -> player_paused=true, reconciler inhibits all actions
+    //    and resets any prior divergence_ticks.
+    let mut player_props: HashMap<String, OwnedValue> = HashMap::new();
+    player_props.insert("Status".to_string(), to_val("paused"));
+    let mut player_ifaces = HashMap::new();
+    player_ifaces.insert(owned_iface("org.bluez.MediaPlayer1"), player_props);
+    bluez_objs.insert(owned_path(player_path), player_ifaces);
+
+    let snaps = build_snapshots(&bluez_objs, &HashMap::new());
+    assert_eq!(snaps.len(), 1);
+    assert!(snaps[0].player_paused);
+
+    let mut tracked = HashMap::new();
+    tracked.insert(
+        snaps[0].path.clone(),
+        DeviceWatchState {
+            divergence_ticks: 2,
+            ..Default::default()
+        },
+    );
+    for _ in 0..5 {
+        let actions = reconcile_snapshots(&mut tracked, &snaps);
+        assert_eq!(actions, []);
+        assert_eq!(tracked[&snaps[0].path].divergence_ticks, 0);
+    }
+
+    // 2. Stopped player -> also player_paused=true.
+    bluez_objs
+        .get_mut(&owned_path(player_path))
+        .unwrap()
+        .get_mut(&owned_iface("org.bluez.MediaPlayer1"))
+        .unwrap()
+        .insert("Status".to_string(), to_val("stopped"));
+    assert!(build_snapshots(&bluez_objs, &HashMap::new())[0].player_paused);
+
+    // 3. Playing player -> player_paused=false (normal divergence healing applies).
+    bluez_objs
+        .get_mut(&owned_path(player_path))
+        .unwrap()
+        .get_mut(&owned_iface("org.bluez.MediaPlayer1"))
+        .unwrap()
+        .insert("Status".to_string(), to_val("playing"));
+    assert!(!build_snapshots(&bluez_objs, &HashMap::new())[0].player_paused);
 }

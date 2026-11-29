@@ -1,15 +1,18 @@
 //! Event-driven source manager orchestrating arbitration, DSP routing, persistence, and controls.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use speaker_dsp::DspDevice;
 use speaker_mpd::{MpdDevice, MpdEvent, MpdPlaybackState, MpdSubsystem};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
-use zbus::Connection;
 use zbus::object_server::SignalEmitter;
+use zbus::zvariant::Value;
+use zbus::{Connection, MatchRule, MessageStream};
 
 use crate::rate_watch::{
     DspRouteRequest, LoopbackState, RateWatchController, apply_route_request,
@@ -105,16 +108,24 @@ impl SourceManager {
     }
 
     /// Runs the production multi-source manager using the `hw:Loopback` ALSA ctl watcher.
+    ///
+    /// `system_conn` is the system-bus connection used to follow `bt-manager`'s
+    /// Status-gated `ActiveDevice`; when `None` (e.g. host tests) the Bluetooth
+    /// source is simply never activated.
     pub async fn run_with_alsa_loopback(
         mut self,
         cmd_tx: mpsc::Sender<SourceCommand>,
         cmd_rx: mpsc::Receiver<SourceCommand>,
+        system_conn: Option<Connection>,
     ) {
         for def in self.arbiter.registry().definitions() {
             if let ControlSpec::MpdTcp { host, port } = &def.control {
                 let mpd = MpdDevice::with_endpoint(host.clone(), *port);
                 tokio::spawn(run_mpd_play_watcher(def.id.clone(), mpd, cmd_tx.clone()));
             }
+        }
+        if let Some(conn) = system_conn {
+            tokio::spawn(run_bt_active_device_watcher(conn, cmd_tx.clone()));
         }
         let subdevices: Vec<u32> = self
             .arbiter
@@ -238,12 +249,16 @@ impl SourceManager {
     /// # Errors
     /// Returns an error string when `id` is unknown.
     pub async fn handle_command(&mut self, kind: SourceCommandKind) -> Result<(), String> {
+        debug!(?kind, "Handling audio source command");
         let outcome = match kind {
             SourceCommandKind::SelectSource(id) => self.arbiter.select_source(&id)?,
             SourceCommandKind::PinSource(id) => self.arbiter.pin_source(id.as_ref())?,
             SourceCommandKind::SetAutoSwitchPolicy(policy) => self.arbiter.set_policy(policy),
             SourceCommandKind::ReleaseSource(id) => self.arbiter.release_source(&id)?,
             SourceCommandKind::ReportPlayIntent(id) => self.arbiter.on_play_intent(&id),
+            SourceCommandKind::BluetoothActiveDevice(active) => {
+                self.arbiter.on_bluetooth_active(active)
+            }
         };
         self.apply_outcome(outcome, false).await;
         Ok(())
@@ -403,5 +418,160 @@ pub async fn run_mpd_play_watcher(
             () = tokio::time::sleep(backoff) => {}
         }
         backoff = (backoff * 2).min(max_backoff);
+    }
+}
+
+/// Typed proxy for `bt-manager`'s `org.speaker.Bluetooth1` `ActiveDevice`.
+#[zbus::proxy(
+    interface = "org.speaker.Bluetooth1",
+    default_service = "org.speaker.Bluetooth",
+    default_path = "/org/speaker/bluetooth"
+)]
+trait BluetoothIface {
+    /// The currently active Bluetooth device (empty when none).
+    #[zbus(property)]
+    fn active_device(&self) -> zbus::Result<String>;
+}
+
+/// Follows `bt-manager`'s Status-gated `ActiveDevice` and emits
+/// [`SourceCommandKind::BluetoothActiveDevice`] so the Bluetooth source is
+/// activated only on a genuine play/pause change, never on a raw PCM edge.
+///
+/// Uses a raw `PropertiesChanged` [`MessageStream`] (subscribe-then-snapshot)
+/// so same-value `"AA:BB:..." -> "AA:BB:..."` resume signals are never dropped
+/// and `CacheProperties::No` never causes premature stream termination.
+/// Reconnects with backoff if the system bus or `bt-manager` restarts.
+pub async fn run_bt_active_device_watcher(conn: Connection, cmd_tx: mpsc::Sender<SourceCommand>) {
+    let Ok(rule) = MatchRule::builder()
+        .sender("org.speaker.Bluetooth")
+        .and_then(|b| b.path("/org/speaker/bluetooth"))
+        .and_then(|b| b.interface("org.freedesktop.DBus.Properties"))
+        .and_then(|b| b.member("PropertiesChanged"))
+        .and_then(|b| b.arg(0, "org.speaker.Bluetooth1"))
+        .map(zbus::match_rule::Builder::build)
+    else {
+        warn!("Failed to build org.speaker.Bluetooth1 PropertiesChanged match rule");
+        return;
+    };
+
+    let mut backoff = Duration::from_millis(500);
+    let max_backoff = Duration::from_secs(5);
+    let mut last_emitted: Option<bool> = None;
+
+    loop {
+        if cmd_tx.is_closed() {
+            return;
+        }
+        // Subscribe BEFORE reading the initial property so no `ActiveDevice`
+        // change can be missed between snapshot and signal registration.
+        let mut changes = match MessageStream::for_match_rule(rule.clone(), &conn, Some(64)).await {
+            Ok(s) => s,
+            Err(e) => {
+                debug!(error = %e, "bt-manager ActiveDevice signal subscribe failed; retrying");
+                backoff_sleep(&cmd_tx, backoff).await;
+                backoff = (backoff * 2).min(max_backoff);
+                continue;
+            }
+        };
+
+        let proxy = match BluetoothIfaceProxy::builder(&conn)
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
+        {
+            Ok(p) => p,
+            Err(e) => {
+                debug!(error = %e, "bt-manager ActiveDevice proxy build failed; retrying");
+                backoff_sleep(&cmd_tx, backoff).await;
+                backoff = (backoff * 2).min(max_backoff);
+                continue;
+            }
+        };
+        backoff = Duration::from_millis(500);
+
+        // Initial read on startup (or if state changed across a reconnect).
+        // Ignore transient D-Bus errors (e.g. bt-manager still starting) rather
+        // than masking them as `false` and releasing an active BT slot.
+        match read_bt_active(&proxy).await {
+            Ok(initial) if initial || last_emitted != Some(initial) => {
+                last_emitted = Some(initial);
+                if send_bt_active(&cmd_tx, initial).await.is_err() {
+                    return;
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                debug!(error = %e, "bt-manager ActiveDevice initial read failed; awaiting signal");
+            }
+        }
+
+        loop {
+            let msg = tokio::select! {
+                () = cmd_tx.closed() => return,
+                maybe_msg = changes.next() => {
+                    let Some(Ok(msg)) = maybe_msg else {
+                        break;
+                    };
+                    msg
+                }
+            };
+            let body = msg.body();
+            let Ok((iface, changed, _invalidated)) =
+                body.deserialize::<(Box<str>, HashMap<String, Value<'_>>, Vec<String>)>()
+            else {
+                continue;
+            };
+            if iface.as_ref() != "org.speaker.Bluetooth1" {
+                continue;
+            }
+            let Some(active) = changed
+                .get("ActiveDevice")
+                .and_then(|v| <&str>::try_from(v).ok())
+                .map(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            // Always forward non-empty `ActiveDevice` signals even when
+            // `last_emitted` was already `Some(true)`: during a `BT_DRAINING` /
+            // `BT_PARKED_RUNNING` handoff, `bt-manager` keeps `ActiveDevice`
+            // non-empty and re-emits `PropertiesChanged` on a genuine resume so
+            // audio-manager can reclaim the DSP route and pause MPD. Only
+            // deduplicate repeated empty (`false -> false`) signals.
+            if active || last_emitted != Some(false) {
+                last_emitted = Some(active);
+                info!(active, "bt-manager ActiveDevice changed");
+                if send_bt_active(&cmd_tx, active).await.is_err() {
+                    return;
+                }
+            }
+        }
+        // Stream ended (connection restart): reconnect after backoff.
+        backoff_sleep(&cmd_tx, backoff).await;
+        backoff = (backoff * 2).min(max_backoff);
+    }
+}
+
+/// Reads whether `bt-manager` currently reports a non-empty `ActiveDevice`.
+async fn read_bt_active(proxy: &BluetoothIfaceProxy<'_>) -> zbus::Result<bool> {
+    proxy.active_device().await.map(|s| !s.is_empty())
+}
+
+/// Sends a [`SourceCommandKind::BluetoothActiveDevice`] update.
+async fn send_bt_active(
+    cmd_tx: &mpsc::Sender<SourceCommand>,
+    active: bool,
+) -> Result<(), mpsc::error::SendError<SourceCommand>> {
+    cmd_tx
+        .send(SourceCommand::fire_and_forget(
+            SourceCommandKind::BluetoothActiveDevice(active),
+        ))
+        .await
+}
+
+/// Sleeps for `dur`, returning early if the command channel closes.
+async fn backoff_sleep(cmd_tx: &mpsc::Sender<SourceCommand>, dur: Duration) {
+    tokio::select! {
+        () = cmd_tx.closed() => {}
+        () = tokio::time::sleep(dur) => {}
     }
 }

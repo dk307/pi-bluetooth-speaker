@@ -30,6 +30,10 @@ pub enum SourceCommandKind {
     ReleaseSource(SourceId),
     /// Application-level play/resume intent (e.g. MPD `Paused -> Playing` while ALSA stays open).
     ReportPlayIntent(SourceId),
+    /// Bluetooth play/pause change reported by `bt-manager`'s `ActiveDevice`
+    /// (`true` ⇔ the phone is the genuine active source). The only path that
+    /// activates the Bluetooth source; the raw loopback/PCM edge never does.
+    BluetoothActiveDevice(bool),
 }
 
 /// Command envelope with a synchronous reply channel for D-Bus callers.

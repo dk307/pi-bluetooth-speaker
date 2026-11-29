@@ -14,6 +14,7 @@ speaker-dsp = { path = "../../crates/dsp" }
 speaker-mpd = { path = "../../crates/mpd" }
 camilladsp-schema = { workspace = true }
 async-trait = { workspace = true }
+futures-util = { workspace = true }
 rppal = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 zbus = { workspace = true, features = ["tokio", "blocking-api"] }

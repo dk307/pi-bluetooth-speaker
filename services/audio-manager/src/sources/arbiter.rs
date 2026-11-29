@@ -169,10 +169,19 @@ impl SourceArbiter {
         readings: impl IntoIterator<Item = (SourceId, bool, u32)>,
     ) -> ArbiterOutcome {
         let prev_active = self.active.clone();
-        for (id, streaming, rate_hz) in readings {
+        for (id, raw_streaming, rate_hz) in readings {
+            // The Bluetooth source is not loopback-driven: its activity is set
+            // by bt-manager's Status-gated `ActiveDevice` (`on_bluetooth_active`),
+            // so never seed it as streaming from a raw loopback/PCM reading.
+            // Preserve `rt.streaming` if `on_bluetooth_active(true)` arrived
+            // before `seed()`, and preserve `rate_hz` when the loopback
+            // subdevice is already active so `on_bluetooth_active(true)` uses
+            // the true stream rate rather than the 48 kHz fallback.
+            let is_bt = self.is_bluetooth(&id);
             if let Some(rt) = self.runtime.get_mut(&id) {
+                let streaming = if is_bt { rt.streaming } else { raw_streaming };
                 rt.streaming = streaming;
-                rt.rate_hz = if streaming { rate_hz } else { 0 };
+                rt.rate_hz = if raw_streaming { rate_hz } else { 0 };
                 if streaming {
                     self.seq = self.seq.saturating_add(1);
                     rt.last_active_seq = self.seq;
@@ -242,11 +251,31 @@ impl SourceArbiter {
 
     /// Processes a streaming/sample-rate update for `id`.
     pub fn on_activity(&mut self, id: &SourceId, streaming: bool, rate_hz: u32) -> ArbiterOutcome {
+        let is_bt = self.is_bluetooth(id);
         let Some(rt) = self.runtime.get_mut(id) else {
             return ArbiterOutcome::default();
         };
         let was_streaming = rt.streaming;
         let prev_rate = rt.rate_hz;
+
+        if is_bt {
+            // PDF: the Bluetooth source's play/pause is driven by bt-manager's
+            // Status-gated `ActiveDevice` (see `on_bluetooth_active`), never by
+            // the raw loopback/PCM edge. A ~3 s AudioFlinger standby burst
+            // reopens A2DP with the player still `paused`; treating that pipe
+            // edge as a play intent would steal the route from a paused MPD.
+            // Only push a DSP update when the non-zero sample rate actually changes.
+            let next_rate = if streaming { rate_hz } else { 0 };
+            rt.rate_hz = next_rate;
+            if self.active.as_ref() == Some(id) && prev_rate != next_rate && next_rate > 0 {
+                return ArbiterOutcome {
+                    dsp_target: self.target_for(id, false),
+                    ..ArbiterOutcome::default()
+                };
+            }
+            return ArbiterOutcome::default();
+        }
+
         rt.streaming = streaming;
         rt.rate_hz = if streaming { rate_hz } else { 0 };
 
@@ -273,6 +302,46 @@ impl SourceArbiter {
         }
 
         ArbiterOutcome::default()
+    }
+
+    /// Applies a Bluetooth play/pause change reported by `bt-manager`
+    /// (`ActiveDevice` non-empty ⇔ the phone is the genuine active source).
+    ///
+    /// This is the *only* path that activates the Bluetooth source: a
+    /// `true` is a real play intent (promote the phone), a `false` releases it
+    /// (the phone paused/stopped, so another source may take over).
+    pub fn on_bluetooth_active(&mut self, active: bool) -> ArbiterOutcome {
+        let Some(bt) = self.registry.bluetooth_source() else {
+            return ArbiterOutcome::default();
+        };
+        if active {
+            if let Some(rt) = self.runtime.get_mut(&bt) {
+                rt.streaming = true;
+            }
+            let outcome = self.on_play_intent(&bt);
+            // If `bt` was blocked (e.g. pinned to another source or Priority
+            // policy) and paused, do not leave `rt.streaming = true` on an
+            // inactive source or a subsequent stop would fall back to it.
+            if outcome.pause_sources.contains(&bt)
+                && let Some(rt) = self.runtime.get_mut(&bt)
+            {
+                rt.streaming = false;
+            }
+            outcome
+        } else {
+            let was_streaming = self
+                .runtime
+                .get_mut(&bt)
+                .map(|rt| std::mem::replace(&mut rt.streaming, false))
+                .unwrap_or(false);
+            if was_streaming
+                && self.active.as_ref() == Some(&bt)
+                && self.pinned.as_ref() != Some(&bt)
+            {
+                return self.on_active_stream_stopped(&bt);
+            }
+            ArbiterOutcome::default()
+        }
     }
 
     /// Reports an application-level playback start/resume (e.g. MPD `Paused -> Playing`
@@ -516,6 +585,19 @@ impl SourceArbiter {
         self.active = Some(id.clone());
         self.last_source = Some(id.clone());
 
+        // A displaced Bluetooth source enters `BT_DRAINING` in `bt-manager`
+        // (keeping `ActiveDevice` non-empty until its writer closes). Clear its
+        // `streaming` flag immediately so a brief loopback dip on the new source
+        // (e.g. MPD buffering HLS) cannot fall back to the draining Bluetooth
+        // device and pause the new source. Only a genuine `on_bluetooth_active(true)`
+        // resume from `bt-manager` may re-enable it.
+        if let Some(ref displaced) = pause_displaced
+            && self.is_bluetooth(displaced)
+            && let Some(rt) = self.runtime.get_mut(displaced)
+        {
+            rt.streaming = false;
+        }
+
         ArbiterOutcome {
             active_changed: changed.then(|| Some(id.clone())),
             pinned_changed: None,
@@ -524,6 +606,10 @@ impl SourceArbiter {
             dsp_target: self.target_for(id, force_detach),
             persist: changed,
         }
+    }
+
+    fn is_bluetooth(&self, id: &SourceId) -> bool {
+        self.registry.bluetooth_source().as_ref() == Some(id)
     }
 
     fn effective_rate(&self, id: &SourceId) -> u32 {

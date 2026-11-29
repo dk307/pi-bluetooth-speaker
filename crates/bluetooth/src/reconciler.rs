@@ -354,6 +354,14 @@ pub struct BluezDeviceSnapshot {
     pub has_bluealsa_pcm: bool,
     /// True if the device is currently in an active HFP/HSP/SCO phone call PCM.
     pub has_voice_call_pcm: bool,
+    /// True when every `org.bluez.MediaPlayer1` under this device reports
+    /// `paused` or `stopped` (and at least one player exists).
+    ///
+    /// A paused player legitimately has no A2DP transport after an intentional
+    /// handoff (`PauseActive`), so the reconciler must not treat the missing
+    /// PCM as divergence: reconnecting the profile makes phones auto-resume and
+    /// steal audio focus back (PDF §"Reconciler Inhibition").
+    pub player_paused: bool,
 }
 
 /// Action decided by the reconciler to heal transport state.
@@ -588,6 +596,7 @@ pub fn build_snapshots(
             has_bluez_transport: devices_with_fd.contains(path_str),
             has_bluealsa_pcm: devices_with_pcm.contains(path_str),
             has_voice_call_pcm: devices_with_voice.contains(path_str),
+            player_paused: device_player_paused(bluez_objs, path_str),
             path: path_str.into(),
             connected,
             paired,
@@ -599,6 +608,38 @@ pub fn build_snapshots(
 
     snapshots.sort_by(|a, b| a.path.cmp(&b.path));
     snapshots
+}
+
+/// Returns `true` when every `org.bluez.MediaPlayer1` under `dev_path` reports
+/// `paused` or `stopped`, and at least one player exists.
+///
+/// A paused player legitimately has no A2DP transport after an intentional
+/// handoff (`PauseActive`), so the reconciler must not treat the missing PCM as
+/// divergence: reconnecting the profile makes phones resume playback and steal
+/// audio focus back. Missing `MediaPlayer1` returns `false` (status unknown).
+#[must_use]
+fn device_player_paused(bluez_objs: &ManagedObjects, dev_path: &str) -> bool {
+    let mut found = false;
+    for (path, ifaces) in bluez_objs {
+        let path = path.as_str();
+        let Some(rest) = path.strip_prefix(dev_path) else {
+            continue;
+        };
+        if !rest.starts_with('/') {
+            continue;
+        }
+        let Some(props) = find_iface(ifaces, "org.bluez.MediaPlayer1") else {
+            continue;
+        };
+        found = true;
+        match extract_str(props, "Status") {
+            Some(status)
+                if status.eq_ignore_ascii_case("paused")
+                    || status.eq_ignore_ascii_case("stopped") => {}
+            _ => return false,
+        }
+    }
+    found
 }
 
 /// Pure deterministic state reconciliation function.
@@ -649,6 +690,21 @@ pub fn reconcile_snapshots<S: BuildHasher>(
                 }
                 st.divergence_ticks = 0;
                 st.hard_resets_attempted = 0;
+            }
+            continue;
+        }
+
+        // PDF "Reconciler Inhibition": a paused/stopped player legitimately has
+        // no A2DP transport during/after a handoff (BT_DRAINING / BT_IDLE /
+        // BT_PARKED_RUNNING). Reconnecting the profile here makes the phone
+        // auto-resume and steal audio focus back, so take zero recovery action
+        // while the player is paused. This holds even when a half-open
+        // transport is present (the ~3 s AudioFlinger standby burst reopens
+        // A2DP without the player leaving `paused`): cycling the connection
+        // would auto-resume the phone, so a paused player is never healed.
+        if dev.player_paused {
+            if let Some(st) = tracked.get_mut(&dev.path) {
+                st.divergence_ticks = 0;
             }
             continue;
         }
