@@ -890,8 +890,6 @@ async fn run_playlist_worker(
     running: &AtomicBool,
     commands: &crate::ui::PlaylistCommandQueue,
 ) {
-    let mut generation: u64 = 0;
-
     tracing::info!("Playlist browser worker started");
 
     while running.load(Ordering::Relaxed) {
@@ -899,6 +897,9 @@ async fn run_playlist_worker(
         let pending = commands.drain();
         for cmd in pending {
             let shared = Arc::clone(&shared);
+            // Generation of the command being handled. Every publish below is
+            // stamped with it, so there is no cross-command state to carry.
+            let generation: u64;
             match cmd {
                 crate::ui::PlaylistCommand::ListPlaylists {
                     generation: gen_num,
@@ -1046,12 +1047,7 @@ async fn run_playlist_worker(
                         }
                     }
                 }
-                crate::ui::PlaylistCommand::PlayStation {
-                    generation: gen_num,
-                    name,
-                    index,
-                } => {
-                    generation = gen_num;
+                crate::ui::PlaylistCommand::PlayStation { name, index, .. } => {
                     let playlist_name = match speaker_mpd::PlaylistName::new(name.as_str()) {
                         Ok(n) => n,
                         Err(e) => {
@@ -1066,7 +1062,15 @@ async fn run_playlist_worker(
                         tracing::info!(playlist = %name, index, "Playlist station started");
                     }
                 }
-                crate::ui::PlaylistCommand::ResolveThumbs { entries, .. } => {
+                crate::ui::PlaylistCommand::ResolveThumbs {
+                    generation: gen_num,
+                    entries,
+                    ..
+                } => {
+                    // Adopt the command's generation so the thumbnails this
+                    // batch publishes are stamped with the browse that asked
+                    // for them; otherwise they would be dropped as stale.
+                    generation = gen_num;
                     // Fire-and-forget thumbnail resolution
                     let resolver = resolver.clone();
                     let cache = Arc::clone(&cache);

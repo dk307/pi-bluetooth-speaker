@@ -107,7 +107,7 @@ export component MainWindow inherits Window {
     // Peak opacity of the mutually-exclusive HUDs, shared by backdrop and scrim.
     property <float> max_hud_opacity: Math.max(
         Math.max(root.volume_hud_opacity, root.codec_hud_opacity),
-        Math.max(root.brightness_hud_opacity, root.source_switcher_opacity, root.playlist_browser_open ? 1.0 : 0.0)
+        Math.max(root.brightness_hud_opacity, root.source_switcher_opacity, root.playlist_browser_is_open ? 1.0 : 0.0)
     );
     in-out property <bool> has_cover_art: false;
     in-out property <image> cover_image;
@@ -137,7 +137,7 @@ export component MainWindow inherits Window {
     in-out property <bool> viz_spectrum_led_mask: true;
     in-out property <bool> viz_force_60fps: false;
     in-out property <bool> cd_enabled: false;
-    out property <bool> is_animating: (root.active_tab == 0 && !root.visualizer_active && !root.bt_devices_open && !root.playlist_browser_open && !root.boot_splash_visible) || root.visualizer_active || root.volume_hud_visible || root.volume_hud_opacity > 0.01 || root.codec_hud_visible || root.codec_hud_opacity > 0.01 || root.brightness_hud_visible || root.brightness_hud_opacity > 0.01 || root.source_switcher_visible || root.source_switcher_opacity > 0.01 || ((root.bt_devices_open && ((root.bt_devices_mode == 2 && root.bt_pair_spinning)
+    out property <bool> is_animating: (root.active_tab == 0 && !root.visualizer_active && !root.bt_devices_open && !root.playlist_browser_is_open && !root.boot_splash_visible) ||root.visualizer_active || root.volume_hud_visible || root.volume_hud_opacity > 0.01 || root.codec_hud_visible || root.codec_hud_opacity > 0.01 || root.brightness_hud_visible || root.brightness_hud_opacity > 0.01 || root.source_switcher_visible || root.source_switcher_opacity > 0.01 || ((root.bt_devices_open && ((root.bt_devices_mode == 2 && root.bt_pair_spinning)
         // The devices screen keeps frames coming only while a live animation
         // source runs: the pairing ring (mode 2 + spinning), the Add-Device
         // scanning spinner (mode 1 + scanning), a pending row action, or a
@@ -145,7 +145,7 @@ export component MainWindow inherits Window {
             || (root.bt_devices_mode == 1 && root.bt_scanning)
             || root.bt_pending_address != ""
             || root.bt_toast_visible))
-        || (root.playlist_browser_open && root.playlist_browser_level == 1));
+        || (root.playlist_browser_is_open && root.playlist_browser_current_level == 1));
 
     // Lifted to MainWindow for title switching in ScreenAppBar
     in-out property <bool> show_themes: false;
@@ -194,7 +194,7 @@ export component MainWindow inherits Window {
             && !root.codec_hud_visible && root.codec_hud_opacity <= 0.01
             && !root.brightness_hud_visible && root.brightness_hud_opacity <= 0.01
             && !root.source_switcher_visible && root.source_switcher_opacity <= 0.01
-            && !root.playlist_browser_open;
+            && !root.playlist_browser_is_open;
     }
 
     public function show_volume_hud() {
@@ -338,16 +338,6 @@ export component MainWindow inherits Window {
     in-out property <int> bt_toast_seq: 0;
     in-out property <string> bt_pending_address: "";
 
-    // Playlist browser screen (full-window overlay with two-level browse:
-    // level 0 = playlists list, level 1 = stations inside a playlist).
-    in-out property <bool> playlist_browser_open: false;
-    // 0 = playlists, 1 = stations.
-    in-out property <int> playlist_browser_level: 0;
-    in-out property <[PlaylistRow]> playlist_rows: [];
-    in-out property <[StationRow]> station_rows: [];
-    in-out property <bool> playlist_loading: false;
-    in-out property <string> playlist_error: "";
-    in-out property <bool> playlist_thumbs_loading: false;
     // Single source of truth for the artist/album composite shown in the second marquee,
     // shared by the declarative binding and the Rust-side strip rasterizer.
     out property <string> artist_marquee_text:
@@ -527,7 +517,7 @@ export component MainWindow inherits Window {
                 progress_ratio: root.progress_ratio;
                 volume_value <=> root.volume_value;
                 is_playing: root.is_playing;
-                animations_paused: root.visualizer_active || root.bt_devices_open || root.playlist_browser_open || root.boot_splash_visible;
+                animations_paused: root.visualizer_active || root.bt_devices_open || root.playlist_browser_is_open || root.boot_splash_visible;
                 is_muted <=> root.is_muted;
                 volume_hud_opacity: root.volume_hud_opacity;
                 has_cover_art: root.has_cover_art;
@@ -564,6 +554,7 @@ export component MainWindow inherits Window {
                     root.visualizer_active = true;
                     root.open_visualizer();
                 }
+                open_playlist_browser => { root.open_playlist_browser(); }
                 select_tab(idx) => {
                     root.previous_tab = root.active_tab;
                     root.active_tab = idx;

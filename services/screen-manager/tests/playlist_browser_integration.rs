@@ -1,0 +1,889 @@
+#![cfg(feature = "ui")]
+//! Integration tests for the two-level Playlist Browser (plan §playlist).
+//!
+//! Everything here is host-hermetic: the worker runs against
+//! `MpdDevice::new_mocked()`, `StreamArtResolver::new_mocked()` and a
+//! `ScopedTempDir`-backed `StationCache`, and the shell tests drive the real
+//! Slint `MainWindow` through an offscreen mocked framebuffer.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use screen_manager::daemon::{BtSharedUpdate, CoverPixelBuffer, apply_shared_bt_state};
+use screen_manager::ui::sources_worker::{join_worker, spawn_playlist_worker_with_resources};
+use screen_manager::ui::{
+    AppShell, BrowseStatus, Framebuffer, MainWindow, PlaylistCommand, PlaylistCommandQueue,
+    PlaylistLevel, PlaylistRow, PlaylistSharedUpdate, StationRow,
+};
+use slint::{ComponentHandle, Model};
+use speaker_common::diag::ScopedTempDir;
+use speaker_mpd::{
+    MpdDevice, MpdDeviceMock, MpdMockCommand, PlaylistEntry, PlaylistName, PlaylistSummary,
+    StationCache, StationIdentity, StationManifest, StationNameSource, StreamArtResolver,
+    StreamArtResolverMock,
+};
+
+const BOLLYWOOD: &str = "bollywood.m3u";
+const STREAM_URL: &str = "http://stream.zeno.fm/8ty8szwpwfeuv";
+
+fn shell_with_window() -> AppShell {
+    let fb = Framebuffer::new_mocked().0;
+    let _window = fb.init_platform().expect("platform init");
+    let shell = AppShell::new(MainWindow::new().expect("MainWindow"));
+    shell.window().show().expect("show");
+    shell
+}
+
+fn minimal_png_bytes() -> Vec<u8> {
+    let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([220, 40, 80, 255]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .expect("encode png");
+    out.into_inner()
+}
+
+fn station(name: &str, index: i32) -> StationRow {
+    StationRow {
+        name: name.into(),
+        subtitle: "Live".into(),
+        art: None,
+        is_playing: false,
+        index,
+    }
+}
+
+fn playlist(name: &str, display_name: &str) -> PlaylistRow {
+    PlaylistRow {
+        name: name.into(),
+        display_name: display_name.into(),
+        subtitle: "2026-11-27T05:10:28Z".into(),
+    }
+}
+
+/// Polls `shared` until `ready` accepts the pending publish, returning it.
+fn await_publish(
+    shared: &Arc<std::sync::Mutex<BtSharedUpdate>>,
+    ready: impl Fn(&PlaylistSharedUpdate) -> bool,
+) -> Option<PlaylistSharedUpdate> {
+    for _ in 0..150 {
+        let pending = {
+            let guard = shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.playlist.clone()
+        };
+        if let Some(update) = pending.as_ref()
+            && ready(update)
+        {
+            return pending;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Command queue plumbing
+// ---------------------------------------------------------------------------
+
+#[test]
+fn command_queue_drains_in_fifo_order() {
+    let queue = PlaylistCommandQueue::new();
+    assert!(queue.drain().is_empty());
+
+    queue.push(PlaylistCommand::ListPlaylists { generation: 1 });
+    queue.push(PlaylistCommand::OpenPlaylist {
+        generation: 2,
+        name: BOLLYWOOD.into(),
+        display_name: "Bollywood".into(),
+    });
+    queue.push(PlaylistCommand::PlayStation {
+        generation: 3,
+        name: BOLLYWOOD.into(),
+        index: 7,
+    });
+
+    let drained = queue.drain();
+    assert_eq!(drained.len(), 3);
+    assert!(
+        matches!(drained[0], PlaylistCommand::ListPlaylists { generation: 1 }),
+        "first push drains first"
+    );
+    assert!(
+        matches!(
+            drained[1],
+            PlaylistCommand::OpenPlaylist {
+                generation: 2,
+                ref name,
+                ref display_name,
+            } if name == BOLLYWOOD && display_name == "Bollywood"
+        ),
+        "second push is the OpenPlaylist command"
+    );
+    assert!(
+        matches!(
+            drained[2],
+            PlaylistCommand::PlayStation {
+                generation: 3,
+                ref name,
+                index: 7,
+            } if name == BOLLYWOOD
+        ),
+        "third push is the PlayStation command"
+    );
+    assert!(queue.drain().is_empty(), "drain empties the queue");
+}
+
+#[test]
+fn shared_update_defaults_are_idle_and_empty() {
+    let update = PlaylistSharedUpdate::default();
+    assert_eq!(update.generation, 0);
+    assert!(update.playlists.is_none(), "None means 'no change'");
+    assert!(update.stations.is_none());
+    assert!(update.images.is_empty());
+    assert!(update.playing.is_none());
+    assert_eq!(update.status, BrowseStatus::Idle);
+}
+
+#[test]
+fn level_and_status_enums_match_the_slint_contract() {
+    assert_eq!(PlaylistLevel::Playlists as i32, 0);
+    assert_eq!(PlaylistLevel::Stations as i32, 1);
+    assert_eq!(PlaylistLevel::default(), PlaylistLevel::Playlists);
+
+    assert_eq!(
+        BrowseStatus::Idle as i32,
+        0,
+        "MainWindow keys loading on status == 1"
+    );
+    assert_eq!(BrowseStatus::Loading as i32, 1);
+    assert_eq!(BrowseStatus::Ready as i32, 2);
+    assert_eq!(BrowseStatus::Error as i32, 3);
+    assert_eq!(BrowseStatus::default(), BrowseStatus::Idle);
+
+    assert_eq!(BrowseStatus::Error.message(), "Failed to load playlists");
+    assert_eq!(BrowseStatus::Ready.message(), "");
+    assert_eq!(BrowseStatus::Loading.message(), "");
+}
+
+#[test]
+fn row_defaults_are_empty_and_inactive() {
+    let playlist_row = PlaylistRow::default();
+    assert!(playlist_row.name.is_empty());
+    assert!(playlist_row.display_name.is_empty());
+    assert!(playlist_row.subtitle.is_empty());
+
+    let station_row = StationRow::default();
+    assert!(station_row.name.is_empty());
+    assert!(station_row.subtitle.is_empty());
+    assert!(station_row.art.is_none());
+    assert!(!station_row.is_playing);
+    assert_eq!(station_row.index, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Shell callbacks: open / back / row actions drive the command queue
+// ---------------------------------------------------------------------------
+
+#[test]
+fn open_browser_starts_a_fresh_generation_and_lists_playlists() {
+    let shell = shell_with_window();
+    let queue = PlaylistCommandQueue::new();
+    shell.wire_playlist_commands(&queue);
+
+    let w = shell.window();
+    assert!(!w.get_playlist_browser_is_open());
+
+    w.invoke_open_playlist_browser();
+    assert!(w.get_playlist_browser_is_open());
+    assert_eq!(
+        w.get_playlist_browser_current_level(),
+        PlaylistLevel::Playlists as i32,
+        "open always lands on the playlists level"
+    );
+    assert_eq!(w.get_playlist_generation(), 1, "first open is generation 1");
+
+    let drained = queue.drain();
+    assert_eq!(drained.len(), 1, "open enqueues exactly one list command");
+    assert!(
+        matches!(drained[0], PlaylistCommand::ListPlaylists { generation: 1 }),
+        "open pushes ListPlaylists carrying the stamped generation"
+    );
+
+    w.invoke_open_playlist_browser();
+    assert_eq!(
+        w.get_playlist_generation(),
+        2,
+        "re-open advances the generation"
+    );
+    assert!(
+        matches!(
+            queue.drain()[0],
+            PlaylistCommand::ListPlaylists { generation: 2 }
+        ),
+        "the re-open command carries the new generation"
+    );
+}
+
+#[test]
+fn open_browser_without_a_wired_queue_stays_silent() {
+    let shell = shell_with_window();
+    shell.window().invoke_open_playlist_browser();
+    assert!(
+        shell.window().get_playlist_browser_is_open(),
+        "the overlay still opens so the user sees the empty state"
+    );
+}
+
+#[test]
+fn playlist_row_action_resolves_display_name_and_advances_generation() {
+    let shell = shell_with_window();
+    let queue = PlaylistCommandQueue::new();
+    shell.wire_playlist_commands(&queue);
+
+    let w = shell.window();
+    w.invoke_open_playlist_browser();
+    let _ = queue.drain();
+
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 1,
+        playlists: Some(vec![playlist(BOLLYWOOD, "Bollywood")]),
+        status: BrowseStatus::Ready,
+        ..PlaylistSharedUpdate::default()
+    });
+
+    w.invoke_playlist_row_action(slint::SharedString::from(BOLLYWOOD));
+    assert_eq!(
+        w.get_playlist_generation(),
+        2,
+        "opening a playlist is a new browse"
+    );
+    let drained = queue.drain();
+    assert_eq!(drained.len(), 1);
+    assert!(
+        matches!(
+            drained[0],
+            PlaylistCommand::OpenPlaylist {
+                generation: 2,
+                ref name,
+                ref display_name,
+            } if name == BOLLYWOOD && display_name == "Bollywood"
+        ),
+        "row action reuses the human label already shown to the user"
+    );
+
+    // Unknown rows resolve the display name back to the raw name instead of panicking.
+    w.invoke_playlist_row_action(slint::SharedString::from("ghost.m3u"));
+    assert!(
+        matches!(
+            queue.drain()[0],
+            PlaylistCommand::OpenPlaylist {
+                ref name,
+                ref display_name,
+                ..
+            } if name == "ghost.m3u" && display_name == "ghost.m3u"
+        ),
+        "unknown rows fall back to the raw MPD name"
+    );
+}
+
+#[test]
+fn station_row_action_plays_the_selected_index_and_closes() {
+    let shell = shell_with_window();
+    let queue = PlaylistCommandQueue::new();
+    shell.wire_playlist_commands(&queue);
+
+    let w = shell.window();
+    w.invoke_open_playlist_browser();
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 1,
+        stations: Some((BOLLYWOOD.into(), vec![station("Hits Of Bollywood", 0)])),
+        status: BrowseStatus::Ready,
+        ..PlaylistSharedUpdate::default()
+    });
+    let _ = queue.drain();
+
+    w.invoke_station_row_action(3);
+    assert_eq!(
+        w.get_playlist_generation(),
+        1,
+        "playing does not start a new browse"
+    );
+    assert!(!w.get_playlist_browser_is_open(), "optimistic close");
+    assert!(
+        matches!(
+            queue.drain()[0],
+            PlaylistCommand::PlayStation {
+                generation: 1,
+                ref name,
+                index: 3,
+            } if name == BOLLYWOOD
+        ),
+        "station activation is a replace-mode play at the row index"
+    );
+}
+
+#[test]
+fn back_walks_stations_then_playlists_then_closes() {
+    let shell = shell_with_window();
+    let w = shell.window();
+
+    w.invoke_open_playlist_browser();
+    w.set_playlist_browser_current_level(PlaylistLevel::Stations as i32);
+
+    w.invoke_playlist_back_pressed();
+    assert_eq!(
+        w.get_playlist_browser_current_level(),
+        0,
+        "first back is level 1 -> 0"
+    );
+    assert!(w.get_playlist_browser_is_open());
+
+    w.invoke_playlist_back_pressed();
+    assert!(!w.get_playlist_browser_is_open(), "back at level 0 closes");
+
+    w.invoke_open_playlist_browser();
+    assert!(w.get_playlist_browser_is_open());
+    w.invoke_close_playlist_browser();
+    assert!(!w.get_playlist_browser_is_open());
+}
+
+// ---------------------------------------------------------------------------
+// apply_playlist: local -> generated conversion, stale drop, thumbnails
+// ---------------------------------------------------------------------------
+
+#[test]
+fn apply_playlist_publishes_playlist_rows() {
+    let shell = shell_with_window();
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 0,
+        playlists: Some(vec![playlist(BOLLYWOOD, "Bollywood")]),
+        status: BrowseStatus::Ready,
+        ..PlaylistSharedUpdate::default()
+    });
+
+    let w = shell.window();
+    let rows = w.get_playlist_browser_rows();
+    assert_eq!(rows.row_count(), 1);
+    let row = rows.row_data(0).expect("row 0");
+    assert_eq!(row.name.as_str(), BOLLYWOOD);
+    assert_eq!(row.display_name.as_str(), "Bollywood");
+    assert_eq!(row.subtitle.as_str(), "2026-11-27T05:10:28Z");
+    assert_eq!(w.get_playlist_status(), BrowseStatus::Ready as i32);
+    assert_eq!(w.get_playlist_error_text().as_str(), "");
+}
+
+#[test]
+fn apply_playlist_publishes_station_rows_and_switches_level() {
+    let shell = shell_with_window();
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 0,
+        stations: Some((
+            BOLLYWOOD.into(),
+            vec![
+                station("Hits Of Bollywood", 0),
+                station("Bollywood 2010's", 1),
+            ],
+        )),
+        status: BrowseStatus::Ready,
+        ..PlaylistSharedUpdate::default()
+    });
+
+    let w = shell.window();
+    assert_eq!(
+        w.get_playlist_browser_current_level(),
+        1,
+        "stations publish enters level 1"
+    );
+    assert_eq!(w.get_playlist_current_name().as_str(), BOLLYWOOD);
+
+    let rows = w.get_playlist_browser_station_rows();
+    assert_eq!(rows.row_count(), 2);
+    assert_eq!(
+        rows.row_data(0).expect("row 0").name.as_str(),
+        "Hits Of Bollywood"
+    );
+    assert_eq!(rows.row_data(0).expect("row 0").index, 0);
+    assert_eq!(
+        rows.row_data(1).expect("row 1").name.as_str(),
+        "Bollywood 2010's"
+    );
+    assert_eq!(rows.row_data(1).expect("row 1").index, 1);
+}
+
+#[test]
+fn apply_playlist_surfaces_the_error_status_text() {
+    let shell = shell_with_window();
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 0,
+        status: BrowseStatus::Error,
+        ..PlaylistSharedUpdate::default()
+    });
+
+    let w = shell.window();
+    assert_eq!(w.get_playlist_status(), BrowseStatus::Error as i32);
+    assert_eq!(
+        w.get_playlist_error_text().as_str(),
+        "Failed to load playlists"
+    );
+}
+
+#[test]
+fn apply_playlist_drops_publishes_from_an_older_generation() {
+    let shell = shell_with_window();
+    let w = shell.window();
+
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 0,
+        playlists: Some(vec![playlist("current.m3u", "Current")]),
+        status: BrowseStatus::Ready,
+        ..PlaylistSharedUpdate::default()
+    });
+    assert_eq!(w.get_playlist_browser_rows().row_count(), 1);
+
+    // A new browse stamps generation 1; anything still in flight for
+    // generation 0 must be discarded rather than clobbering the fresh list.
+    w.set_playlist_generation(1);
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 0,
+        playlists: Some(vec![playlist("stale.m3u", "Stale")]),
+        status: BrowseStatus::Ready,
+        ..PlaylistSharedUpdate::default()
+    });
+
+    assert_eq!(
+        w.get_playlist_generation(),
+        1,
+        "stale publish cannot rewind the stamp"
+    );
+    let rows = w.get_playlist_browser_rows();
+    assert_eq!(rows.row_count(), 1);
+    assert_eq!(
+        rows.row_data(0).expect("row 0").name.as_str(),
+        "current.m3u"
+    );
+}
+
+#[test]
+fn apply_playlist_attaches_incremental_thumbnails_to_existing_rows() {
+    let shell = shell_with_window();
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 0,
+        stations: Some((BOLLYWOOD.into(), vec![station("Hits Of Bollywood", 0)])),
+        status: BrowseStatus::Ready,
+        ..PlaylistSharedUpdate::default()
+    });
+
+    let rows = shell.window().get_playlist_browser_station_rows();
+    assert_eq!(
+        rows.row_data(0).expect("row 0").art.size().width,
+        0,
+        "rows start without art"
+    );
+
+    let buffer = CoverPixelBuffer::new(4, 4);
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 0,
+        images: vec![(0, buffer)],
+        ..PlaylistSharedUpdate::default()
+    });
+
+    let rows = shell.window().get_playlist_browser_station_rows();
+    assert_eq!(
+        rows.row_data(0).expect("row 0").art.size().width,
+        4,
+        "thumbnail is attached to the row it was resolved for"
+    );
+}
+
+#[test]
+fn apply_playlist_highlights_only_the_playing_station() {
+    let shell = shell_with_window();
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 0,
+        stations: Some((
+            BOLLYWOOD.into(),
+            vec![
+                station("Hits Of Bollywood", 0),
+                station("Bollywood 2010's", 1),
+            ],
+        )),
+        status: BrowseStatus::Ready,
+        ..PlaylistSharedUpdate::default()
+    });
+
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 0,
+        playing: Some((BOLLYWOOD.into(), 1)),
+        ..PlaylistSharedUpdate::default()
+    });
+
+    let rows = shell.window().get_playlist_browser_station_rows();
+    assert!(!rows.row_data(0).expect("row 0").is_playing);
+    assert!(
+        rows.row_data(1).expect("row 1").is_playing,
+        "the row matching (playlist, index) is the only one highlighted"
+    );
+
+    // A publish for a playlist the user has navigated away from must not
+    // re-mark rows by bare index.
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 0,
+        playing: Some(("other.m3u".into(), 0)),
+        ..PlaylistSharedUpdate::default()
+    });
+    let rows = shell.window().get_playlist_browser_station_rows();
+    assert!(!rows.row_data(0).expect("row 0").is_playing);
+    assert!(rows.row_data(1).expect("row 1").is_playing);
+}
+
+#[test]
+fn shared_state_playlist_branch_reaches_the_shell() {
+    let shell = shell_with_window();
+    let shared = Arc::new(std::sync::Mutex::new(BtSharedUpdate {
+        playlist: Some(PlaylistSharedUpdate {
+            generation: 0,
+            playlists: Some(vec![playlist(BOLLYWOOD, "Bollywood")]),
+            status: BrowseStatus::Ready,
+            ..PlaylistSharedUpdate::default()
+        }),
+        ..BtSharedUpdate::default()
+    }));
+
+    apply_shared_bt_state(&shell, &shared);
+
+    let rows = shell.window().get_playlist_browser_rows();
+    assert_eq!(rows.row_count(), 1);
+    assert_eq!(rows.row_data(0).expect("row 0").name.as_str(), BOLLYWOOD);
+    assert!(
+        shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .playlist
+            .is_none(),
+        "the update is consumed, not re-applied every frame"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Worker: mocked MPD + mocked resolver + temp station cache
+// ---------------------------------------------------------------------------
+
+/// Everything a playlist-worker test needs: shared state, the stop flag, the
+/// command queue, and the three mocked collaborators (MPD, art resolver,
+/// station cache) plus the temp dir that owns the cache.
+struct WorkerHarness {
+    shared: Arc<Mutex<BtSharedUpdate>>,
+    running: Arc<AtomicBool>,
+    commands: PlaylistCommandQueue,
+    device: MpdDevice,
+    mock: MpdDeviceMock,
+    resolver: StreamArtResolver,
+    resolver_mock: StreamArtResolverMock,
+    cache: StationCache,
+    _dir: ScopedTempDir,
+}
+
+fn mocked_worker(prefix: &str) -> WorkerHarness {
+    let (device, mock) = MpdDevice::new_mocked();
+    let (resolver, resolver_mock) = StreamArtResolver::new_mocked(StationManifest::default());
+    let dir = ScopedTempDir::new(prefix);
+    let cache = StationCache::at_with_capacity(
+        dir.path(),
+        std::num::NonZeroUsize::new(64).expect("64 != 0"),
+    )
+    .expect("station cache dir");
+    WorkerHarness {
+        shared: Arc::new(Mutex::new(BtSharedUpdate::default())),
+        running: Arc::new(AtomicBool::new(true)),
+        commands: PlaylistCommandQueue::new(),
+        device,
+        mock,
+        resolver,
+        resolver_mock,
+        cache,
+        _dir: dir,
+    }
+}
+
+#[test]
+fn worker_lists_playlists_then_opens_a_playlist_and_plays_a_station() {
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        mock,
+        resolver,
+        cache,
+        _dir,
+        ..
+    } = mocked_worker("playlist-worker-list");
+
+    mock.set_playlists(vec![
+        PlaylistSummary::new(BOLLYWOOD, Some("2026-11-27T05:10:28Z")).expect("summary"),
+        PlaylistSummary::new("stream_art_test.m3u", Some("2026-11-28T05:20:39Z")).expect("summary"),
+    ]);
+    mock.set_playlist_entries(
+        &PlaylistName::new(BOLLYWOOD).expect("name"),
+        vec![
+            PlaylistEntry::new(STREAM_URL, Some("Hits Of Bollywood"), None, 0),
+            PlaylistEntry::new(
+                "https://drive.uber.radio/uber/bollywood2010s/icecast.audio",
+                Some("Bollywood 2010's"),
+                None,
+                1,
+            ),
+        ],
+    );
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::ListPlaylists { generation: 1 });
+    let listed = await_publish(&shared, |u| u.playlists.is_some()).expect("playlists publish");
+    assert_eq!(listed.generation, 1);
+    assert_eq!(listed.status, BrowseStatus::Ready);
+    let rows = listed.playlists.expect("playlists");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].name.as_str(), BOLLYWOOD);
+    assert_eq!(rows[0].display_name.as_str(), "Bollywood");
+    assert_eq!(rows[1].display_name.as_str(), "Stream Art Test");
+    assert!(
+        mock.commands()
+            .iter()
+            .any(|c| matches!(c, MpdMockCommand::ListPlaylists)),
+        "the worker actually queried MPD"
+    );
+
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 2,
+        name: BOLLYWOOD.into(),
+        display_name: "Bollywood".into(),
+    });
+    let opened = await_publish(&shared, |u| u.stations.is_some()).expect("stations publish");
+    assert_eq!(opened.generation, 2);
+    assert_eq!(opened.status, BrowseStatus::Ready);
+    let (name, stations) = opened.stations.expect("stations");
+    assert_eq!(name.as_str(), BOLLYWOOD);
+    assert_eq!(stations.len(), 2);
+    assert_eq!(stations[0].name.as_str(), "Hits Of Bollywood");
+    assert_eq!(stations[0].index, 0);
+    assert_eq!(
+        stations[0].subtitle.as_str(),
+        "Live",
+        "zero duration reads as live radio"
+    );
+    assert_eq!(stations[1].name.as_str(), "Bollywood 2010's");
+
+    commands.push(PlaylistCommand::PlayStation {
+        generation: 2,
+        name: BOLLYWOOD.into(),
+        index: 1,
+    });
+    for _ in 0..100 {
+        if mock
+            .commands()
+            .iter()
+            .any(|c| matches!(c, MpdMockCommand::PlayPlaylistAt { index: 1, .. }))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        mock.commands().iter().any(
+            |c| matches!(c, MpdMockCommand::PlayPlaylistAt { name, index: 1 } if name.as_ref() == BOLLYWOOD)
+        ),
+        "the station tap reaches MPD as clear + load + play"
+    );
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}
+
+#[test]
+fn worker_reports_an_error_for_a_missing_playlist_and_ignores_bad_names() {
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        mock,
+        resolver,
+        cache,
+        _dir,
+        ..
+    } = mocked_worker("playlist-worker-err");
+    mock.set_playlists(vec![]);
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    // Unknown playlist -> the worker surfaces BrowseStatus::Error.
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 1,
+        name: "does-not-exist.m3u".into(),
+        display_name: "Does Not Exist".into(),
+    });
+    let failed = await_publish(&shared, |u| u.status == BrowseStatus::Error)
+        .expect("error publish for a missing playlist");
+    assert_eq!(failed.generation, 1);
+
+    // An invalid name must not crash the worker: it logs and keeps serving.
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 2,
+        name: "bad/name.m3u".into(),
+        display_name: "Bad".into(),
+    });
+    commands.push(PlaylistCommand::PlayStation {
+        generation: 2,
+        name: String::new(),
+        index: 0,
+    });
+    commands.push(PlaylistCommand::ListPlaylists { generation: 3 });
+    let recovered = await_publish(&shared, |u| u.playlists.is_some() && u.generation == 3)
+        .expect("worker keeps processing after invalid input");
+    assert_eq!(recovered.status, BrowseStatus::Ready);
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}
+
+#[test]
+fn worker_resolves_thumbnails_from_the_station_cache_hit_path() {
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        resolver,
+        cache,
+        _dir,
+        ..
+    } = mocked_worker("playlist-worker-thumb-cache");
+
+    // Pre-warm the cache so the batch takes the cache-hit branch.
+    cache
+        .put(
+            STREAM_URL,
+            StationIdentity {
+                display_name: "Hits Of Bollywood".into(),
+                image_bytes: Some(minimal_png_bytes()),
+                name_source: StationNameSource::RadioBrowser,
+            },
+        )
+        .expect("cache put");
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::ResolveThumbs {
+        generation: 4,
+        name: BOLLYWOOD.into(),
+        entries: vec![PlaylistEntry::new(
+            STREAM_URL,
+            Some("Hits Of Bollywood"),
+            None,
+            0,
+        )],
+    });
+
+    let published = await_publish(&shared, |u| !u.images.is_empty())
+        .expect("thumbnail publish from the cache hit path");
+    assert_eq!(published.generation, 4);
+    assert_eq!(published.images.len(), 1);
+    assert_eq!(
+        published.images[0].0, 0,
+        "index tracks the row the art belongs to"
+    );
+    let size = published.images[0].1.size();
+    assert!(
+        size.width > 0 && size.height > 0,
+        "the cached PNG decodes into a pixel buffer"
+    );
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}
+
+#[test]
+fn worker_resolves_thumbnails_through_the_resolver_waterfall() {
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        resolver,
+        resolver_mock,
+        cache,
+        _dir,
+        ..
+    } = mocked_worker("playlist-worker-thumb-resolve");
+
+    resolver_mock.set_station_by_url(
+        STREAM_URL,
+        StationIdentity {
+            display_name: "Hits Of Bollywood".into(),
+            image_bytes: None,
+            name_source: StationNameSource::RadioBrowser,
+        },
+    );
+    resolver_mock.set_station_lookup("Hits Of Bollywood", minimal_png_bytes());
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::ResolveThumbs {
+        generation: 1,
+        name: BOLLYWOOD.into(),
+        entries: vec![PlaylistEntry::new(
+            STREAM_URL,
+            Option::<&str>::None,
+            None,
+            0,
+        )],
+    });
+
+    let published = await_publish(&shared, |u| !u.images.is_empty())
+        .expect("thumbnail publish from the resolver waterfall");
+    assert_eq!(published.generation, 1);
+    assert_eq!(published.images[0].0, 0);
+    let size = published.images[0].1.size();
+    assert!(
+        size.width > 0 && size.height > 0,
+        "the resolved logo decodes into a pixel buffer"
+    );
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}

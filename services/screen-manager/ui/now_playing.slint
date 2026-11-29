@@ -300,6 +300,7 @@ export component NowPlayingView inherits Rectangle {
     callback seek_to(float);
     callback settings_clicked();
     callback visualizer_clicked();
+    callback open_playlist_browser();
 
     // Pre-warm the glyph atlas on the first frame for tabular playback timer
     // digits so 1 Hz mm:ss updates never trigger cold glyph rasterization.
@@ -783,6 +784,22 @@ export component NowPlayingView inherits Rectangle {
         border_color: MaterialPalette.outline_variant;
         cache-rendering-hint: true;
         clicked => { root.visualizer_clicked(); }
+    }
+
+    // Playlist browser launch button, chained left of the Visualizer button so
+    // the three quick actions share one baseline row.
+    playlist_btn := OutlineIconButton {
+        x: visualizer_btn.x - self.width - 12px;
+        y: settings_btn.y;
+        icon: @image-url("../../../assets/icons/radio.svg");
+        tooltip: "Playlists";
+        button_size: 56px * TouchScale.widget_scale;
+        icon_size: 28px * TouchScale.widget_scale;
+        icon_color: MaterialPalette.primary;
+        background_color: MaterialPalette.surface;
+        border_color: MaterialPalette.outline_variant;
+        cache-rendering-hint: true;
+        clicked => { root.open_playlist_browser(); }
     }
 
     // Dedicated Settings button anchored to the right-bottom corner. Uses the

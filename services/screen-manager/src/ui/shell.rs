@@ -341,6 +341,24 @@ fn push_device_command(
     }
 }
 
+/// Advances the playlist browse generation, stamps it on `window`, and returns
+/// it.
+///
+/// [`AppShell::apply_playlist`] drops any publish whose generation does not
+/// match the window, so the generation must be stamped *before* the matching
+/// [`crate::ui::PlaylistCommand`] is enqueued — otherwise the worker's first
+/// (and only) publish for that browse would be discarded as stale.
+fn bump_playlist_generation(window: &MainWindow) -> u64 {
+    let next = u64::try_from(window.get_playlist_generation())
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    // Slint `int` is `i32`; saturate rather than wrap so the stamp can never
+    // go negative and silently re-open generation 0.
+    let stamped = i32::try_from(next).unwrap_or(i32::MAX);
+    window.set_playlist_generation(stamped);
+    u64::try_from(stamped).expect("stamped playlist generation is non-negative")
+}
+
 impl AppShell {
     /// Initializes an [`AppShell`] controller wrapping a [`MainWindow`] component.
     #[must_use]
@@ -2754,12 +2772,21 @@ impl AppShell {
     /// Registers the Playlist browser callbacks: playlist/station row
     /// actions, open/close/back, and play commands.
     fn setup_playlist_callbacks(&self) {
-        // Open playlist browser from Now Playing (radio button).
+        // Open playlist browser from Now Playing (radio button). Every open is a
+        // fresh browse generation so the render thread drops any publish left
+        // over from a previous session.
         let win = self.window.as_weak();
+        let playlist_cmds = Rc::clone(&self.playlist_commands);
         self.window.on_open_playlist_browser(move || {
             if let Some(w) = win.upgrade() {
                 w.set_playlist_browser_is_open(true);
                 w.set_playlist_browser_current_level(0);
+                if let Some(cmds) = playlist_cmds.borrow().as_ref() {
+                    let generation = bump_playlist_generation(&w);
+                    cmds.push(crate::ui::PlaylistCommand::ListPlaylists { generation });
+                } else {
+                    tracing::warn!("Playlist command queue not wired; browser opened without data");
+                }
             }
         });
 
@@ -2795,10 +2822,9 @@ impl AppShell {
                     .find(|r| r.name == name)
                     .map_or_else(|| name.clone(), |r| r.display_name.to_string());
                 if let Some(cmds) = playlist_cmds.borrow().as_ref() {
+                    let generation = bump_playlist_generation(&w);
                     cmds.push(crate::ui::PlaylistCommand::OpenPlaylist {
-                        generation: u64::try_from(w.get_playlist_generation())
-                            .expect("generation is non-negative")
-                            + 1,
+                        generation,
                         name,
                         display_name,
                     });
@@ -2894,12 +2920,18 @@ impl AppShell {
         }
 
         if let Some((name, idx)) = update.playing {
-            let rows = w.get_station_rows();
-            for i in 0..rows.row_count() {
-                if let Some(mut row) = rows.row_data(i) {
-                    row.is_playing = row.name.as_str() == name
-                        && i == usize::try_from(idx).unwrap_or(usize::MAX);
-                    rows.set_row_data(i, row);
+            let rows = w.get_playlist_browser_station_rows();
+            // Only decorate the list currently on screen: a playing publish for
+            // a playlist the user has already navigated away from must not
+            // re-mark rows by bare index.
+            if name == w.get_playlist_current_name().as_str()
+                && let Ok(idx) = usize::try_from(idx)
+            {
+                for i in 0..rows.row_count() {
+                    if let Some(mut row) = rows.row_data(i) {
+                        row.is_playing = i == idx;
+                        rows.set_row_data(i, row);
+                    }
                 }
             }
         }

@@ -57,6 +57,7 @@ export component MainViewport inherits Rectangle {
 
     callback settings_clicked();
     callback visualizer_clicked();
+    callback open_playlist_browser();
     callback select_tab(int);
     callback open_bluetooth_devices();
     callback toggle_play_pause();
@@ -125,6 +126,7 @@ export component MainViewport inherits Rectangle {
                 seek_to(ratio) => { root.seek_to(ratio); }
                 settings_clicked => { root.settings_clicked(); }
                 visualizer_clicked => { root.visualizer_clicked(); }
+                open_playlist_browser => { root.open_playlist_browser(); }
             }
         }
     }
