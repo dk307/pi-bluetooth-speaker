@@ -339,7 +339,7 @@ export component NowPlayingView inherits Rectangle {
         Rectangle {
             width: 360px;
 
-            Rectangle {
+            cover_card := Rectangle {
                 x: 0px;
                 y: (parent.height - self.height) / 2;
                 width: 360px;
@@ -390,6 +390,26 @@ export component NowPlayingView inherits Rectangle {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
+            }
+
+            // Playlist browser launch. Anchored to the cover art's bottom-right
+            // corner (derived from `cover_card` geometry, never a literal pixel
+            // offset) so it reads as a media-player control rather than a screen
+            // control like Settings/Visualizer. Only the MPD media player has
+            // playlists, so it is hidden for every other active source.
+            playlist_btn := OutlineIconButton {
+                x: cover_card.x + cover_card.width - self.width - MaterialStyleMetrics.padding_16;
+                y: cover_card.y + cover_card.height - self.height - MaterialStyleMetrics.padding_16;
+                visible: root.active_source_id == "rmpd";
+                icon: @image-url("../../../assets/icons/radio.svg");
+                tooltip: "Playlists";
+                button_size: MaterialStyleMetrics.size_56;
+                icon_size: MaterialStyleMetrics.size_30;
+                icon_color: MaterialPalette.primary;
+                background_color: MaterialPalette.surface;
+                border_color: MaterialPalette.outline_variant;
+                cache-rendering-hint: true;
+                clicked => { root.open_playlist_browser(); }
             }
         }
 
@@ -784,22 +804,6 @@ export component NowPlayingView inherits Rectangle {
         border_color: MaterialPalette.outline_variant;
         cache-rendering-hint: true;
         clicked => { root.visualizer_clicked(); }
-    }
-
-    // Playlist browser launch button, chained left of the Visualizer button so
-    // the three quick actions share one baseline row.
-    playlist_btn := OutlineIconButton {
-        x: visualizer_btn.x - self.width - 12px;
-        y: settings_btn.y;
-        icon: @image-url("../../../assets/icons/radio.svg");
-        tooltip: "Playlists";
-        button_size: 56px * TouchScale.widget_scale;
-        icon_size: 28px * TouchScale.widget_scale;
-        icon_color: MaterialPalette.primary;
-        background_color: MaterialPalette.surface;
-        border_color: MaterialPalette.outline_variant;
-        cache-rendering-hint: true;
-        clicked => { root.open_playlist_browser(); }
     }
 
     // Dedicated Settings button anchored to the right-bottom corner. Uses the
