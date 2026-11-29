@@ -2781,6 +2781,7 @@ impl AppShell {
             if let Some(w) = win.upgrade() {
                 w.set_playlist_browser_is_open(true);
                 w.set_playlist_browser_current_level(0);
+                w.set_playlist_display_name("".into());
                 if let Some(cmds) = playlist_cmds.borrow().as_ref() {
                     let generation = bump_playlist_generation(&w);
                     cmds.push(crate::ui::PlaylistCommand::ListPlaylists { generation });
@@ -2821,6 +2822,9 @@ impl AppShell {
                     .iter()
                     .find(|r| r.name == name)
                     .map_or_else(|| name.clone(), |r| r.display_name.to_string());
+                // The app bar titles level 1 with the human label of the row the
+                // user tapped — never the raw MPD name.
+                w.set_playlist_display_name(display_name.clone().into());
                 if let Some(cmds) = playlist_cmds.borrow().as_ref() {
                     let generation = bump_playlist_generation(&w);
                     cmds.push(crate::ui::PlaylistCommand::OpenPlaylist {
@@ -2907,8 +2911,13 @@ impl AppShell {
             )));
             w.set_playlist_browser_current_level(1);
         }
-        w.set_playlist_status(update.status as i32);
-        w.set_playlist_error_text(update.status.message().into());
+        // `Idle` is the "no status in this publish" sentinel carried by
+        // thumbnail and playing-only deltas; applying it would wipe the
+        // `Ready` state the list visibility keys on.
+        if update.status != crate::ui::BrowseStatus::Idle {
+            w.set_playlist_status(update.status as i32);
+            w.set_playlist_error_text(update.status.message().into());
+        }
 
         // Apply incremental thumbnail updates
         for (idx, buffer) in update.images {

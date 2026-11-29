@@ -33,23 +33,21 @@ global PlaylistMetrics {
     out property <length> card_gap: MaterialStyleMetrics.spacing_12;
     out property <length> list_padding_h: MaterialStyleMetrics.padding_24;
     out property <length> list_padding_v: MaterialStyleMetrics.spacing_16;
+    out property <length> row_height: 64px * TouchScale.widget_scale;
     out property <length> scrollbar_width: 4px;
     out property <length> scrollbar_margin: MaterialStyleMetrics.spacing_8;
     out property <length> thumb_size: 48px * TouchScale.widget_scale;
     out property <length> thumb_radius: 8px * TouchScale.widget_scale;
-    out property <length> app_bar_height: 56px * TouchScale.widget_scale;
 }
 
 export component PlaylistBrowserScreen inherits Rectangle {
     in property <int> level: 0;
     in property <string> playlist_name: "";
+    in property <string> playlist_display_name: "";
     in property <[PlaylistRow]> playlist_rows: [];
     in property <[StationRow]> station_rows: [];
-    in property <bool> loading: false;
-    in property <string> error_message: "";
     in property <int> status: 0;
     in property <string> error_text: "";
-    in property <bool> station_thumbs_loading: false;
 
     // Forward row activations to Rust.
     callback playlist_activated(string);
@@ -57,217 +55,261 @@ export component PlaylistBrowserScreen inherits Rectangle {
     callback back_pressed();
     callback close_pressed();
 
+    // Mirror of the Rust `BrowseStatus` values bound to `status`:
+    // 0 = Idle, 1 = Loading, 2 = Ready, 3 = Error. The lists are only shown
+    // once the browse that produced them reported `Ready`; every other state
+    // (Idle before the first publish, Loading, Error) shows the loading/error
+    // panel instead of a half-populated or stale list.
+    out property <bool> browse_ready: root.status == 2 && root.error_text == "";
+    out property <bool> browse_pending: root.status == 0 || root.status == 1;
+
+    // Titles: the app bar shows the human label resolved when the row was
+    // tapped, falling back to the raw MPD name only if it is unknown.
+    out property <string> bar_title: root.level == 0
+        ? "Playlists"
+        : (root.playlist_display_name == "" ? root.playlist_name : root.playlist_display_name);
+
     width: 100%;
     height: 100%;
-    background: MaterialPalette.surface_container_highest;
+    background: MaterialPalette.surface;
 
-    // Top app bar using ScreenAppBar with trailing action.
-    ScreenAppBar {
-        title: root.level == 0 ? "Playlists" : root.playlist_name;
-        trailing_icon: root.level == 1 ? @image-url("../../../assets/icons/left.svg") : @image-url("../../../assets/icons/close.svg");
-        trailing_tooltip: root.level == 1 ? "Back to playlists" : "Close";
-        trailing_clicked => {
-            if (root.level == 1) {
-                root.back_pressed()
-            } else {
-                root.close_pressed()
+    VerticalLayout {
+        // Standard screen app bar: full-width, pinned to the top edge, exactly
+        // like every other screen (`ScreenAppBar` is sized by its layout).
+        ScreenAppBar {
+            title: root.bar_title;
+            trailing_icon: root.level == 1 ? @image-url("../../../assets/icons/left.svg") : @image-url("../../../assets/icons/close.svg");
+            trailing_tooltip: root.level == 1 ? "Back to playlists" : "Close";
+            trailing_clicked => {
+                if (root.level == 1) {
+                    root.back_pressed()
+                } else {
+                    root.close_pressed()
+                }
             }
         }
-    }
 
-    // Content area below the app bar.
-    Rectangle {
-        y: PlaylistMetrics.app_bar_height;
-        width: 100%;
-        height: parent.height - PlaylistMetrics.app_bar_height;
-        background: transparent;
-
-        // Loading / error overlay.
+        // Content area below the app bar: fills everything the bar does not use.
         Rectangle {
-            width: 100%;
-            height: 100%;
+            vertical-stretch: 1;
             background: transparent;
-            visible: root.status != 0 || root.error_text != "";
 
-            // Semi-transparent scrim.
+            // Loading / error panel. Covers the list area only while the browse
+            // has not reported Ready, so the empty state can never be mistaken
+            // for "there are no playlists".
             Rectangle {
+                visible: !root.browse_ready;
                 width: 100%;
                 height: 100%;
-                background: #80000000;
-            }
+                background: transparent;
 
-            VerticalLayout {
-                alignment: center;
-                spacing: MaterialStyleMetrics.spacing_16;
-                width: 100%;
-                height: 100%;
+                // Semi-transparent scrim.
+                Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: #80000000;
+                }
 
-                if root.status == 1 : HorizontalLayout {
+                VerticalLayout {
                     alignment: center;
-                    spacing: MaterialStyleMetrics.spacing_12;
-                    MaterialText {
-                        text: "Loading...";
-                        color: MaterialPalette.on_surface;
+                    spacing: MaterialStyleMetrics.spacing_16;
+                    width: 100%;
+                    height: 100%;
+
+                    if root.browse_pending : HorizontalLayout {
+                        alignment: center;
+                        spacing: MaterialStyleMetrics.spacing_12;
+                        MaterialText {
+                            text: "Loading...";
+                            color: MaterialPalette.on_surface;
+                            font-size: MaterialTypography.body_large.font_size;
+                        }
+                    }
+
+                    if root.error_text != "" : MaterialText {
+                        text: root.error_text;
+                        color: MaterialPalette.error;
                         font-size: MaterialTypography.body_large.font_size;
-                    }
-                }
-
-                if root.error_text != "" : MaterialText {
-                    text: root.error_text;
-                    color: MaterialPalette.error;
-                    font-size: MaterialTypography.body_large.font_size;
-                    horizontal-alignment: center;
-                }
-            }
-        }
-
-        // Playlists list (level 0).
-        Flickable {
-            visible: root.level == 0 && root.status == 0 && root.error_text == "";
-            width: 100%;
-            height: 100%;
-
-            // Top fade hint.
-            Rectangle {
-                width: 100%;
-                height: 24px * TouchScale.widget_scale;
-                background: transparent;
-                z: -1;
-            }
-
-            for row in root.playlist_rows : Rectangle {
-                width: 100%;
-                height: 64px * TouchScale.widget_scale;
-                background: transparent;
-
-                StateLayerArea {
-                    color: MaterialPalette.primary;
-                    clicked => { root.playlist_activated(row.name) }
-
-                    Rectangle {
-                        width: 100%;
-                        height: 100%;
-
-                        Rectangle {
-                            x: PlaylistMetrics.list_padding_h;
-                            y: (parent.height - PlaylistMetrics.thumb_size) / 2;
-                            width: PlaylistMetrics.thumb_size;
-                            height: PlaylistMetrics.thumb_size;
-                            border-radius: PlaylistMetrics.thumb_radius;
-                            background: MaterialPalette.surface_container;
-                            clip: true;
-                            Image {
-                                source: @image-url("../../../assets/icons/radio.svg");
-                                width: 100%;
-                                height: 100%;
-                                colorize: MaterialPalette.on_surface_variant;
-                            }
-                        }
-
-                        VerticalLayout {
-                            x: PlaylistMetrics.list_padding_h + PlaylistMetrics.thumb_size + MaterialStyleMetrics.spacing_16;
-                            y: (parent.height - MaterialTypography.body_large.font_size * 2 - MaterialStyleMetrics.spacing_4) / 2;
-                            spacing: MaterialStyleMetrics.spacing_4;
-                            MaterialText {
-                                text: row.display_name;
-                                color: MaterialPalette.on_surface;
-                                font-size: MaterialTypography.body_large.font_size;
-                                font-weight: 500;
-                            }
-                            MaterialText {
-                                text: row.subtitle;
-                                color: MaterialPalette.on_surface_variant;
-                                font-size: MaterialTypography.body_small.font_size;
-                            }
-                        }
+                        horizontal-alignment: center;
                     }
                 }
             }
-        }
 
-        // Stations list (level 1).
-        Flickable {
-            visible: root.level == 1 && root.status == 0 && root.error_text == "";
-            width: 100%;
-            height: 100%;
-
-            for row in root.station_rows : Rectangle {
+            // Playlists list (level 0).
+            Flickable {
+                visible: root.level == 0 && root.browse_ready;
                 width: 100%;
-                height: 64px * TouchScale.widget_scale;
-                background: row.is_playing ? MaterialPalette.primary_container : transparent;
+                height: 100%;
+                mouse-drag-pan-enabled: true;
+                content-width: self.width;
+                content-height: root.playlist_content_height();
 
-                StateLayerArea {
-                    color: MaterialPalette.primary;
-                    clicked => { root.station_activated(row.index) }
+                playlist_flick_content := Rectangle {
+                    width: parent.width;
+                    height: root.playlist_content_height();
 
-                    Rectangle {
-                        width: 100%;
-                        height: 100%;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: PlaylistMetrics.card_gap;
+                        padding-top: PlaylistMetrics.list_padding_v;
+                        padding-bottom: PlaylistMetrics.list_padding_v;
+                        padding-left: PlaylistMetrics.list_padding_h;
+                        padding-right: PlaylistMetrics.list_padding_h;
 
-                        Rectangle {
-                            x: PlaylistMetrics.list_padding_h;
-                            y: (parent.height - PlaylistMetrics.thumb_size) / 2;
-                            width: PlaylistMetrics.thumb_size;
-                            height: PlaylistMetrics.thumb_size;
-                            border-radius: PlaylistMetrics.thumb_radius;
-                            clip: true;
-                            Image {
-                                source: row.art;
+                        for row in root.playlist_rows : Rectangle {
+                            height: PlaylistMetrics.row_height;
+                            background: transparent;
+
+                            StateLayerArea {
                                 width: 100%;
                                 height: 100%;
-                            }
-                        }
+                                color: MaterialPalette.primary;
+                                clicked => { root.playlist_activated(row.name) }
 
-                        VerticalLayout {
-                            x: PlaylistMetrics.list_padding_h + PlaylistMetrics.thumb_size + MaterialStyleMetrics.spacing_16;
-                            y: (parent.height - MaterialTypography.body_large.font_size * 2 - MaterialStyleMetrics.spacing_4) / 2;
-                            spacing: MaterialStyleMetrics.spacing_4;
-                            MaterialText {
-                                text: row.name;
-                                color: row.is_playing ? MaterialPalette.on_primary_container : MaterialPalette.on_surface;
-                                font-size: MaterialTypography.body_large.font_size;
-                                font-weight: 500;
-                            }
-                            MaterialText {
-                                text: row.subtitle;
-                                color: row.is_playing ? MaterialPalette.on_primary_container : MaterialPalette.on_surface_variant;
-                                font-size: MaterialTypography.body_small.font_size;
-                            }
-                        }
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    background: transparent;
 
-                        Rectangle {
-                            visible: row.is_playing;
-                            x: parent.width - PlaylistMetrics.list_padding_h - 24px * TouchScale.widget_scale;
-                            y: (parent.height - 24px * TouchScale.widget_scale) / 2;
-                            width: 24px * TouchScale.widget_scale;
-                            height: 24px * TouchScale.widget_scale;
-                            background: MaterialPalette.primary;
-                            border-radius: 12px * TouchScale.widget_scale;
-                            Image {
-                                source: @image-url("../../../assets/icons/play.svg");
-                                width: 100%;
-                                height: 100%;
-                                colorize: MaterialPalette.on_primary;
+                                    Rectangle {
+                                        x: 0;
+                                        y: (parent.height - PlaylistMetrics.thumb_size) / 2;
+                                        width: PlaylistMetrics.thumb_size;
+                                        height: PlaylistMetrics.thumb_size;
+                                        border-radius: PlaylistMetrics.thumb_radius;
+                                        background: MaterialPalette.surface_container;
+                                        clip: true;
+                                        Image {
+                                            source: @image-url("../../../assets/icons/radio.svg");
+                                            width: 100%;
+                                            height: 100%;
+                                            colorize: MaterialPalette.on_surface_variant;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        x: PlaylistMetrics.thumb_size + MaterialStyleMetrics.spacing_16;
+                                        y: (parent.height - MaterialTypography.body_large.font_size * 2 - MaterialStyleMetrics.spacing_4) / 2;
+                                        spacing: MaterialStyleMetrics.spacing_4;
+                                        MaterialText {
+                                            text: row.display_name;
+                                            color: MaterialPalette.on_surface;
+                                            font-size: MaterialTypography.body_large.font_size;
+                                            font-weight: 500;
+                                        }
+                                        MaterialText {
+                                            text: row.subtitle;
+                                            color: MaterialPalette.on_surface_variant;
+                                            font-size: MaterialTypography.body_small.font_size;
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // Empty state.
-        Rectangle {
-            visible: root.level == 0 && root.playlist_rows.length == 0 && root.status == 0 && root.error_text == "";
-            width: 100%;
-            height: 100%;
-            background: transparent;
-            VerticalLayout {
+            // Stations list (level 1).
+            Flickable {
+                visible: root.level == 1 && root.browse_ready;
+                width: 100%;
+                height: 100%;
+                mouse-drag-pan-enabled: true;
+                content-width: self.width;
+                content-height: root.station_content_height();
+
+                station_flick_content := Rectangle {
+                    width: parent.width;
+                    height: root.station_content_height();
+
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: PlaylistMetrics.card_gap;
+                        padding-top: PlaylistMetrics.list_padding_v;
+                        padding-bottom: PlaylistMetrics.list_padding_v;
+                        padding-left: PlaylistMetrics.list_padding_h;
+                        padding-right: PlaylistMetrics.list_padding_h;
+
+                        for row in root.station_rows : Rectangle {
+                            height: PlaylistMetrics.row_height;
+                            background: row.is_playing ? MaterialPalette.primary_container : transparent;
+
+                            StateLayerArea {
+                                width: 100%;
+                                height: 100%;
+                                color: MaterialPalette.primary;
+                                clicked => { root.station_activated(row.index) }
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    background: transparent;
+
+                                    Rectangle {
+                                        x: 0;
+                                        y: (parent.height - PlaylistMetrics.thumb_size) / 2;
+                                        width: PlaylistMetrics.thumb_size;
+                                        height: PlaylistMetrics.thumb_size;
+                                        border-radius: PlaylistMetrics.thumb_radius;
+                                        background: MaterialPalette.surface_container;
+                                        clip: true;
+                                        Image {
+                                            source: row.art;
+                                            width: 100%;
+                                            height: 100%;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        x: PlaylistMetrics.thumb_size + MaterialStyleMetrics.spacing_16;
+                                        y: (parent.height - MaterialTypography.body_large.font_size * 2 - MaterialStyleMetrics.spacing_4) / 2;
+                                        spacing: MaterialStyleMetrics.spacing_4;
+                                        MaterialText {
+                                            text: row.name;
+                                            color: row.is_playing ? MaterialPalette.on_primary_container : MaterialPalette.on_surface;
+                                            font-size: MaterialTypography.body_large.font_size;
+                                            font-weight: 500;
+                                        }
+                                        MaterialText {
+                                            text: row.subtitle;
+                                            color: row.is_playing ? MaterialPalette.on_primary_container : MaterialPalette.on_surface_variant;
+                                            font-size: MaterialTypography.body_small.font_size;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        visible: row.is_playing;
+                                        x: parent.width - PlaylistMetrics.thumb_size - MaterialStyleMetrics.spacing_16 - 24px * TouchScale.widget_scale;
+                                        y: (parent.height - 24px * TouchScale.widget_scale) / 2;
+                                        width: 24px * TouchScale.widget_scale;
+                                        height: 24px * TouchScale.widget_scale;
+                                        background: MaterialPalette.primary;
+                                        border-radius: 12px * TouchScale.widget_scale;
+                                        Image {
+                                            source: @image-url("../../../assets/icons/play.svg");
+                                            width: 100%;
+                                            height: 100%;
+                                            colorize: MaterialPalette.on_primary;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Empty states — only reachable once the browse reported Ready, so
+            // they can never mask an in-flight or failed load.
+            if root.level == 0 && root.browse_ready && root.playlist_rows.length == 0 : VerticalLayout {
                 alignment: center;
                 spacing: MaterialStyleMetrics.spacing_16;
                 MaterialText {
                     text: "No playlists saved";
                     color: MaterialPalette.on_surface_variant;
                     font-size: MaterialTypography.body_large.font_size;
+                    horizontal-alignment: center;
                 }
                 Image {
                     source: @image-url("../../../assets/icons/radio.svg");
@@ -276,23 +318,36 @@ export component PlaylistBrowserScreen inherits Rectangle {
                     colorize: MaterialPalette.on_surface_variant;
                 }
             }
-        }
 
-        Rectangle {
-            visible: root.level == 1 && root.station_rows.length == 0 && root.status == 0 && root.error_text == "";
-            width: 100%;
-            height: 100%;
-            background: transparent;
-            VerticalLayout {
+            if root.level == 1 && root.browse_ready && root.station_rows.length == 0 : VerticalLayout {
                 alignment: center;
                 spacing: MaterialStyleMetrics.spacing_16;
                 MaterialText {
                     text: "No stations in this playlist";
                     color: MaterialPalette.on_surface_variant;
                     font-size: MaterialTypography.body_large.font_size;
+                    horizontal-alignment: center;
                 }
             }
         }
+    }
+
+    // Explicit viewport heights: `for` children do not auto-size their
+    // container, so the Flickable needs a real content height to scroll.
+    function playlist_content_height() -> length {
+        root.playlist_rows.length > 0
+            ? (PlaylistMetrics.list_padding_v * 2
+                + PlaylistMetrics.row_height * root.playlist_rows.length
+                + PlaylistMetrics.card_gap * (root.playlist_rows.length - 1))
+            : 0px
+    }
+
+    function station_content_height() -> length {
+        root.station_rows.length > 0
+            ? (PlaylistMetrics.list_padding_v * 2
+                + PlaylistMetrics.row_height * root.station_rows.length
+                + PlaylistMetrics.card_gap * (root.station_rows.length - 1))
+            : 0px
     }
 }
 

@@ -260,6 +260,11 @@ fn playlist_row_action_resolves_display_name_and_advances_generation() {
         2,
         "opening a playlist is a new browse"
     );
+    assert_eq!(
+        w.get_playlist_display_name().as_str(),
+        "Bollywood",
+        "the app bar titles level 1 with the human label, not the raw name"
+    );
     let drained = queue.drain();
     assert_eq!(drained.len(), 1);
     assert!(
@@ -276,6 +281,11 @@ fn playlist_row_action_resolves_display_name_and_advances_generation() {
 
     // Unknown rows resolve the display name back to the raw name instead of panicking.
     w.invoke_playlist_row_action(slint::SharedString::from("ghost.m3u"));
+    assert_eq!(
+        w.get_playlist_display_name().as_str(),
+        "ghost.m3u",
+        "unknown rows fall back to the raw MPD name"
+    );
     assert!(
         matches!(
             queue.drain()[0],
@@ -287,6 +297,10 @@ fn playlist_row_action_resolves_display_name_and_advances_generation() {
         ),
         "unknown rows fall back to the raw MPD name"
     );
+
+    // Re-opening starts a fresh browse, so the previous title is cleared.
+    w.invoke_open_playlist_browser();
+    assert_eq!(w.get_playlist_display_name().as_str(), "");
 }
 
 #[test]
@@ -428,6 +442,41 @@ fn apply_playlist_surfaces_the_error_status_text() {
         w.get_playlist_error_text().as_str(),
         "Failed to load playlists"
     );
+}
+
+#[test]
+fn apply_playlist_never_lets_an_idle_delta_clear_a_ready_status() {
+    let shell = shell_with_window();
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 0,
+        playlists: Some(vec![playlist(BOLLYWOOD, "Bollywood")]),
+        status: BrowseStatus::Ready,
+        ..PlaylistSharedUpdate::default()
+    });
+    let w = shell.window();
+    assert_eq!(w.get_playlist_status(), BrowseStatus::Ready as i32);
+
+    // Thumbnail and playing-only publishes carry the `Idle` sentinel. The
+    // screen keys list visibility on `Ready`, so applying it would blank the
+    // browser the moment art resolves.
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 0,
+        images: vec![],
+        ..PlaylistSharedUpdate::default()
+    });
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 0,
+        playing: Some((BOLLYWOOD.into(), 0)),
+        ..PlaylistSharedUpdate::default()
+    });
+
+    assert_eq!(
+        w.get_playlist_status(),
+        BrowseStatus::Ready as i32,
+        "an idle delta must not knock the browse out of Ready"
+    );
+    assert_eq!(w.get_playlist_error_text().as_str(), "");
+    assert_eq!(w.get_playlist_browser_rows().row_count(), 1);
 }
 
 #[test]

@@ -162,6 +162,7 @@ export component MainWindow inherits Window {
     in-out property <int> playlist_browser_current_level: 0;
     in-out property <int> playlist_generation: 0;
     in-out property <string> playlist_current_name: "";
+    in-out property <string> playlist_display_name: "";
     in-out property <int> playlist_status: 0;
     in-out property <string> playlist_error_text: "";
     in-out property <[PlaylistRow]> playlist_browser_rows: [];
@@ -628,13 +629,11 @@ export component MainWindow inherits Window {
             height: 100%;
             level: root.playlist_browser_current_level;
             playlist_name: root.playlist_current_name;
+            playlist_display_name: root.playlist_display_name;
             playlist_rows: root.playlist_browser_rows;
             station_rows: root.playlist_browser_station_rows;
-            loading: root.playlist_status == 1;
-            error_message: root.playlist_error_text;
             status: root.playlist_status;
             error_text: root.playlist_error_text;
-            station_thumbs_loading: false;
             playlist_activated(name) => { root.playlist_row_action(name); }
             station_activated(index) => { root.station_row_action(index); }
             back_pressed => {
