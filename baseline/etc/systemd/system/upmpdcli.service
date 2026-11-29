@@ -1,0 +1,38 @@
+[Unit]
+Description=UPnP Media Renderer front-end to MPD (upmpdcli)
+Documentation=https://www.lesbonscomptes.com/upmpdcli/
+# MPD must be running (provides playback engine)
+# CamillaDSP must be running (audio DSP chain for loopback device)
+# sound.target ensures ALSA is ready (snd-aloop, etc.)
+# network-online.target ensures network stack is up for UPnP discovery & streaming
+After=network-online.target sound.target camilladsp.service mpd.service
+Wants=network-online.target camilladsp.service mpd.service
+# bluealsa.service is NOT required for upmpdcli (uses MPD path, not Bluetooth A2DP)
+
+[Service]
+Type=simple
+User=upmpdcli
+Group=audio
+SupplementaryGroups=audio
+StateDirectory=upmpdcli
+ExecStart=/usr/local/bin/upmpdcli -c /etc/upmpdcli.conf
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+# ProtectSystem=strict omitted: CAP_DAC_OVERRIDE bypasses it; rely on CAP bounding instead
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+# Allow access to ALSA, network, plugin directories, and cache
+ReadWritePaths=/var/lib/upmpdcli /usr/share/upmpdcli/cdplugins /var/cache/upmpdcli
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
