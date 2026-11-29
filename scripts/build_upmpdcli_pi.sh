@@ -70,11 +70,13 @@ UPMPDCLI_SHA256="15bc3cd9b4db4dc540d9e106031ba476a57310be254fc7d0f01b2b1ccd065b4
 # the system Python as externally managed and plugins run system python3).
 # Key MUST be the upstream cdplugins/ directory name (validation whitelist).
 # Format: plugin_name|pip_packages   ("" = self-contained, no third-party deps)
+# Versions are pinned for the packages the appliance actually ships, matching
+# the SHA-256 pinning used for the sysroot .debs and source tarballs.
 declare -A PLUGIN_PIP_PKGS=(
     ["tidal"]="tidalapi==0.8.11"
     ["qobuz"]="requests"
     ["subsonic"]="subsonic-connector==0.3.10b3 py-sonic==1.0.2"
-    ["radio-browser"]="pyradios"
+    ["radio-browser"]="pyradios==2.1.1"
     ["radio-paradise"]=""
     ["bbc"]="requests"
     ["upradios"]=""
@@ -538,9 +540,19 @@ phase_apply() {
   scp "${UNIT_FILE}" "${REMOTE_HOST}:${remote_unit}"
   scp "${data_tarball}" "${REMOTE_HOST}:${REMOTE_STAGE}/upmpdcli-datadir.tgz"
 
-  # Also copy private libraries from sysroot
-  scp "${SYSROOT}"/usr/local/lib/libupnpp.so* "${REMOTE_HOST}:${REMOTE_STAGE}/" 2>/dev/null || true
-  scp "${SYSROOT}"/usr/local/lib/libnpupnp.so* "${REMOTE_HOST}:${REMOTE_STAGE}/" 2>/dev/null || true
+  # Also copy private libraries from sysroot. These are MANDATORY (verify_binary
+  # asserts libupnpp.so.17 is a DT_NEEDED entry): silencing a failed copy here
+  # only surfaces later as an opaque linker error, after the config and unit
+  # have already been overwritten.
+  local -a privlibs=(
+    "${SYSROOT}"/usr/local/lib/libupnpp.so*
+    "${SYSROOT}"/usr/local/lib/libnpupnp.so*
+  )
+  local lib
+  for lib in "${privlibs[@]}"; do
+    [[ -e "${lib}" ]] || die "missing private library in sysroot: ${lib}"
+  done
+  scp "${privlibs[@]}" "${REMOTE_HOST}:${REMOTE_STAGE}/"
 
   ssh "${REMOTE_HOST}" bash -s -- \
     "${REMOTE_STAGE}" "${remote_bin}" "${remote_conf}" "${remote_unit}" "${PLUGINS}" <<'EOF'
@@ -554,10 +566,13 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y \
   libmicrohttpd12t64 libjsoncpp26 libmpdclient2t64 libcurl4t64 libexpat1
 
 # 2. Install private libraries (libupnpp, libnpupnp) to /usr/local/lib
-# These are built from source and not in Debian repos
+# These are built from source and not in Debian repos, and the binary cannot
+# start without them: fail loudly instead of deferring to a linker error.
 mkdir -p /usr/local/lib
-cp -a "${STAGE}"/libupnpp.so* /usr/local/lib/ 2>/dev/null || true
-cp -a "${STAGE}"/libnpupnp.so* /usr/local/lib/ 2>/dev/null || true
+for f in "${STAGE}"/libupnpp.so* "${STAGE}"/libnpupnp.so*; do
+  [[ -e "${f}" ]] || { echo "missing staged private library: ${f}" >&2; exit 1; }
+done
+cp -a "${STAGE}"/libupnpp.so* "${STAGE}"/libnpupnp.so* /usr/local/lib/
 ldconfig
 
 # 3. Install binary, config, and system unit
@@ -572,7 +587,9 @@ install -Dm644 "${RUNIT}" /etc/systemd/system/upmpdcli.service
 # 4. Install data files (device/service descriptions, icon, protocolinfo,
 #    radio_scripts, ...). The renderer cannot serve a usable description
 #    without them: control points fetch it, find no services, and drop it.
-tar -xzf "${STAGE}/upmpdcli-datadir.tgz" -C /
+# --no-same-owner: never let the build host's uid decide ownership of the
+#    plugin code the service executes (files become root, like the installs above).
+tar -xzf "${STAGE}/upmpdcli-datadir.tgz" -C / --no-same-owner
 
 # 5. Create upmpdcli user and state directory
 if ! id -u upmpdcli >/dev/null 2>&1; then

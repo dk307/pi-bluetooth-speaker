@@ -15,6 +15,10 @@ User=upmpdcli
 Group=audio
 SupplementaryGroups=audio
 StateDirectory=upmpdcli
+# upmpdcli refuses to start when it cannot create its cachedir (main.cxx
+# "Can't create" -> exit 1), and it runs unprivileged (CapEff=0) under the
+# root-owned 0755 /var/cache, so systemd must create /var/cache/upmpdcli for it.
+CacheDirectory=upmpdcli
 ExecStart=/usr/local/bin/upmpdcli -c /etc/upmpdcli.conf
 Restart=on-failure
 RestartSec=5
