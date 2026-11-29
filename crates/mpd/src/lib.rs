@@ -8,7 +8,7 @@ pub mod stream_art;
 pub use client::{
     DEFAULT_MPD_HOST, DEFAULT_MPD_PORT, DEFAULT_MPD_TIMEOUT, MAX_MPD_PORT, MIN_MPD_PORT, MpdDevice,
     MpdDeviceMock, MpdError, MpdEvent, MpdEventStream, MpdHost, MpdMockCommand, MpdPlaybackState,
-    MpdPort, MpdStatus, MpdSubsystem, MpdTrack,
+    MpdPort, MpdStatus, MpdSubsystem, MpdTrack, PlaylistEntry, PlaylistName, PlaylistSummary,
 };
 #[cfg(feature = "stream-art")]
 #[doc(inline)]

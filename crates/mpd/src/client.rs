@@ -21,10 +21,12 @@ use std::time::Duration;
 use mpd_client::Client;
 use mpd_client::client::{ConnectionEvent, Subsystem};
 use mpd_client::commands::{
-    AlbumArt, AlbumArtEmbedded, CurrentSong, Next, Play, Previous, Seek, SeekMode, SetPause,
-    SetRandom, SetRepeat, SetVolume, Status, Stop,
+    AlbumArt, AlbumArtEmbedded, ClearQueue, CurrentSong, GetPlaylist, GetPlaylists, LoadPlaylist,
+    Next, Play, Previous, Seek, SeekMode, SetPause, SetRandom, SetRepeat, SetVolume, Song,
+    SongPosition, Status, Stop,
 };
 use mpd_client::responses::PlayState;
+use mpd_client::tag::Tag;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc};
@@ -45,6 +47,9 @@ pub const MAX_MPD_PORT: u16 = 65535;
 pub const DEFAULT_MPD_TIMEOUT: Duration = Duration::from_secs(2);
 
 const EVENT_CHANNEL_CAPACITY: usize = 32;
+
+/// Suffixes stripped from saved-playlist file names to derive display names.
+const PLAYLIST_NAME_SUFFIXES: [&str; 2] = [".m3u8", ".m3u"];
 
 /// Strong newtype wrapping a validated MPD host address.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
@@ -488,8 +493,206 @@ impl MpdEventStream {
     }
 }
 
+/// Strong newtype wrapping a validated MPD saved-playlist name.
+///
+/// MPD playlist names are file names inside `playlist_directory`; they must be
+/// non-empty and free of control characters and path separators
+/// (M-STRONG-TYPES-GUARD).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct PlaylistName(Box<str>);
+
+impl PlaylistName {
+    /// Validates and wraps a saved-playlist name.
+    ///
+    /// # Errors
+    /// Returns an error when the name is empty or contains control characters
+    /// or path separators (`/`, `\`).
+    pub fn new(name: impl Into<Box<str>>) -> Result<Self, MpdError> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err(MpdError::protocol_error("playlist name must not be empty"));
+        }
+        if name
+            .chars()
+            .any(|c| c.is_control() || c == '/' || c == '\\')
+        {
+            return Err(MpdError::protocol_error(
+                "playlist name contains invalid characters",
+            ));
+        }
+        Ok(Self(name))
+    }
+
+    /// Returns the raw playlist name as known to MPD.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Display for PlaylistName {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for PlaylistName {
+    type Error = MpdError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl TryFrom<&str> for PlaylistName {
+    type Error = MpdError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+/// Summary row for one MPD saved playlist (`listplaylists`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistSummary {
+    name: PlaylistName,
+    display_name: Box<str>,
+    last_modified: Option<Box<str>>,
+}
+
+impl PlaylistSummary {
+    /// Builds a summary from a playlist file name and raw MPD modification timestamp.
+    ///
+    /// # Errors
+    /// Returns an error when `name` fails [`PlaylistName`] validation.
+    pub fn new(
+        name: impl Into<Box<str>>,
+        last_modified: Option<impl Into<Box<str>>>,
+    ) -> Result<Self, MpdError> {
+        let name = PlaylistName::new(name)?;
+        let display_name = display_playlist_name(name.as_str());
+        Ok(Self {
+            name,
+            display_name,
+            last_modified: last_modified.map(Into::into),
+        })
+    }
+
+    /// Returns the validated playlist name.
+    #[must_use]
+    pub fn name(&self) -> &PlaylistName {
+        &self.name
+    }
+
+    /// Returns the human-readable display label (file extension and separators cleaned up).
+    #[must_use]
+    pub fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
+    /// Returns the raw MPD modification timestamp, when provided.
+    #[must_use]
+    pub fn last_modified(&self) -> Option<&str> {
+        self.last_modified.as_deref()
+    }
+}
+
+/// One entry (station) inside a saved playlist (`listplaylistinfo`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistEntry {
+    title: Option<Box<str>>,
+    uri: Box<str>,
+    duration: Option<Duration>,
+    index: u32,
+}
+
+impl PlaylistEntry {
+    /// Builds an entry from the parsed MPD song fields and its queue index.
+    #[must_use]
+    pub fn new(
+        uri: impl Into<Box<str>>,
+        title: Option<impl Into<Box<str>>>,
+        duration: Option<Duration>,
+        index: u32,
+    ) -> Self {
+        Self {
+            title: title.map(Into::into),
+            uri: uri.into(),
+            duration,
+            index,
+        }
+    }
+
+    /// Returns the EXTINF title (station name) when the playlist provided one.
+    #[must_use]
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// Returns the stream URI as stored in the playlist.
+    #[must_use]
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
+    /// Returns the entry duration; live radio entries report `None` (MPD `Time: 0`).
+    #[must_use]
+    pub fn duration(&self) -> Option<Duration> {
+        self.duration
+    }
+
+    /// Returns the queue position this entry occupies after `load`.
+    #[must_use]
+    pub fn index(&self) -> u32 {
+        self.index
+    }
+}
+
+/// Derives a human-readable label from a saved-playlist file name.
+///
+/// Strips a trailing `.m3u`/`.m3u8` extension. Names in fully-lowercase
+/// separator style (e.g. `stream_art_test.m3u`) are converted to
+/// `Stream Art Test`: separator runs become single spaces and each word is
+/// capitalized. Mixed-case or otherwise styled names are only extension-stripped
+/// and trimmed, so existing capitalization is never mangled.
+fn display_playlist_name(raw: &str) -> Box<str> {
+    let trimmed_raw = raw.trim();
+    let stem = PLAYLIST_NAME_SUFFIXES
+        .iter()
+        .find_map(|suffix| trimmed_raw.strip_suffix(suffix))
+        .unwrap_or(trimmed_raw);
+    let trimmed = stem.trim();
+    if trimmed.is_empty() {
+        return trimmed_raw.into();
+    }
+    let lower_style = trimmed.chars().all(|c| {
+        c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, ' ' | '_' | '-' | '.')
+    });
+    if !lower_style {
+        return trimmed.into();
+    }
+
+    let mut out = String::with_capacity(trimmed.len());
+    let mut capitalize_next = true;
+    for c in trimmed.chars() {
+        if matches!(c, ' ' | '_' | '-' | '.') {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            capitalize_next = true;
+        } else if capitalize_next {
+            out.extend(c.to_uppercase());
+            capitalize_next = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out.trim().into()
+}
+
 /// Command recorded by [`MpdDeviceMock`] for test verification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MpdMockCommand {
     /// `pause 1`
     Pause,
@@ -511,6 +714,17 @@ pub enum MpdMockCommand {
     SetRepeat(bool),
     /// `random <0|1>`
     SetRandom(bool),
+    /// `listplaylists`
+    ListPlaylists,
+    /// `listplaylistinfo <name>`
+    ListPlaylist(Box<str>),
+    /// `clear` + `load <name>` + `play <index>` (replace-mode playlist start).
+    PlayPlaylistAt {
+        /// Playlist name passed to `load`.
+        name: Box<str>,
+        /// Queue position passed to `play`.
+        index: u32,
+    },
 }
 
 /// Internal error cause for MPD client operations.
@@ -672,9 +886,22 @@ struct MockState {
     random: bool,
     audio_format: Option<(u32, u8, u8)>,
     album_art: HashMap<Box<str>, Vec<u8>>,
+    playlists: Vec<PlaylistSummary>,
+    playlist_entries: HashMap<Box<str>, Vec<PlaylistEntry>>,
     commands: Vec<MpdMockCommand>,
     injected_fault: Option<Box<str>>,
     events: broadcast::Sender<MpdEvent>,
+}
+
+impl MockState {
+    /// Whether a saved playlist with `name` exists (listed or has entries).
+    ///
+    /// Real MPD ACKs `load`/`listplaylistinfo` for unknown playlists, so the
+    /// mock applies the same symmetric failure (M-MOCKABLE-SYSCALLS).
+    fn playlist_exists(&self, name: &str) -> bool {
+        self.playlists.iter().any(|p| p.name.as_str() == name)
+            || self.playlist_entries.contains_key(name)
+    }
 }
 
 /// Companion controller for [`MpdDevice::new_mocked`].
@@ -702,6 +929,8 @@ impl MpdDeviceMock {
                 random: false,
                 audio_format: None,
                 album_art: HashMap::new(),
+                playlists: Vec::new(),
+                playlist_entries: HashMap::new(),
                 commands: Vec::new(),
                 injected_fault: None,
                 events: tx,
@@ -761,6 +990,18 @@ impl MpdDeviceMock {
         } else {
             g.album_art.remove(file);
         }
+    }
+
+    /// Replaces the mock saved-playlist summaries returned by `listplaylists`.
+    pub fn set_playlists(&self, playlists: Vec<PlaylistSummary>) {
+        self.lock().playlists = playlists;
+    }
+
+    /// Replaces the mock entries returned by `listplaylistinfo <name>`.
+    pub fn set_playlist_entries(&self, name: &PlaylistName, entries: Vec<PlaylistEntry>) {
+        self.lock()
+            .playlist_entries
+            .insert(name.as_str().into(), entries);
     }
 
     /// Injects a fault message returned by subsequent [`MpdDevice`] operations.
@@ -1244,6 +1485,152 @@ impl MpdDevice {
         }
     }
 
+    /// Lists MPD saved playlists (`listplaylists`).
+    ///
+    /// # Errors
+    /// Returns [`MpdError`] if connecting to MPD fails, the command times out,
+    /// or the response is malformed.
+    pub async fn list_playlists(&self) -> Result<Vec<PlaylistSummary>, MpdError> {
+        tracing::debug!("mpd listplaylists");
+        self.exec_query(
+            "listplaylists",
+            |g| {
+                g.commands.push(MpdMockCommand::ListPlaylists);
+                Ok(g.playlists.clone())
+            },
+            |client| {
+                Box::pin(async move {
+                    let playlists = client.command(GetPlaylists).await?;
+                    Ok(playlists
+                        .into_iter()
+                        .filter_map(|p| {
+                            let modified = p.last_modified.raw().to_owned();
+                            match PlaylistSummary::new(p.name, Some(modified)) {
+                                Ok(summary) => Some(summary),
+                                Err(e) => {
+                                    tracing::warn!(error = %e, "skipping invalid MPD playlist name");
+                                    None
+                                }
+                            }
+                        })
+                        .collect())
+                })
+            },
+        )
+        .await
+    }
+
+    /// Lists the entries (stations) of one saved playlist (`listplaylistinfo`).
+    ///
+    /// # Errors
+    /// Returns [`MpdError`] if the playlist does not exist (mirroring MPD's
+    /// `ACK ... No such playlist`), connecting to MPD fails, the command times
+    /// out, or the response is malformed.
+    pub async fn list_playlist(&self, name: &PlaylistName) -> Result<Vec<PlaylistEntry>, MpdError> {
+        tracing::debug!(playlist = %name, "mpd listplaylistinfo");
+        let query = name.as_str().to_owned();
+        let mock_query = query.clone();
+        self.exec_query(
+            "listplaylistinfo",
+            move |g| {
+                g.commands
+                    .push(MpdMockCommand::ListPlaylist(mock_query.clone().into()));
+                if !g.playlist_exists(mock_query.as_str()) {
+                    return Err(MpdError::command_failed(
+                        "listplaylistinfo",
+                        "No such playlist",
+                    ));
+                }
+                Ok(g.playlist_entries
+                    .get(mock_query.as_str())
+                    .cloned()
+                    .unwrap_or_default())
+            },
+            move |client| {
+                let query = query.clone();
+                Box::pin(async move {
+                    let songs = client.command(GetPlaylist(&query)).await?;
+                    Ok(songs
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, song)| {
+                            let index = u32::try_from(idx).unwrap_or(u32::MAX);
+                            // Live radio entries report `duration: 0.000`; treat
+                            // zero/absent as "unknown" (None), not a real length.
+                            let duration = song.duration.filter(|d| !d.is_zero());
+                            // EXTINF titles arrive as the `Name` tag from
+                            // `listplaylistinfo`; `Title` is the generic fallback.
+                            let title = song
+                                .tags
+                                .get(&Tag::Name)
+                                .or_else(|| song.tags.get(&Tag::Title))
+                                .and_then(|values| values.first())
+                                .cloned();
+                            PlaylistEntry::new(song.url, title, duration, index)
+                        })
+                        .collect())
+                })
+            },
+        )
+        .await
+    }
+
+    /// Replaces the queue with a saved playlist and starts playback at `index`
+    /// (`clear` + `load <playlist>` + `play <index>`).
+    ///
+    /// # Errors
+    /// Returns [`MpdError`] if the playlist does not exist, connecting to MPD
+    /// fails, or any step times out. When `load` fails after `clear` the queue
+    /// is left empty (matching MPD's non-atomic command semantics).
+    pub async fn play_playlist_at(&self, name: &PlaylistName, index: u32) -> Result<(), MpdError> {
+        tracing::info!(playlist = %name, index, "mpd play_playlist_at (replace queue)");
+        // Mock fidelity: real MPD ACKs `load`/`play` for unknown playlists and
+        // out-of-range positions, so the mock must fail symmetrically.
+        if let Backend::Mock(mock) = &*self.inner {
+            let g = mock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(ref fault) = g.injected_fault {
+                return Err(MpdError::protocol_error(fault.clone()));
+            }
+            if !g.playlist_exists(name.as_str()) {
+                return Err(MpdError::command_failed("load", "No such playlist"));
+            }
+            // Index validation only when entries were configured; an unconfigured
+            // (listed but unread) playlist cannot be range-checked faithfully.
+            if let Some(entries) = g.playlist_entries.get(name.as_str())
+                && usize::try_from(index).unwrap_or(usize::MAX) >= entries.len()
+            {
+                return Err(MpdError::command_failed("play", "Bad song index"));
+            }
+        }
+        let load_name = name.as_str().to_owned();
+        let position = usize::try_from(index).unwrap_or(usize::MAX);
+        self.exec_simple(
+            "playlist",
+            true,
+            MpdMockCommand::PlayPlaylistAt {
+                name: name.as_str().into(),
+                index,
+            },
+            |_| {},
+            move |client| {
+                let load_name = load_name.clone();
+                Box::pin(async move {
+                    client
+                        .command_list((
+                            ClearQueue,
+                            LoadPlaylist::name(&load_name),
+                            Play::song(Song::Position(SongPosition(position))),
+                        ))
+                        .await
+                        .map(|_: ((), (), ())| ())
+                })
+            },
+        )
+        .await
+    }
+
     /// Subscribes to MPD subsystem push events (`idle` loop handled by `mpd_client`).
     ///
     /// # Errors
@@ -1373,6 +1760,61 @@ impl MpdDevice {
                                 mpd_client::client::CommandError::ConnectionClosed,
                             ));
                         }
+                        let fresh = cached_client(host, *port, *timeout, client_slot).await?;
+                        match await_timeout(*timeout, cmd_name, run_tcp(fresh)).await {
+                            Ok(res) => res.map_err(|e| map_command_error(cmd_name, e)),
+                            Err(e) => {
+                                *client_slot.lock().await = None;
+                                Err(e)
+                            }
+                        }
+                    }
+                    Err(e) => Err(map_command_error(cmd_name, e)),
+                }
+            }
+        }
+    }
+
+    /// Executes a value-returning MPD command with the same retry/timeout/mock
+    /// discipline as [`MpdDevice::exec_simple`].
+    async fn exec_query<'a, T, F, Fut>(
+        &'a self,
+        cmd_name: &'static str,
+        mock_fetch: impl FnOnce(&mut MockState) -> Result<T, MpdError>,
+        run_tcp: F,
+    ) -> Result<T, MpdError>
+    where
+        F: Fn(Client) -> Fut,
+        Fut: std::future::Future<Output = Result<T, mpd_client::client::CommandError>> + 'a,
+    {
+        match &*self.inner {
+            Backend::Mock(mock) => {
+                let mut g = mock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(ref fault) = g.injected_fault {
+                    return Err(MpdError::protocol_error(fault.clone()));
+                }
+                mock_fetch(&mut g)
+            }
+            Backend::Tcp {
+                host,
+                port,
+                timeout,
+                client: client_slot,
+            } => {
+                let client = cached_client(host, *port, *timeout, client_slot).await?;
+                let res = match await_timeout(*timeout, cmd_name, run_tcp(client)).await {
+                    Ok(res) => res,
+                    Err(e) => {
+                        *client_slot.lock().await = None;
+                        return Err(e);
+                    }
+                };
+                match res {
+                    Ok(value) => Ok(value),
+                    Err(mpd_client::client::CommandError::ConnectionClosed) => {
+                        *client_slot.lock().await = None;
                         let fresh = cached_client(host, *port, *timeout, client_slot).await?;
                         match await_timeout(*timeout, cmd_name, run_tcp(fresh)).await {
                             Ok(res) => res.map_err(|e| map_command_error(cmd_name, e)),
