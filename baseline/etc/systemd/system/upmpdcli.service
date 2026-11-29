@@ -30,8 +30,9 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 
-# Allow access to ALSA, network, plugin directories, and cache
-ReadWritePaths=/var/lib/upmpdcli /usr/share/upmpdcli/cdplugins /var/cache/upmpdcli
+# Allow access to ALSA, network, plugin/icon caches, and state
+# (plugin code in /usr/local/share/upmpdcli is read-only by design)
+ReadWritePaths=/var/lib/upmpdcli /var/cache/upmpdcli
 CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_NET_BIND_SERVICE
 
 [Install]

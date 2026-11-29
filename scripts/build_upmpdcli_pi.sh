@@ -6,31 +6,37 @@
 # libupnpp 1.0.4, and upmpdcli 1.10.1 with Cortex-A53 tuning via Meson + Ninja,
 # verifies ELF/GLIBC/GLIBCXX/DT_NEEDED ABI compatibility, and (with
 # --phase apply --i-have-approval) installs strictly to /usr/local/bin/upmpdcli,
-# installs missing runtime libraries via apt, installs Python plugins in a virtual
-# environment, and starts upmpdcli.service.
+# installs missing runtime libraries via apt, installs the /usr/local/share/upmpdcli
+# data files (device/service descriptions, SCPDs, icon, radio_scripts, plugin code),
+# installs plugin Python dependencies system-wide (pip3 --break-system-packages),
+# and starts upmpdcli.service.
 #
 # Phases (default: preflight, sysroot, build, verify):
 #   preflight  verify host tools, sysroot list, and baseline templates
 #   sysroot    fetch, SHA-256-verify, and extract pinned Trixie arm64 .debs
 #   build      download + pin-verify sources, cross-compile via Meson + Ninja
 #   verify     ABI gate: aarch64 ELF, GLIBC <= 2.41, GLIBCXX <= 3.4.33, NEEDEDs
-#   plugins    install selected Python plugins on the Pi (REQUIRES --i-have-approval)
-#   apply      install runtime deps, install /usr/local/bin/upmpdcli + config + unit, start upmpdcli.service
-#              (REQUIRES --i-have-approval)
-#   all        preflight + sysroot + build + verify, then apply (includes plugins if --plugins given)
+#   plugins    install plugin Python dependencies on the Pi (REQUIRES --i-have-approval)
+#   apply      plugins + install runtime deps, /usr/local/bin/upmpdcli + config + unit,
+#              the /usr/local/share/upmpdcli data files (device/service descriptions,
+#              SCPDs, icon, protocolinfo, radio_scripts, cdplugins) and start
+#              upmpdcli.service (REQUIRES --i-have-approval)
+#   all        preflight + sysroot + build + verify + plugins + apply
 #
 # Usage:
 #   scripts/build_upmpdcli_pi.sh
 #   scripts/build_upmpdcli_pi.sh --phase build
-#   scripts/build_upmpdcli_pi.sh --phase plugins --i-have-approval --plugins=tidal,qobuz
+#   scripts/build_upmpdcli_pi.sh --phase plugins --i-have-approval --plugins radio-browser,radio-paradise
 #   scripts/build_upmpdcli_pi.sh --phase apply --i-have-approval
-#   scripts/build_upmpdcli_pi.sh --all --i-have-approval --plugins=tidal,qobuz,subsonic
+#   scripts/build_upmpdcli_pi.sh --all --i-have-approval --plugins radio-browser,radio-paradise
 #
 # Environment overrides:
 #   REMOTE_HOST (default: root@192.168.2.120)
 #   BUILD_DIR   (default: /tmp/upmpdcli-build-pi)
 #   FORCE       (default: 0; set 1 to re-download sysroot .debs and sources)
-#   PLUGINS     (comma-separated: tidal,qobuz,subsonic,radio-browser,radio-paradise,bbc,deezer,mother-earth-radio,radios,uprcl,hra)
+#   PLUGINS     (comma-separated subset of: tidal,qobuz,subsonic,radio-browser,
+#                radio-paradise,bbc,hra,upradios,uprcl; default: radio-browser,radio-paradise.
+#                Names must match the upstream cdplugins/ directory name.)
 
 set -euo pipefail
 
@@ -43,7 +49,8 @@ MESON_BUILD="${BUILD_DIR}/build"
 CROSS_FILE="${BUILD_DIR}/aarch64-trixie-cross.ini"
 BIN_PATH="${MESON_BUILD}/upmpdcli"
 FORCE="${FORCE:-0}"
-PLUGINS="${PLUGINS:-}"
+# Default matches the radio plugins enabled in baseline/etc/upmpdcli.conf.
+PLUGINS="${PLUGINS:-radio-browser,radio-paradise}"
 
 # Version pins (from https://www.lesbonscomptes.com/upmpdcli/pages/downloads.html)
 LIBNPUPNP_VERSION="6.3.1"
@@ -58,18 +65,19 @@ UPMPDCLI_VERSION="1.10.1"
 UPMPDCLI_URL="https://www.lesbonscomptes.com/upmpdcli/downloads/upmpdcli-1.10.1.tar.gz"
 UPMPDCLI_SHA256="15bc3cd9b4db4dc540d9e106031ba476a57310be254fc7d0f01b2b1ccd065b44"
 
-# Plugin Python package requirements (installed via pip3 on target)
-# Format: plugin_name|pip_packages
+# Plugin Python package requirements (installed on the target with
+# `pip3 install --break-system-packages`, needed because Debian Trixie marks
+# the system Python as externally managed and plugins run system python3).
+# Key MUST be the upstream cdplugins/ directory name (validation whitelist).
+# Format: plugin_name|pip_packages   ("" = self-contained, no third-party deps)
 declare -A PLUGIN_PIP_PKGS=(
     ["tidal"]="tidalapi==0.8.11"
     ["qobuz"]="requests"
     ["subsonic"]="subsonic-connector==0.3.10b3 py-sonic==1.0.2"
-    ["radio-browser"]="requests"
-    ["radio-paradise"]="requests"
+    ["radio-browser"]="pyradios"
+    ["radio-paradise"]=""
     ["bbc"]="requests"
-    ["deezer"]="requests"
-    ["mother-earth-radio"]="requests"
-    ["radios"]=""
+    ["upradios"]=""
     ["uprcl"]=""
     ["hra"]="requests"
 )
@@ -83,7 +91,7 @@ UNIT_FILE="${REPO_ROOT}/baseline/etc/systemd/system/upmpdcli.service"
 PHASE="default"
 APPROVAL=0
 
-usage() { sed -n '2,33p' "$0"; }
+usage() { sed -n '2,39p' "$0"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -384,98 +392,69 @@ phase_verify() {
 }
 
 phase_plugins() {
-  [[ -n "${PLUGINS}" ]] || die "No plugins specified. Use --plugins=tidal,qobuz,subsonic,..."
+  [[ -n "${PLUGINS}" ]] || die "No plugins specified. Use --plugins radio-browser,radio-paradise"
+  # The package map is embedded into the remote script text: ssh joins its
+  # arguments with plain spaces, so passing data as argv gets re-parsed (and
+  # executed) by the remote shell. Values are validated so the embedded
+  # literals stay inert.
+  [[ "${PLUGINS}" =~ ^[A-Za-z0-9,_-]+$ ]] \
+    || die "unsafe --plugins value: ${PLUGINS}"
 
-  log "Installing plugins on ${REMOTE_HOST}: ${PLUGINS}"
+  log "Installing plugin dependencies on ${REMOTE_HOST} for: ${PLUGINS}"
 
-  # Serialize PLUGIN_PIP_PKGS as JSON for safe SSH transport (single source of truth)
-  local pip_pkgs_json
-  pip_pkgs_json="$(printf '%s\n' "${!PLUGIN_PIP_PKGS[@]}" | jq -R . | jq -s . | jq --argjson vals "$(printf '%s\n' "${PLUGIN_PIP_PKGS[@]}" | jq -R . | jq -s .)" 'reduce range(length) as $i (.; .[$i] = $vals[$i])')"
+  # tab-separated plugin -> pip packages (single source of truth)
+  local assoc=$'declare -A PLUGIN_PIP_PKGS=(\n' k
+  for k in "${!PLUGIN_PIP_PKGS[@]}"; do
+    [[ "${PLUGIN_PIP_PKGS[${k}]}" =~ ^[A-Za-z0-9.,=+_[:space:]-]*$ ]] \
+      || die "unsafe pip package list for plugin ${k}: ${PLUGIN_PIP_PKGS[${k}]}"
+    assoc+="  ['${k}']='${PLUGIN_PIP_PKGS[${k}]}'"$'\n'
+  done
+  assoc+=')'
 
-  # Install plugins on target using Python virtual environment
-  ssh "${REMOTE_HOST}" bash -s -- "${PLUGINS}" "${pip_pkgs_json}" <<'EOF'
+  # Plugin code runs system python3 (shebang `#!/usr/bin/env python3`), so
+  # dependencies must land in the system interpreter. Trixie marks it as
+  # externally managed (PEP 668), hence --break-system-packages.
+  ssh "${REMOTE_HOST}" bash -s <<EOF
 set -euo pipefail
-PLUGINS_CSV="$1"
-PLUGIN_PIP_PKGS_JSON="$2"
-
-# Parse plugin->pip mapping from JSON
-declare -A PLUGIN_PIP_PKGS
-while IFS=$'\t' read -r key val; do
-  PLUGIN_PIP_PKGS["${key}"]="${val}"
-done < <(echo "${PLUGIN_PIP_PKGS_JSON}" | jq -r 'to_entries[] | "\(.key)\t\(.value)"')
+${assoc}
+PLUGINS_CSV='${PLUGINS}'
 
 # Parse comma-separated plugin list
-IFS=',' read -ra PLUGIN_LIST <<< "${PLUGINS_CSV}"
+IFS=',' read -ra PLUGIN_LIST <<< "\${PLUGINS_CSV}"
 
-# Collect pip packages
+# Collect pip packages (a plugin may declare an empty list: nothing to install)
 pip_pkgs=()
-for plugin in "${PLUGIN_LIST[@]}"; do
-  plugin="$(echo "${plugin}" | xargs)"  # trim whitespace
-  [[ -z "${plugin}" ]] && continue
-  
-  # Validate plugin name
-  if [[ -z "${PLUGIN_PIP_PKGS[${plugin}]:-}" ]]; then
-    echo "[upmpdcli] Unknown plugin: ${plugin}. Known: ${!PLUGIN_PIP_PKGS[*]}" >&2
+for plugin in "\${PLUGIN_LIST[@]}"; do
+  plugin="\$(echo "\${plugin}" | xargs)"  # trim whitespace
+  [[ -z "\${plugin}" ]] && continue
+
+  # Key must exist; an empty value is valid and means "no third-party deps".
+  if [[ -z "\${PLUGIN_PIP_PKGS[\${plugin}]+set}" ]]; then
+    echo "[upmpdcli] Unknown plugin: \${plugin}. Known: \${!PLUGIN_PIP_PKGS[*]}" >&2
     exit 1
   fi
-  
-  if [[ -n "${PLUGIN_PIP_PKGS[${plugin}]:-}" ]]; then
-    pip_pkgs+=("${PLUGIN_PIP_PKGS[${plugin}]}")
+
+  if [[ -n "\${PLUGIN_PIP_PKGS[\${plugin}]:-}" ]]; then
+    # Values may hold several packages: split on whitespace
+    read -ra plugin_pkgs <<< "\${PLUGIN_PIP_PKGS[\${plugin}]}"
+    pip_pkgs+=("\${plugin_pkgs[@]}")
   fi
 done
 
-# Install python3, python3-pip, python3-venv if not present
-command -v python3 >/dev/null 2>&1 || apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip python3-venv
-
-# Create virtual environment for plugins
-VENV_DIR="/usr/share/upmpdcli/venv"
-if [[ ! -d "${VENV_DIR}" ]]; then
-  python3 -m venv "${VENV_DIR}"
+# python3-pip is required; python3 itself is a runtime dependency of the plugin
+if ! command -v pip3 >/dev/null 2>&1; then
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip
 fi
 
-# Install Python dependencies for plugins in virtual environment
-if [[ ${#pip_pkgs[@]} -gt 0 ]]; then
-  echo "[upmpdcli] Installing Python packages in venv: ${pip_pkgs[*]}"
-  "${VENV_DIR}/bin/pip" install --no-cache-dir "${pip_pkgs[@]}" 2>&1 | tail -20
+if [[ \${#pip_pkgs[@]} -gt 0 ]]; then
+  echo "[upmpdcli] pip3 install --break-system-packages \${pip_pkgs[*]}"
+  pip3 install --no-cache-dir --break-system-packages "\${pip_pkgs[@]}" 2>&1 | tail -20
 fi
 
-# Create plugin directories in /usr/share/upmpdcli/cdplugins/
-SHAREDIR="/usr/share/upmpdcli"
-mkdir -p "${SHAREDIR}/cdplugins"
-
-# Create minimal plugin stubs for each requested plugin (exit 0, not 1)
-for plugin in "${PLUGIN_LIST[@]}"; do
-  plugin="$(echo "${plugin}" | xargs)"
-  [[ -z "${plugin}" ]] && continue
-  
-  PLUGIN_DIR="${SHAREDIR}/cdplugins/${plugin}"
-  mkdir -p "${PLUGIN_DIR}"
-
-  # Create minimal plugin entry point if it doesn't exist
-  if [[ ! -f "${PLUGIN_DIR}/${plugin}-app.py" ]]; then
-    cat > "${PLUGIN_DIR}/${plugin}-app.py" <<PYEOF
-#!/usr/bin/env python3
-# Minimal upmpdcli ${plugin} plugin stub
-# Replace with actual plugin from upmpdcli source distribution
-import sys
-import os
-
-def main():
-    print(f"${plugin} plugin not fully installed - install upmpdcli-${plugin} package for full functionality")
-    sys.exit(0)
-
-if __name__ == "__main__":
-    main()
-PYEOF
-    chmod +x "${PLUGIN_DIR}/${plugin}-app.py"
-  fi
-done
-
-echo "[upmpdcli] Plugin directories created in ${SHAREDIR}/cdplugins/"
-echo "[upmpdcli] NOTE: For full functionality, install Debian packages or copy full plugin source from upmpdcli distribution"
-echo "[upmpdcli] Virtual environment at ${VENV_DIR} - activate with: source ${VENV_DIR}/bin/activate"
+echo "[upmpdcli] Plugin dependencies ready: \${PLUGINS_CSV}"
 EOF
-  log "Plugin installation phase complete."
+  log "Plugin dependency installation complete."
 }
 
 REMOTE_STAGE=""
@@ -486,10 +465,62 @@ cleanup_remote_stage() {
   fi
 }
 
+prune_cdplugins() {
+  # Keep cdplugins as a REAL directory (upmpdcli's listdir() stats with
+  # lstat(), so a symlink is never seen as a directory: the media server
+  # would come up with "not a directory" and an empty root). Ship only
+  # pycommon (the shared plugin runtime) plus the requested plugins, so the
+  # appliance exposes exactly the configured services (no BBC, no attic code).
+  local stage_dir="$1"
+  local cdp="${stage_dir}/usr/local/share/upmpdcli/cdplugins"
+  [[ -d "${cdp}" ]] || die "staged tree has no cdplugins directory: ${cdp}"
+
+  local -a keep=("pycommon")
+  local plugin
+  local -a requested=()
+  IFS=',' read -ra requested <<< "${PLUGINS}"
+  for plugin in "${requested[@]}"; do
+    plugin="$(echo "${plugin}" | xargs)"
+    [[ -z "${plugin}" ]] && continue
+    [[ -d "${cdp}/${plugin}" ]] \
+      || die "plugin '${plugin}' not present in upmpdcli ${UPMPDCLI_VERSION} cdplugins"
+    keep+=("${plugin}")
+  done
+
+  local dir name k hit
+  for dir in "${cdp}"/*/; do
+    [[ -d "${dir}" ]] || continue
+    name="$(basename "${dir}")"
+    hit=0
+    for k in "${keep[@]}"; do
+      [[ "${k}" == "${name}" ]] && { hit=1; break; }
+    done
+    [[ ${hit} -eq 1 ]] || rm -rf "${dir}"
+  done
+  log "cdplugins shipped: $(cd "${cdp}" && printf '%s ' */ | tr -d '/')"
+}
+
+stage_datadir() {
+  # Stage exactly what meson installs into DATADIR (/usr/local/share/upmpdcli):
+  # description.xml, MS-description.xml, the service SCPD descriptors,
+  # icon.png, presentation.html, protocolinfo.txt, radio_scripts/, cdplugins/...
+  # Without these the device description has no friendlyName/serviceList and
+  # every control point drops the renderer after fetching it.
+  [[ -d "${MESON_BUILD}" ]] || die "no meson build dir at ${MESON_BUILD}; run --phase build first"
+  local stage_dir="$1" tarball="$2"
+  rm -rf "${stage_dir}"
+  meson install -C "${MESON_BUILD}" --no-rebuild --destdir "${stage_dir}" >/dev/null
+
+  prune_cdplugins "${stage_dir}"
+
+  tar -C "${stage_dir}" -czf "${tarball}" usr/local/share/upmpdcli
+  log "Staged $(tar -tzf "${tarball}" | wc -l) datadir entries -> ${tarball}"
+}
+
 phase_apply() {
   verify_binary "${BIN_PATH}"
 
-  local remote_bin remote_conf remote_unit
+  local remote_bin remote_conf remote_unit data_tarball
   REMOTE_STAGE="$(ssh "${REMOTE_HOST}" mktemp -d)" \
     || die "failed to create remote staging directory on ${REMOTE_HOST}"
   [[ -n "${REMOTE_STAGE}" && "${REMOTE_STAGE}" == /tmp/* ]] \
@@ -498,19 +529,23 @@ phase_apply() {
   remote_bin="${REMOTE_STAGE}/upmpdcli"
   remote_conf="${REMOTE_STAGE}/upmpdcli.conf"
   remote_unit="${REMOTE_STAGE}/upmpdcli.service"
+  data_tarball="${BUILD_DIR}/upmpdcli-datadir.tgz"
+
+  stage_datadir "${BUILD_DIR}/datadir-stage" "${data_tarball}"
 
   scp "${BIN_PATH}" "${REMOTE_HOST}:${remote_bin}"
   scp "${CONF_FILE}" "${REMOTE_HOST}:${remote_conf}"
   scp "${UNIT_FILE}" "${REMOTE_HOST}:${remote_unit}"
+  scp "${data_tarball}" "${REMOTE_HOST}:${REMOTE_STAGE}/upmpdcli-datadir.tgz"
 
   # Also copy private libraries from sysroot
   scp "${SYSROOT}"/usr/local/lib/libupnpp.so* "${REMOTE_HOST}:${REMOTE_STAGE}/" 2>/dev/null || true
   scp "${SYSROOT}"/usr/local/lib/libnpupnp.so* "${REMOTE_HOST}:${REMOTE_STAGE}/" 2>/dev/null || true
 
   ssh "${REMOTE_HOST}" bash -s -- \
-    "${REMOTE_STAGE}" "${remote_bin}" "${remote_conf}" "${remote_unit}" <<'EOF'
+    "${REMOTE_STAGE}" "${remote_bin}" "${remote_conf}" "${remote_unit}" "${PLUGINS}" <<'EOF'
 set -euo pipefail
-STAGE="$1"; RBIN="$2"; RCONF="$3"; RUNIT="$4"
+STAGE="$1"; RBIN="$2"; RCONF="$3"; RUNIT="$4"; PLUGINS_CSV="$5"
 trap 'rm -rf "${STAGE}"' EXIT
 
 # 1. Install missing runtime shared libraries (libmicrohttpd, jsoncpp, libmpdclient, libcurl, expat)
@@ -534,7 +569,12 @@ install -Dm755 "${RBIN}" /usr/local/bin/upmpdcli
 install -Dm644 "${RCONF}" /etc/upmpdcli.conf
 install -Dm644 "${RUNIT}" /etc/systemd/system/upmpdcli.service
 
-# 4. Create upmpdcli user and state directory
+# 4. Install data files (device/service descriptions, icon, protocolinfo,
+#    radio_scripts, ...). The renderer cannot serve a usable description
+#    without them: control points fetch it, find no services, and drop it.
+tar -xzf "${STAGE}/upmpdcli-datadir.tgz" -C /
+
+# 5. Create upmpdcli user and state directory
 if ! id -u upmpdcli >/dev/null 2>&1; then
   useradd --system --home-dir /var/lib/upmpdcli --groups audio --shell /usr/sbin/nologin upmpdcli
 fi
@@ -543,10 +583,17 @@ if ! id -nG upmpdcli | grep -qw audio; then
 fi
 install -d -o upmpdcli -g audio -m 755 /var/lib/upmpdcli
 
-# 5. Ensure plugin directory exists in expected location
-mkdir -p /usr/local/share/upmpdcli/cdplugins
-# Symlink from /usr/share to /usr/local/share for compatibility
-ln -sfn /usr/share/upmpdcli/cdplugins /usr/local/share/upmpdcli/cdplugins 2>/dev/null || true
+# 6. The plugin tree ships inside the datadir tarball (a REAL directory: upmpdcli
+#    stats cdplugins with lstat(), so a symlink would be rejected as "not a
+#    directory"). Remove the old stub/symlink leftovers from earlier deploys.
+rm -rf /usr/share/upmpdcli/cdplugins
+rmdir /usr/share/upmpdcli 2>/dev/null || true
+[[ -d /usr/local/share/upmpdcli/cdplugins && ! -L /usr/local/share/upmpdcli/cdplugins ]] \
+  || { echo "cdplugins missing or not a real directory" >&2; exit 1; }
+for plugin in ${PLUGINS_CSV//,/ }; do
+  [[ -f "/usr/local/share/upmpdcli/cdplugins/${plugin}/${plugin}-app.py" ]] \
+    || { echo "plugin entry point missing: ${plugin}-app.py" >&2; exit 1; }
+done
 
 systemctl daemon-reload
 systemctl enable --now upmpdcli.service
@@ -569,13 +616,16 @@ case "${PHASE}" in
   build)     phase_build ;;
   verify)    phase_verify ;;
   plugins)   phase_plugins ;;
-  apply)     phase_apply ;;
+  apply)
+    phase_plugins
+    phase_apply
+    ;;
   all)
     phase_preflight
     phase_sysroot
     phase_build
     phase_verify
-    [[ -n "${PLUGINS}" ]] && phase_plugins
+    phase_plugins
     phase_apply
     ;;
 esac
