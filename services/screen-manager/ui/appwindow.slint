@@ -15,6 +15,7 @@ import { CodecHudOverlay } from "codec_hud.slint";
 import { BrightnessHudOverlay } from "brightness_hud.slint";
 import { SourceRowItem, SourceSwitcherOverlay } from "source_switcher.slint";
 import { BluetoothDevicesScreen, BtDeviceRow } from "bluetooth_devices.slint";
+import { PlaylistBrowserScreen, PlaylistRow, StationRow } from "playlist_browser.slint";
 import { VirtualKeyboardSheet } from "touch_scale_widgets.slint";
 import { SettingControlKind, SettingRowItem } from "settings_view.slint";
 import {
@@ -31,7 +32,7 @@ import "../../../assets/fonts/Inter-SemiBold.ttf";
 import "../../../assets/fonts/Inter-Bold.ttf";
 import "../../../assets/fonts/Inter-ExtraBold.ttf";
 
-export { BootCheckLine, SplashScreen, MaterialPalette, MaterialStyleMetrics, AppTheme, BtDeviceRow, SettingControlKind, SettingRowItem, SpectrumBandItem, SourceRowItem }
+export { BootCheckLine, SplashScreen, MaterialPalette, MaterialStyleMetrics, AppTheme, BtDeviceRow, SettingControlKind, SettingRowItem, SpectrumBandItem, SourceRowItem, PlaylistRow, StationRow }
 
 export component MainWindow inherits Window {
     title: "DietPi Audiophile Console";
@@ -106,7 +107,7 @@ export component MainWindow inherits Window {
     // Peak opacity of the mutually-exclusive HUDs, shared by backdrop and scrim.
     property <float> max_hud_opacity: Math.max(
         Math.max(root.volume_hud_opacity, root.codec_hud_opacity),
-        Math.max(root.brightness_hud_opacity, root.source_switcher_opacity)
+        Math.max(root.brightness_hud_opacity, root.source_switcher_opacity, root.playlist_browser_open ? 1.0 : 0.0)
     );
     in-out property <bool> has_cover_art: false;
     in-out property <image> cover_image;
@@ -136,15 +137,15 @@ export component MainWindow inherits Window {
     in-out property <bool> viz_spectrum_led_mask: true;
     in-out property <bool> viz_force_60fps: false;
     in-out property <bool> cd_enabled: false;
-    out property <bool> is_animating: (root.active_tab == 0 && !root.visualizer_active && !root.bt_devices_open && !root.boot_splash_visible) || root.visualizer_active || root.volume_hud_visible || root.volume_hud_opacity > 0.01 || root.codec_hud_visible || root.codec_hud_opacity > 0.01 || root.brightness_hud_visible || root.brightness_hud_opacity > 0.01 || root.source_switcher_visible || root.source_switcher_opacity > 0.01
+    out property <bool> is_animating: (root.active_tab == 0 && !root.visualizer_active && !root.bt_devices_open && !root.playlist_browser_open && !root.boot_splash_visible) || root.visualizer_active || root.volume_hud_visible || root.volume_hud_opacity > 0.01 || root.codec_hud_visible || root.codec_hud_opacity > 0.01 || root.brightness_hud_visible || root.brightness_hud_opacity > 0.01 || root.source_switcher_visible || root.source_switcher_opacity > 0.01 || ((root.bt_devices_open && ((root.bt_devices_mode == 2 && root.bt_pair_spinning)
         // The devices screen keeps frames coming only while a live animation
         // source runs: the pairing ring (mode 2 + spinning), the Add-Device
         // scanning spinner (mode 1 + scanning), a pending row action, or a
         // visible toast (plan A9/A16).
-        || (root.bt_devices_open && ((root.bt_devices_mode == 2 && root.bt_pair_spinning)
             || (root.bt_devices_mode == 1 && root.bt_scanning)
             || root.bt_pending_address != ""
-            || root.bt_toast_visible));
+            || root.bt_toast_visible))
+        || (root.playlist_browser_open && root.playlist_browser_level == 1));
 
     // Lifted to MainWindow for title switching in ScreenAppBar
     in-out property <bool> show_themes: false;
@@ -155,6 +156,16 @@ export component MainWindow inherits Window {
     in property <[SettingRowItem]> visualizer_settings;
     in property <[SettingRowItem]> advanced_settings;
     in-out property <string> speaker_alias: "DietPi Speaker";
+
+    // Playlist browser state (prefixed to avoid conflict with component properties)
+    in-out property <bool> playlist_browser_is_open: false;
+    in-out property <int> playlist_browser_current_level: 0;
+    in-out property <int> playlist_generation: 0;
+    in-out property <string> playlist_current_name: "";
+    in-out property <int> playlist_status: 0;
+    in-out property <string> playlist_error_text: "";
+    in-out property <[PlaylistRow]> playlist_browser_rows: [];
+    in-out property <[StationRow]> playlist_browser_station_rows: [];
 
     // Single source of truth for status bar visibility (Now Playing tab only)
     out property <bool> show_status_bar: root.active_tab == 0;
@@ -182,7 +193,8 @@ export component MainWindow inherits Window {
         return !root.volume_hud_visible && root.volume_hud_opacity <= 0.01
             && !root.codec_hud_visible && root.codec_hud_opacity <= 0.01
             && !root.brightness_hud_visible && root.brightness_hud_opacity <= 0.01
-            && !root.source_switcher_visible && root.source_switcher_opacity <= 0.01;
+            && !root.source_switcher_visible && root.source_switcher_opacity <= 0.01
+            && !root.playlist_browser_open;
     }
 
     public function show_volume_hud() {
@@ -325,6 +337,17 @@ export component MainWindow inherits Window {
     in-out property <string> bt_toast_text: "";
     in-out property <int> bt_toast_seq: 0;
     in-out property <string> bt_pending_address: "";
+
+    // Playlist browser screen (full-window overlay with two-level browse:
+    // level 0 = playlists list, level 1 = stations inside a playlist).
+    in-out property <bool> playlist_browser_open: false;
+    // 0 = playlists, 1 = stations.
+    in-out property <int> playlist_browser_level: 0;
+    in-out property <[PlaylistRow]> playlist_rows: [];
+    in-out property <[StationRow]> station_rows: [];
+    in-out property <bool> playlist_loading: false;
+    in-out property <string> playlist_error: "";
+    in-out property <bool> playlist_thumbs_loading: false;
     // Single source of truth for the artist/album composite shown in the second marquee,
     // shared by the declarative binding and the Rust-side strip rasterizer.
     out property <string> artist_marquee_text:
@@ -366,6 +389,13 @@ export component MainWindow inherits Window {
     callback bt_pair_cancel_clicked();
     callback bt_delete_confirm_clicked();
     callback bt_delete_cancel_clicked();
+
+    // Playlist browser actions, handled in Rust (PlaylistCommandQueue pushes).
+    callback open_playlist_browser();
+    callback close_playlist_browser();
+    callback playlist_row_action(string);
+    callback station_row_action(int);
+    callback playlist_back_pressed();
 
     // Opens the Bluetooth devices screen from any entry point (status bar taps,
     // Settings tile, CLI); remembers the tab to return to.
@@ -497,7 +527,7 @@ export component MainWindow inherits Window {
                 progress_ratio: root.progress_ratio;
                 volume_value <=> root.volume_value;
                 is_playing: root.is_playing;
-                animations_paused: root.visualizer_active || root.bt_devices_open || root.boot_splash_visible;
+                animations_paused: root.visualizer_active || root.bt_devices_open || root.playlist_browser_open || root.boot_splash_visible;
                 is_muted <=> root.is_muted;
                 volume_hud_opacity: root.volume_hud_opacity;
                 has_cover_art: root.has_cover_art;
@@ -599,6 +629,31 @@ export component MainWindow inherits Window {
             bt_delete_confirm_clicked => { root.bt_delete_confirm_clicked(); }
             bt_delete_cancel_clicked => { root.bt_delete_cancel_clicked(); }
             close_clicked => { root.close_bt_devices(); }
+        }
+
+        // Playlist browser screen: full-window overlay with two-level browse.
+        if root.playlist_browser_is_open: playlist_browser := PlaylistBrowserScreen {
+            width: 100%;
+            height: 100%;
+            level: root.playlist_browser_current_level;
+            playlist_name: root.playlist_current_name;
+            playlist_rows: root.playlist_browser_rows;
+            station_rows: root.playlist_browser_station_rows;
+            loading: root.playlist_status == 1;
+            error_message: root.playlist_error_text;
+            status: root.playlist_status;
+            error_text: root.playlist_error_text;
+            station_thumbs_loading: false;
+            playlist_activated(name) => { root.playlist_row_action(name); }
+            station_activated(index) => { root.station_row_action(index); }
+            back_pressed => {
+                if (root.playlist_browser_current_level == 1) {
+                    root.playlist_browser_current_level = 0;
+                } else {
+                    root.close_playlist_browser();
+                }
+            }
+            close_pressed => { root.close_playlist_browser(); }
         }
 
         // Wrap the HUD backdrop/scrim, modal HUD overlays, and virtual keyboard

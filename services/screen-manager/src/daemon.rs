@@ -661,6 +661,9 @@ pub struct BtSharedUpdate {
     pub mpd_cover_seed: Option<Option<u32>>,
     /// Latest multi-source routing state from `org.speaker.AudioSources1`.
     pub audio_sources: Option<crate::ui::AudioSourcesState>,
+    /// Playlist browser state delta (playlists list / station rows / thumbnails / errors),
+    /// published by the playlist worker.
+    pub playlist: Option<crate::ui::PlaylistSharedUpdate>,
 }
 
 /// Alias for the cross-thread pixel buffer backing cover art.
@@ -2451,6 +2454,9 @@ pub fn apply_shared_bt_state(shell: &AppShell, shared_state: &Arc<Mutex<BtShared
         }
         if let Some(brightness) = lock.brightness.take() {
             shell.apply_brightness(&brightness);
+        }
+        if let Some(playlist) = lock.playlist.take() {
+            shell.apply_playlist(playlist);
         }
     }
 }

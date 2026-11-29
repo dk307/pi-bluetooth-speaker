@@ -303,6 +303,7 @@ pub struct AppShell {
     last_brightness_command: BrightnessSettle,
     device_commands: Rc<RefCell<Option<speaker_bluetooth::DeviceCommandQueue>>>,
     bt_devices: Rc<RefCell<crate::ui::BtDevicesController>>,
+    playlist_commands: Rc<RefCell<Option<crate::ui::PlaylistCommandQueue>>>,
     last_toggle: Rc<Cell<std::time::Instant>>,
     visualizer: Rc<VisualizerUiState>,
     visualizer_ctrl: Rc<RefCell<Option<VisualizerController>>>,
@@ -389,6 +390,7 @@ impl AppShell {
             last_brightness_command: Rc::new(Cell::new(None)),
             device_commands: Rc::new(RefCell::new(None)),
             bt_devices: Rc::new(RefCell::new(crate::ui::BtDevicesController::default())),
+            playlist_commands: Rc::new(RefCell::new(None)),
             last_toggle: Rc::new(Cell::new(
                 std::time::Instant::now()
                     .checked_sub(std::time::Duration::from_secs(1))
@@ -2113,6 +2115,11 @@ impl AppShell {
         *self.source_commands.borrow_mut() = Some(commands.clone());
     }
 
+    /// Wires the playlist browser command queue.
+    pub fn wire_playlist_commands(&self, commands: &crate::ui::PlaylistCommandQueue) {
+        *self.playlist_commands.borrow_mut() = Some(commands.clone());
+    }
+
     fn setup_callbacks(&self) {
         self.setup_navigation_callbacks();
         self.setup_visualizer_callbacks();
@@ -2120,6 +2127,7 @@ impl AppShell {
         self.setup_bt_device_dialog_callbacks();
         self.setup_transport_callbacks();
         self.setup_overlay_backdrop_callback();
+        self.setup_playlist_callbacks();
     }
 
     fn setup_visualizer_callbacks(&self) {
@@ -2741,5 +2749,159 @@ impl AppShell {
                 tracing::debug!("Amp volume changed to {clamped}%");
             }
         });
+    }
+
+    /// Registers the Playlist browser callbacks: playlist/station row
+    /// actions, open/close/back, and play commands.
+    fn setup_playlist_callbacks(&self) {
+        // Open playlist browser from Now Playing (radio button).
+        let win = self.window.as_weak();
+        self.window.on_open_playlist_browser(move || {
+            if let Some(w) = win.upgrade() {
+                w.set_playlist_browser_is_open(true);
+                w.set_playlist_browser_current_level(0);
+            }
+        });
+
+        // Close playlist browser.
+        let win = self.window.as_weak();
+        self.window.on_close_playlist_browser(move || {
+            if let Some(w) = win.upgrade() {
+                w.set_playlist_browser_is_open(false);
+            }
+        });
+
+        // Back button at level 1 (stations) -> level 0 (playlists).
+        let win = self.window.as_weak();
+        self.window.on_playlist_back_pressed(move || {
+            if let Some(w) = win.upgrade() {
+                if w.get_playlist_browser_current_level() == 1 {
+                    w.set_playlist_browser_current_level(0);
+                } else {
+                    w.set_playlist_browser_is_open(false);
+                }
+            }
+        });
+
+        // Playlist row action -> OpenPlaylist command.
+        let win = self.window.as_weak();
+        let playlist_cmds = Rc::clone(&self.playlist_commands);
+        self.window.on_playlist_row_action(move |name| {
+            if let Some(w) = win.upgrade() {
+                let name = name.to_string();
+                let display_name = w
+                    .get_playlist_browser_rows()
+                    .iter()
+                    .find(|r| r.name == name)
+                    .map_or_else(|| name.clone(), |r| r.display_name.to_string());
+                if let Some(cmds) = playlist_cmds.borrow().as_ref() {
+                    cmds.push(crate::ui::PlaylistCommand::OpenPlaylist {
+                        generation: u64::try_from(w.get_playlist_generation())
+                            .expect("generation is non-negative")
+                            + 1,
+                        name,
+                        display_name,
+                    });
+                }
+            }
+        });
+
+        // Station row action -> PlayStation command.
+        let win = self.window.as_weak();
+        let playlist_cmds = Rc::clone(&self.playlist_commands);
+        self.window.on_station_row_action(move |idx| {
+            if let Some(w) = win.upgrade() {
+                let idx = u32::try_from(idx).expect("index is non-negative");
+                if let Some(cmds) = playlist_cmds.borrow().as_ref() {
+                    let name = w.get_playlist_current_name().to_string();
+                    cmds.push(crate::ui::PlaylistCommand::PlayStation {
+                        generation: u64::try_from(w.get_playlist_generation())
+                            .expect("generation is non-negative"),
+                        name,
+                        index: idx,
+                    });
+                    // Optimistic: close browser, Now Playing will update via MPD monitor.
+                    w.set_playlist_browser_is_open(false);
+                }
+            }
+        });
+    }
+
+    /// Applies a playlist browser state delta to the UI.
+    ///
+    /// Generation-based stale-result dropping mirrors the [`ArtTracker`] pattern:
+    /// only the latest browse's results are applied.
+    #[allow(
+        clippy::missing_panics_doc,
+        reason = "False positive: panics are documented in function docs"
+    )]
+    pub fn apply_playlist(&self, update: crate::ui::PlaylistSharedUpdate) {
+        let w = &self.window;
+        if update.generation
+            != u64::try_from(w.get_playlist_generation()).expect("generation is non-negative")
+        {
+            tracing::debug!(
+                expected = w.get_playlist_generation(),
+                received = update.generation,
+                "Dropping stale playlist publish (generation mismatch)"
+            );
+            return;
+        }
+
+        // Convert local PlaylistRow to generated PlaylistRow
+        if let Some(playlists) = update.playlists {
+            let generated_playlists: Vec<crate::ui::generated::PlaylistRow> = playlists
+                .into_iter()
+                .map(|p| crate::ui::generated::PlaylistRow {
+                    name: p.name,
+                    display_name: p.display_name,
+                    subtitle: p.subtitle,
+                })
+                .collect();
+            w.set_playlist_browser_rows(slint::ModelRc::new(slint::VecModel::from(
+                generated_playlists,
+            )));
+        }
+
+        // Convert local StationRow to generated StationRow
+        if let Some((name, stations)) = update.stations {
+            w.set_playlist_current_name(name.into());
+            let generated_stations: Vec<crate::ui::generated::StationRow> = stations
+                .into_iter()
+                .map(|s| crate::ui::generated::StationRow {
+                    name: s.name,
+                    subtitle: s.subtitle,
+                    art: s.art.map(slint::Image::from_rgba8).unwrap_or_default(),
+                    is_playing: s.is_playing,
+                    index: s.index,
+                })
+                .collect();
+            w.set_playlist_browser_station_rows(slint::ModelRc::new(slint::VecModel::from(
+                generated_stations,
+            )));
+            w.set_playlist_browser_current_level(1);
+        }
+        w.set_playlist_status(update.status as i32);
+        w.set_playlist_error_text(update.status.message().into());
+
+        // Apply incremental thumbnail updates
+        for (idx, buffer) in update.images {
+            let rows = w.get_playlist_browser_station_rows();
+            if let Some(mut row) = rows.row_data(idx) {
+                row.art = slint::Image::from_rgba8(buffer);
+                rows.set_row_data(idx, row);
+            }
+        }
+
+        if let Some((name, idx)) = update.playing {
+            let rows = w.get_station_rows();
+            for i in 0..rows.row_count() {
+                if let Some(mut row) = rows.row_data(i) {
+                    row.is_playing = row.name.as_str() == name
+                        && i == usize::try_from(idx).unwrap_or(usize::MAX);
+                    rows.set_row_data(i, row);
+                }
+            }
+        }
     }
 }

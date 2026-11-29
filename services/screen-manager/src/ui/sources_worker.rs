@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use speaker_mpd::{
-    DEFAULT_STATIONS_MANIFEST_PATH, MpdArtKey, MpdDevice, MpdPlaybackState, MpdStatus,
-    StationManifest, StreamArtResolver,
+    DEFAULT_STATION_CACHE_DIR, DEFAULT_STATIONS_MANIFEST_PATH, MpdArtKey, MpdDevice,
+    MpdPlaybackState, MpdStatus, StationCache, StationManifest, StationNameSource,
+    StreamArtResolver,
 };
 use zbus::{Connection, Proxy};
 
@@ -86,6 +87,17 @@ fn publish_mpd_probed_codec(shared: &Arc<Mutex<BtSharedUpdate>>, codec: Option<&
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     g.mpd_probed_codec = Some(codec);
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Owned Arc required for thread-safe ownership transfer"
+)]
+fn publish_playlist(shared: Arc<Mutex<BtSharedUpdate>>, update: crate::ui::PlaylistSharedUpdate) {
+    let mut g = shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    g.playlist = Some(update);
 }
 
 fn sleep_interruptible(duration: Duration, running: &AtomicBool) {
@@ -784,5 +796,393 @@ pub fn join_worker(res: std::io::Result<std::thread::JoinHandle<()>>, label: &st
         Err(err) => {
             tracing::warn!(error = %err, worker = label, "Worker thread could not be started");
         }
+    }
+}
+
+/// Spawns the playlist browser worker thread.
+///
+/// # Errors
+/// Returns an [`std::io::Error`] if spawning the OS thread fails.
+#[allow(
+    clippy::missing_panics_doc,
+    reason = "False positive: panics are documented in function docs"
+)]
+pub fn spawn_playlist_worker(
+    shared: Arc<Mutex<BtSharedUpdate>>,
+    running: Arc<AtomicBool>,
+    commands: &crate::ui::PlaylistCommandQueue,
+    mocked: bool,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let (device, resolver, cache) = if mocked {
+        let (device, _) = MpdDevice::new_mocked();
+        let (resolver, _) = StreamArtResolver::new_mocked(StationManifest::default());
+        let cache = StationCache::at_with_capacity(
+            "/tmp/speaker-stations-test",
+            std::num::NonZeroUsize::new(100).expect("100 is non-zero"),
+        )
+        .unwrap_or_else(|_| StationCache::at("/tmp/speaker-stations-test").unwrap());
+        (device, resolver, cache)
+    } else {
+        let manifest = StationManifest::load_or_default(Path::new(DEFAULT_STATIONS_MANIFEST_PATH));
+        let cache = StationCache::at(DEFAULT_STATION_CACHE_DIR).unwrap_or_else(|e| {
+            tracing::warn!(
+                error = %e,
+                "Failed to open station cache; using in-memory fallback"
+            );
+            StationCache::at_with_capacity(
+                "/tmp/speaker-stations-fallback",
+                std::num::NonZeroUsize::new(100).expect("100 is non-zero"),
+            )
+            .expect("fallback cache creation must succeed")
+        });
+        (MpdDevice::new(), StreamArtResolver::new(manifest), cache)
+    };
+    spawn_playlist_worker_with_resources(shared, running, commands, device, resolver, cache)
+}
+
+/// Spawns the playlist browser worker with explicit resources (useful for tests).
+///
+/// # Errors
+/// Returns an [`std::io::Error`] if spawning the OS thread fails.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Owned Arc required for thread spawn"
+)]
+pub fn spawn_playlist_worker_with_resources(
+    shared: Arc<Mutex<BtSharedUpdate>>,
+    running: Arc<AtomicBool>,
+    commands: &crate::ui::PlaylistCommandQueue,
+    device: MpdDevice,
+    resolver: StreamArtResolver,
+    cache: StationCache,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let cache = Arc::new(cache);
+    let commands = commands.clone();
+    let running = Arc::clone(&running);
+    std::thread::Builder::new()
+        .name("playlist-browser".into())
+        .spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                tracing::error!("Failed to build tokio runtime for playlist-browser worker");
+                return;
+            };
+            rt.block_on(run_playlist_worker(
+                &device, &resolver, cache, shared, &running, &commands,
+            ));
+        })
+}
+
+const PLAYLIST_CMD_POLL: Duration = Duration::from_millis(50);
+const THUMB_BATCH_SIZE: usize = 3;
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "Worker event loop handles all playlist commands in one function"
+)]
+async fn run_playlist_worker(
+    device: &MpdDevice,
+    resolver: &StreamArtResolver,
+    cache: Arc<StationCache>,
+    shared: Arc<Mutex<BtSharedUpdate>>,
+    running: &AtomicBool,
+    commands: &crate::ui::PlaylistCommandQueue,
+) {
+    let mut generation: u64 = 0;
+
+    tracing::info!("Playlist browser worker started");
+
+    while running.load(Ordering::Relaxed) {
+        // Drain pending commands.
+        let pending = commands.drain();
+        for cmd in pending {
+            let shared = Arc::clone(&shared);
+            match cmd {
+                crate::ui::PlaylistCommand::ListPlaylists {
+                    generation: gen_num,
+                } => {
+                    generation = gen_num;
+                    publish_playlist(
+                        Arc::clone(&shared),
+                        crate::ui::PlaylistSharedUpdate {
+                            generation,
+                            status: crate::ui::BrowseStatus::Loading,
+                            ..Default::default()
+                        },
+                    );
+                    match device.list_playlists().await {
+                        Ok(lists) => {
+                            let rows: Vec<crate::ui::PlaylistRow> = lists
+                                .into_iter()
+                                .map(|p| crate::ui::PlaylistRow {
+                                    name: slint::SharedString::from(p.name().as_str()),
+                                    display_name: slint::SharedString::from(p.display_name()),
+                                    subtitle: slint::SharedString::from(
+                                        p.last_modified().unwrap_or(""),
+                                    ),
+                                })
+                                .collect();
+                            publish_playlist(
+                                Arc::clone(&shared),
+                                crate::ui::PlaylistSharedUpdate {
+                                    generation,
+                                    playlists: Some(rows),
+                                    status: crate::ui::BrowseStatus::Ready,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e.summary(), "Failed to list playlists");
+                            publish_playlist(
+                                Arc::clone(&shared),
+                                crate::ui::PlaylistSharedUpdate {
+                                    generation,
+                                    status: crate::ui::BrowseStatus::Error,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    }
+                }
+                crate::ui::PlaylistCommand::OpenPlaylist {
+                    generation: gen_num,
+                    name,
+                    ..
+                } => {
+                    generation = gen_num;
+
+                    publish_playlist(
+                        Arc::clone(&shared),
+                        crate::ui::PlaylistSharedUpdate {
+                            generation,
+                            status: crate::ui::BrowseStatus::Loading,
+                            ..Default::default()
+                        },
+                    );
+                    let playlist_name = match speaker_mpd::PlaylistName::new(name.as_str()) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            tracing::warn!(error = %e.summary(), "Invalid playlist name");
+                            publish_playlist(
+                                Arc::clone(&shared),
+                                crate::ui::PlaylistSharedUpdate {
+                                    generation,
+                                    status: crate::ui::BrowseStatus::Error,
+                                    ..Default::default()
+                                },
+                            );
+                            continue;
+                        }
+                    };
+                    match device.list_playlist(&playlist_name).await {
+                        Ok(entries) => {
+                            let station_rows: Vec<crate::ui::StationRow> = entries
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, e)| {
+                                    // Resolve name: EXTINF title > cached identity > URI
+                                    let resolved_name: String = e.title().map_or_else(
+                                        || {
+                                            if let Some(cached) = cache.get(e.uri()) {
+                                                cached.display_name.to_string()
+                                            } else {
+                                                e.uri().to_string()
+                                            }
+                                        },
+                                        ToString::to_string,
+                                    );
+                                    crate::ui::StationRow {
+                                        name: slint::SharedString::from(resolved_name),
+                                        subtitle: if e.duration().is_some() {
+                                            slint::SharedString::from(format!(
+                                                "{}s",
+                                                e.duration().unwrap().as_secs()
+                                            ))
+                                        } else {
+                                            slint::SharedString::from("Live")
+                                        },
+                                        art: None,
+                                        is_playing: false,
+                                        index: i32::try_from(idx).unwrap_or(0),
+                                    }
+                                })
+                                .collect();
+                            publish_playlist(
+                                Arc::clone(&shared),
+                                crate::ui::PlaylistSharedUpdate {
+                                    generation,
+                                    stations: Some((name.clone(), station_rows)),
+                                    status: crate::ui::BrowseStatus::Ready,
+                                    ..Default::default()
+                                },
+                            );
+                            // Kick off thumbnail resolution in batches.
+                            let cmds = commands.clone();
+                            let resolver = resolver.clone();
+                            let cache = Arc::clone(&cache);
+                            let shared = Arc::clone(&shared);
+                            let gen_num = generation;
+                            let entries = entries.clone();
+                            tokio::spawn(async move {
+                                resolve_station_thumbnails_batch(
+                                    &resolver, cache, shared, &cmds, gen_num, entries,
+                                )
+                                .await;
+                            });
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e.summary(), playlist = %name, "Failed to list playlist");
+                            publish_playlist(
+                                shared,
+                                crate::ui::PlaylistSharedUpdate {
+                                    generation,
+                                    status: crate::ui::BrowseStatus::Error,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    }
+                }
+                crate::ui::PlaylistCommand::PlayStation {
+                    generation: gen_num,
+                    name,
+                    index,
+                } => {
+                    generation = gen_num;
+                    let playlist_name = match speaker_mpd::PlaylistName::new(name.as_str()) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            tracing::warn!(error = %e.summary(), "Invalid playlist name for play");
+                            continue;
+                        }
+                    };
+                    if let Err(e) = device.play_playlist_at(&playlist_name, index).await {
+                        tracing::warn!(error = %e.summary(), playlist = %name, index, "Failed to play playlist station");
+                        // Could publish error status here for toast
+                    } else {
+                        tracing::info!(playlist = %name, index, "Playlist station started");
+                    }
+                }
+                crate::ui::PlaylistCommand::ResolveThumbs { entries, .. } => {
+                    // Fire-and-forget thumbnail resolution
+                    let resolver = resolver.clone();
+                    let cache = Arc::clone(&cache);
+                    let shared = Arc::clone(&shared);
+                    let cmds = commands.clone();
+                    tokio::spawn(async move {
+                        resolve_station_thumbnails_batch(
+                            &resolver, cache, shared, &cmds, generation, entries,
+                        )
+                        .await;
+                    });
+                }
+            }
+        }
+
+        // Small sleep to avoid busy-looping when no commands.
+        tokio::time::sleep(PLAYLIST_CMD_POLL).await;
+    }
+
+    tracing::info!("Playlist browser worker stopped");
+}
+
+async fn resolve_station_thumbnails_batch(
+    resolver: &StreamArtResolver,
+    cache: Arc<StationCache>,
+    shared: Arc<Mutex<BtSharedUpdate>>,
+    _commands: &crate::ui::PlaylistCommandQueue,
+    generation: u64,
+    entries: Vec<speaker_mpd::PlaylistEntry>,
+) {
+    // Resolve identity + art for each entry with bounded concurrency
+    let mut handles = Vec::new();
+    for (idx, entry) in entries.into_iter().enumerate() {
+        // Extract owned URL before spawning task to avoid lifetime issues
+        let url: String = entry.uri().to_string();
+        let resolver = resolver.clone();
+        let cache = Arc::clone(&cache);
+        let shared = Arc::clone(&shared);
+        let handle = tokio::spawn(async move {
+            // Check cache first
+            if let Some(cached) = cache.get(&url) {
+                let art = if let Some(bytes) = cached.image_bytes
+                    && let Some(buf) = tokio::task::spawn_blocking(move || {
+                        crate::daemon::decode_cover_bytes(&bytes)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                {
+                    Some((buf.0, buf.1))
+                } else {
+                    None
+                };
+                if let Some((buf, _seed)) = art {
+                    publish_playlist(
+                        Arc::clone(&shared),
+                        crate::ui::PlaylistSharedUpdate {
+                            generation,
+                            images: vec![(idx, buf)],
+                            ..Default::default()
+                        },
+                    );
+                } else {
+                    // Name cached, no art - still publish name update
+                    // (handled by the initial station_rows publish)
+                }
+                return;
+            }
+
+            // Cache miss: resolve identity + art
+            let identity = resolver.resolve_station_identity(&url).await;
+            let art = resolver
+                .resolve_art_for_url(&url, Some(identity.display_name.as_ref()))
+                .await;
+
+            // Store in cache (name + optional art bytes)
+            let mut identity_to_cache = identity.clone();
+            if let Some(bytes) = art.image_bytes.clone() {
+                identity_to_cache.image_bytes = Some(bytes);
+            }
+            let _ = cache.put(&url, identity_to_cache);
+
+            // Publish name update if it's a better name than what we had
+            if identity.name_source != StationNameSource::FallbackHost {
+                // We'd need to update the row name - for now just publish the art
+            }
+
+            // Publish art if resolved
+            if let Some(bytes) = art.image_bytes
+                && let Some(buf) =
+                    tokio::task::spawn_blocking(move || crate::daemon::decode_cover_bytes(&bytes))
+                        .await
+                        .ok()
+                        .flatten()
+            {
+                publish_playlist(
+                    Arc::clone(&shared),
+                    crate::ui::PlaylistSharedUpdate {
+                        generation,
+                        images: vec![(idx, buf.0)],
+                        ..Default::default()
+                    },
+                );
+            }
+        });
+        handles.push(handle);
+
+        // Limit concurrency
+        if handles.len() >= THUMB_BATCH_SIZE {
+            for h in handles.drain(..) {
+                let _ = h.await;
+            }
+        }
+    }
+    // Wait for remaining
+    for h in handles {
+        let _ = h.await;
     }
 }

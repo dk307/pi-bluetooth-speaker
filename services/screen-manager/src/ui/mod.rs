@@ -25,6 +25,7 @@ pub(crate) mod bt_devices;
 pub(crate) mod framebuffer;
 pub mod marquee;
 pub mod now_playing;
+pub mod playlists;
 pub mod runtime;
 pub(crate) mod shell;
 pub mod sources_worker;
@@ -60,6 +61,11 @@ pub use now_playing::{
     NowPlayingSnapshot, PlaybackModeState, SOURCE_ID_BLUETOOTH, SOURCE_ID_MPD, SourceCommand,
     SourceCommandQueue, StreamMetadata, TransportAction, TransportCapabilities,
     UNKNOWN_TIMELINE_MS,
+};
+#[doc(inline)]
+pub use playlists::{
+    BrowseStatus, PlaylistCommand, PlaylistCommandQueue, PlaylistLevel, PlaylistRow,
+    PlaylistSharedUpdate, StationRow,
 };
 #[doc(inline)]
 pub use shell::{AppShell, BtLinkDetails, EncoderVolumeTracker};

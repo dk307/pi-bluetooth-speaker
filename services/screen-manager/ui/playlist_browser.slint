@@ -1,0 +1,300 @@
+// Material 3 Playlist Browser screen (plan: docs/mpd_playlist_browser_plan.md §7).
+//
+// Two-level browse: level 0 = playlists list, level 1 = stations inside a playlist.
+// Full-screen overlay with a ScreenAppBar, Flickable card list, and incremental
+// thumbnail loading.
+//
+// Animation discipline (M-NO-PERPETUAL-ANIMATION-DRIVER): no perpetual animation
+// drivers; any live motion is driven by a frame counter from a single Timer that
+// only runs while the screen genuinely animates.
+
+import { FilledButton, IconButton, OutlineButton, OutlineIconButton, TonalButton, TonalIconButton, MaterialPalette, MaterialStyleMetrics, MaterialText, MaterialTypography, TouchScale, StateLayerArea } from "@material/material.slint";
+import { ScreenAppBar } from "screen_app_bar.slint";
+
+// One playlist row in the playlists list (level 0).
+export struct PlaylistRow {
+    name: string,          // raw MPD name (e.g., "bollywood.m3u")
+    display_name: string,  // human label (e.g., "Bollywood")
+    subtitle: string,      // Last-Modified date or station count
+}
+
+// One station row in the stations list (level 1).
+export struct StationRow {
+    name: string,          // human station name (never raw URL)
+    subtitle: string,      // codec / fallback indicator
+    art: image,            // thumbnail (cached logo or placeholder)
+    is_playing: bool,      // highlight when actively playing
+    index: int,            // row index for activation
+}
+
+// Responsive design tokens for the 800x480 appliance panel.
+global PlaylistMetrics {
+    out property <length> card_radius: 16px * TouchScale.widget_scale;
+    out property <length> card_gap: MaterialStyleMetrics.spacing_12;
+    out property <length> list_padding_h: MaterialStyleMetrics.padding_24;
+    out property <length> list_padding_v: MaterialStyleMetrics.spacing_16;
+    out property <length> scrollbar_width: 4px;
+    out property <length> scrollbar_margin: MaterialStyleMetrics.spacing_8;
+    out property <length> thumb_size: 48px * TouchScale.widget_scale;
+    out property <length> thumb_radius: 8px * TouchScale.widget_scale;
+    out property <length> app_bar_height: 56px * TouchScale.widget_scale;
+}
+
+export component PlaylistBrowserScreen inherits Rectangle {
+    in property <int> level: 0;
+    in property <string> playlist_name: "";
+    in property <[PlaylistRow]> playlist_rows: [];
+    in property <[StationRow]> station_rows: [];
+    in property <bool> loading: false;
+    in property <string> error_message: "";
+    in property <int> status: 0;
+    in property <string> error_text: "";
+    in property <bool> station_thumbs_loading: false;
+
+    // Forward row activations to Rust.
+    callback playlist_activated(string);
+    callback station_activated(int);
+    callback back_pressed();
+    callback close_pressed();
+
+    width: 100%;
+    height: 100%;
+    background: MaterialPalette.surface_container_highest;
+
+    // Top app bar using ScreenAppBar with trailing action.
+    ScreenAppBar {
+        title: root.level == 0 ? "Playlists" : root.playlist_name;
+        trailing_icon: root.level == 1 ? @image-url("../../../assets/icons/left.svg") : @image-url("../../../assets/icons/close.svg");
+        trailing_tooltip: root.level == 1 ? "Back to playlists" : "Close";
+        trailing_clicked => {
+            if (root.level == 1) {
+                root.back_pressed()
+            } else {
+                root.close_pressed()
+            }
+        }
+    }
+
+    // Content area below the app bar.
+    Rectangle {
+        y: PlaylistMetrics.app_bar_height;
+        width: 100%;
+        height: parent.height - PlaylistMetrics.app_bar_height;
+        background: transparent;
+
+        // Loading / error overlay.
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: transparent;
+            visible: root.status != 0 || root.error_text != "";
+
+            // Semi-transparent scrim.
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                background: #80000000;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: MaterialStyleMetrics.spacing_16;
+                width: 100%;
+                height: 100%;
+
+                if root.status == 1 : HorizontalLayout {
+                    alignment: center;
+                    spacing: MaterialStyleMetrics.spacing_12;
+                    MaterialText {
+                        text: "Loading...";
+                        color: MaterialPalette.on_surface;
+                        font-size: MaterialTypography.body_large.font_size;
+                    }
+                }
+
+                if root.error_text != "" : MaterialText {
+                    text: root.error_text;
+                    color: MaterialPalette.error;
+                    font-size: MaterialTypography.body_large.font_size;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        // Playlists list (level 0).
+        Flickable {
+            visible: root.level == 0 && root.status == 0 && root.error_text == "";
+            width: 100%;
+            height: 100%;
+
+            // Top fade hint.
+            Rectangle {
+                width: 100%;
+                height: 24px * TouchScale.widget_scale;
+                background: transparent;
+                z: -1;
+            }
+
+            for row in root.playlist_rows : Rectangle {
+                width: 100%;
+                height: 64px * TouchScale.widget_scale;
+                background: transparent;
+
+                StateLayerArea {
+                    color: MaterialPalette.primary;
+                    clicked => { root.playlist_activated(row.name) }
+
+                    Rectangle {
+                        width: 100%;
+                        height: 100%;
+
+                        Rectangle {
+                            x: PlaylistMetrics.list_padding_h;
+                            y: (parent.height - PlaylistMetrics.thumb_size) / 2;
+                            width: PlaylistMetrics.thumb_size;
+                            height: PlaylistMetrics.thumb_size;
+                            border-radius: PlaylistMetrics.thumb_radius;
+                            background: MaterialPalette.surface_container;
+                            clip: true;
+                            Image {
+                                source: @image-url("../../../assets/icons/radio.svg");
+                                width: 100%;
+                                height: 100%;
+                                colorize: MaterialPalette.on_surface_variant;
+                            }
+                        }
+
+                        VerticalLayout {
+                            x: PlaylistMetrics.list_padding_h + PlaylistMetrics.thumb_size + MaterialStyleMetrics.spacing_16;
+                            y: (parent.height - MaterialTypography.body_large.font_size * 2 - MaterialStyleMetrics.spacing_4) / 2;
+                            spacing: MaterialStyleMetrics.spacing_4;
+                            MaterialText {
+                                text: row.display_name;
+                                color: MaterialPalette.on_surface;
+                                font-size: MaterialTypography.body_large.font_size;
+                                font-weight: 500;
+                            }
+                            MaterialText {
+                                text: row.subtitle;
+                                color: MaterialPalette.on_surface_variant;
+                                font-size: MaterialTypography.body_small.font_size;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Stations list (level 1).
+        Flickable {
+            visible: root.level == 1 && root.status == 0 && root.error_text == "";
+            width: 100%;
+            height: 100%;
+
+            for row in root.station_rows : Rectangle {
+                width: 100%;
+                height: 64px * TouchScale.widget_scale;
+                background: row.is_playing ? MaterialPalette.primary_container : transparent;
+
+                StateLayerArea {
+                    color: MaterialPalette.primary;
+                    clicked => { root.station_activated(row.index) }
+
+                    Rectangle {
+                        width: 100%;
+                        height: 100%;
+
+                        Rectangle {
+                            x: PlaylistMetrics.list_padding_h;
+                            y: (parent.height - PlaylistMetrics.thumb_size) / 2;
+                            width: PlaylistMetrics.thumb_size;
+                            height: PlaylistMetrics.thumb_size;
+                            border-radius: PlaylistMetrics.thumb_radius;
+                            clip: true;
+                            Image {
+                                source: row.art;
+                                width: 100%;
+                                height: 100%;
+                            }
+                        }
+
+                        VerticalLayout {
+                            x: PlaylistMetrics.list_padding_h + PlaylistMetrics.thumb_size + MaterialStyleMetrics.spacing_16;
+                            y: (parent.height - MaterialTypography.body_large.font_size * 2 - MaterialStyleMetrics.spacing_4) / 2;
+                            spacing: MaterialStyleMetrics.spacing_4;
+                            MaterialText {
+                                text: row.name;
+                                color: row.is_playing ? MaterialPalette.on_primary_container : MaterialPalette.on_surface;
+                                font-size: MaterialTypography.body_large.font_size;
+                                font-weight: 500;
+                            }
+                            MaterialText {
+                                text: row.subtitle;
+                                color: row.is_playing ? MaterialPalette.on_primary_container : MaterialPalette.on_surface_variant;
+                                font-size: MaterialTypography.body_small.font_size;
+                            }
+                        }
+
+                        Rectangle {
+                            visible: row.is_playing;
+                            x: parent.width - PlaylistMetrics.list_padding_h - 24px * TouchScale.widget_scale;
+                            y: (parent.height - 24px * TouchScale.widget_scale) / 2;
+                            width: 24px * TouchScale.widget_scale;
+                            height: 24px * TouchScale.widget_scale;
+                            background: MaterialPalette.primary;
+                            border-radius: 12px * TouchScale.widget_scale;
+                            Image {
+                                source: @image-url("../../../assets/icons/play.svg");
+                                width: 100%;
+                                height: 100%;
+                                colorize: MaterialPalette.on_primary;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Empty state.
+        Rectangle {
+            visible: root.level == 0 && root.playlist_rows.length == 0 && root.status == 0 && root.error_text == "";
+            width: 100%;
+            height: 100%;
+            background: transparent;
+            VerticalLayout {
+                alignment: center;
+                spacing: MaterialStyleMetrics.spacing_16;
+                MaterialText {
+                    text: "No playlists saved";
+                    color: MaterialPalette.on_surface_variant;
+                    font-size: MaterialTypography.body_large.font_size;
+                }
+                Image {
+                    source: @image-url("../../../assets/icons/radio.svg");
+                    width: 64px * TouchScale.widget_scale;
+                    height: 64px * TouchScale.widget_scale;
+                    colorize: MaterialPalette.on_surface_variant;
+                }
+            }
+        }
+
+        Rectangle {
+            visible: root.level == 1 && root.station_rows.length == 0 && root.status == 0 && root.error_text == "";
+            width: 100%;
+            height: 100%;
+            background: transparent;
+            VerticalLayout {
+                alignment: center;
+                spacing: MaterialStyleMetrics.spacing_16;
+                MaterialText {
+                    text: "No stations in this playlist";
+                    color: MaterialPalette.on_surface_variant;
+                    font-size: MaterialTypography.body_large.font_size;
+                }
+            }
+        }
+    }
+}
+
+// Re-export so slint-build generates Rust accessors.
+export { PlaylistMetrics }
