@@ -1,0 +1,260 @@
+//! Persistent on-disk cache for resolved station identities and artwork.
+//!
+//! Playlist browsing resolves a station's human-readable name and logo once
+//! (manifest → Radio-Browser → hostname waterfall) and stores the result here
+//! so subsequent opens are instant and offline. Layout inside the cache
+//! directory:
+//!
+//! * `index.json` — ordered JSON array of `{url, display_name, name_source,
+//!   art_file}` records (oldest first; FIFO eviction past capacity).
+//! * `art-<fnv1a64-hex>.img` — raw logo blob for one stream URL.
+//!
+//! All writes are atomic (temp file + `rename`); a corrupt or missing index
+//! degrades to an empty cache instead of failing (`M-PANIC-ON-BUG`).
+
+use std::collections::VecDeque;
+use std::fs;
+use std::io;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+use crate::station_resolve::{StationIdentity, StationNameSource};
+use crate::stream_art::MAX_IMAGE_BYTES;
+
+/// Default on-disk cache directory for resolved station identities.
+pub const DEFAULT_STATION_CACHE_DIR: &str = "/var/cache/speaker-stations";
+
+/// Default maximum number of cached station entries before FIFO eviction.
+pub const DEFAULT_STATION_CACHE_CAPACITY: usize = 1024;
+
+const INDEX_FILE: &str = "index.json";
+const INDEX_TMP_FILE: &str = "index.json.tmp";
+const BLOB_TMP_SUFFIX: &str = ".tmp";
+
+/// Compile-time-proven non-zero cache capacity (see [`DEFAULT_STATION_CACHE_CAPACITY`]).
+const CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(DEFAULT_STATION_CACHE_CAPACITY).unwrap();
+
+/// One cached station as persisted in `index.json` (art bytes live in the
+/// referenced blob file, never inline in the index).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct CacheRecord {
+    /// Stream URL the entry was resolved for (cache key).
+    url: Box<str>,
+    /// Resolved human-readable station name.
+    display_name: Box<str>,
+    /// Waterfall tier that produced `display_name`.
+    name_source: StationNameSource,
+    /// Blob filename holding the logo bytes, if cached.
+    art_file: Option<Box<str>>,
+}
+
+/// Persistent station identity + artwork cache keyed by stream URL.
+#[derive(Debug)]
+pub struct StationCache {
+    dir: PathBuf,
+    capacity: NonZeroUsize,
+    state: Mutex<VecDeque<CacheRecord>>,
+}
+
+impl StationCache {
+    /// Opens (creating if needed) a cache at `dir` with the default capacity
+    /// ([`DEFAULT_STATION_CACHE_CAPACITY`]).
+    ///
+    /// # Errors
+    /// Returns an [`io::Error`] if the directory cannot be created.
+    pub fn at(dir: impl AsRef<Path>) -> io::Result<Self> {
+        Self::at_with_capacity(dir, CACHE_CAPACITY)
+    }
+
+    /// Opens (creating if needed) a cache at `dir` with an explicit entry
+    /// `capacity` (parameterized so tests never shrink production constants).
+    ///
+    /// # Errors
+    /// Returns an [`io::Error`] if the directory cannot be created.
+    pub fn at_with_capacity(dir: impl AsRef<Path>, capacity: NonZeroUsize) -> io::Result<Self> {
+        let dir = dir.as_ref().to_path_buf();
+        fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(e) = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)) {
+                tracing::warn!(
+                    error = %e,
+                    path = %dir.display(),
+                    "Failed to tighten station cache directory permissions"
+                );
+            }
+        }
+        let records = Self::load_index(&dir);
+        Ok(Self {
+            dir,
+            capacity,
+            state: Mutex::new(records),
+        })
+    }
+
+    /// Returns the cached [`StationIdentity`] for `url`, loading logo bytes
+    /// from the blob file. A missing or unreadable blob degrades to
+    /// `image_bytes: None` (the name is still served); a missing/corrupt index
+    /// yields `None`.
+    #[must_use]
+    pub fn get(&self, url: &str) -> Option<StationIdentity> {
+        let records = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let record = records.iter().find(|r| r.url.as_ref() == url)?;
+        let image_bytes = record.art_file.as_deref().and_then(|file| {
+            match fs::read(self.dir.join(file)) {
+                Ok(bytes) if bytes.is_empty() => None,
+                Ok(bytes) => Some(bytes),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    tracing::warn!(error = %e, file = %file, "Failed to read cached station art blob");
+                    None
+                }
+            }
+        });
+        Some(StationIdentity {
+            display_name: record.display_name.clone(),
+            image_bytes,
+            name_source: record.name_source,
+        })
+    }
+
+    /// Stores `identity` (and its logo bytes, if any) under `url`, evicting
+    /// the oldest entries past `capacity` and persisting `index.json`.
+    ///
+    /// Passing `image_bytes: None` (or empty/oversized bytes) **keeps** any
+    /// previously cached blob — a transient art failure must never erase
+    /// working art (failure keeps prior art).
+    ///
+    /// # Errors
+    /// Returns an [`io::Error`] if the blob or index cannot be written; the
+    /// in-memory index is only updated after the index write succeeds.
+    pub fn put(&self, url: &str, identity: StationIdentity) -> io::Result<()> {
+        let mut records = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let existing_art = records
+            .iter()
+            .find(|r| r.url.as_ref() == url)
+            .and_then(|r| r.art_file.clone());
+        let StationIdentity {
+            display_name,
+            image_bytes,
+            name_source,
+        } = identity;
+        let art_file = match image_bytes {
+            Some(bytes) if !bytes.is_empty() && bytes.len() <= MAX_IMAGE_BYTES => {
+                Some(Box::<str>::from(self.write_blob(url, &bytes)?))
+            }
+            Some(bytes) if !bytes.is_empty() => {
+                tracing::warn!(
+                    url = %url,
+                    bytes = bytes.len(),
+                    "Station art exceeds cache limit; caching name only"
+                );
+                existing_art
+            }
+            // No (or empty) new art: keep any previously cached blob.
+            _ => existing_art,
+        };
+
+        let mut updated = records.clone();
+        if let Some(pos) = updated.iter().position(|r| r.url.as_ref() == url) {
+            updated.remove(pos);
+        }
+        updated.push_back(CacheRecord {
+            url: Box::from(url),
+            display_name,
+            name_source,
+            art_file,
+        });
+        while updated.len() > self.capacity.get() {
+            let Some(evicted) = updated.pop_front() else {
+                break;
+            };
+            tracing::debug!(url = %evicted.url, "Evicting station cache entry");
+            if let Some(file) = evicted.art_file.as_deref()
+                && let Err(e) = fs::remove_file(self.dir.join(file))
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                tracing::warn!(error = %e, file = %file, "Failed to delete evicted station art blob");
+            }
+        }
+        self.write_index(&updated)?;
+        *records = updated;
+        Ok(())
+    }
+
+    /// Loads `index.json`, degrading to an empty cache when missing/corrupt.
+    fn load_index(dir: &Path) -> VecDeque<CacheRecord> {
+        let path = dir.join(INDEX_FILE);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return VecDeque::new(),
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    path = %path.display(),
+                    "Failed to read station cache index; starting empty"
+                );
+                return VecDeque::new();
+            }
+        };
+        match serde_json::from_slice::<Vec<CacheRecord>>(&bytes) {
+            Ok(records) => records.into_iter().collect(),
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    path = %path.display(),
+                    "Corrupt station cache index; starting empty"
+                );
+                VecDeque::new()
+            }
+        }
+    }
+
+    /// Persists `records` atomically (temp file + rename).
+    fn write_index(&self, records: &VecDeque<CacheRecord>) -> io::Result<()> {
+        let json = serde_json::to_vec(records)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let tmp = self.dir.join(INDEX_TMP_FILE);
+        fs::write(&tmp, json)?;
+        fs::rename(&tmp, self.dir.join(INDEX_FILE))?;
+        Ok(())
+    }
+
+    /// Writes logo bytes to `art-<fnv1a64(url)>.img` atomically and returns
+    /// the blob filename.
+    fn write_blob(&self, url: &str, bytes: &[u8]) -> io::Result<String> {
+        let file = format!("art-{:016x}.img", fnv1a64(url));
+        let tmp = self.dir.join(format!("{file}{BLOB_TMP_SUFFIX}"));
+        fs::write(&tmp, bytes)?;
+        fs::rename(&tmp, self.dir.join(&file))?;
+        Ok(file)
+    }
+}
+
+/// FNV-1a 64-bit hash — a tiny, dependency-free, deterministic blob name.
+/// Collisions across ≤1024 URLs are astronomically unlikely (~2^-14 per put)
+/// and only ever affect art bytes, never names (keyed by URL in the index).
+fn fnv1a64(data: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in data.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_01b3);
+    }
+    hash
+}
+
+/// Compile-time proof that [`StationCache`] is `Send + Sync`.
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<StationCache>();
+};
