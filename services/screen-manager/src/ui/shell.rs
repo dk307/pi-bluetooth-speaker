@@ -2796,10 +2796,13 @@ impl AppShell {
             }
         });
 
-        // Close playlist browser.
+        // Close playlist browser. Advancing the generation first drops any
+        // in-flight `list_playlist`/thumbnail publish, which would otherwise
+        // write station rows and force level 1 on an already-closed overlay.
         let win = self.window.as_weak();
         self.window.on_close_playlist_browser(move || {
             if let Some(w) = win.upgrade() {
+                bump_playlist_generation(&w);
                 w.set_playlist_browser_is_open(false);
             }
         });

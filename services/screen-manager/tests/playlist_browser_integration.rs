@@ -1801,3 +1801,120 @@ fn worker_publishes_the_favicon_resolved_during_identity_lookup() {
     running.store(false, Ordering::Relaxed);
     join_worker(Ok(handle), "playlist-browser");
 }
+
+#[test]
+fn a_real_station_favicon_wins_over_the_generic_default_logo() {
+    let mut harness = mocked_worker("playlist-worker-favicon-over-default");
+    let manifest = speaker_mpd::StationManifest::from_toml_str(
+        "default_logo = \"/logos/default.png\"\nenable_station_art_lookup = true\n",
+    )
+    .expect("manifest");
+    let (resolver, resolver_mock) = StreamArtResolver::new_mocked(manifest);
+    harness.resolver = resolver;
+    harness.resolver_mock = resolver_mock;
+
+    let png = |size: u32, color: [u8; 4]| {
+        let img = image::RgbaImage::from_pixel(size, size, image::Rgba(color));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .expect("encode png");
+        out.into_inner()
+    };
+    let favicon = png(6, [10, 20, 30, 255]);
+    let default_logo = png(2, [200, 100, 50, 255]);
+    harness.resolver_mock.set_station_by_url(
+        STREAM_URL,
+        StationIdentity {
+            display_name: "Hits Of Bollywood".into(),
+            image_bytes: Some(favicon),
+            name_source: StationNameSource::RadioBrowser,
+        },
+    );
+    harness
+        .resolver_mock
+        .set_local_file("/logos/default.png", default_logo);
+    harness.mock.set_playlist_entries(
+        &PlaylistName::new(BOLLYWOOD).expect("name"),
+        vec![PlaylistEntry::new(
+            STREAM_URL,
+            Some("Hits Of Bollywood"),
+            None,
+            0,
+        )],
+    );
+
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        resolver,
+        cache,
+        _dir,
+        ..
+    } = harness;
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 1,
+        name: BOLLYWOOD.into(),
+        display_name: "Bollywood".into(),
+    });
+    let published = await_publish(&shared, |u| !u.images.is_empty())
+        .expect("thumbnail publish from the by-URL favicon");
+    let pixel = published.images[0]
+        .1
+        .as_slice()
+        .first()
+        .copied()
+        .expect("decoded art has pixels");
+    assert!(
+        pixel.r < 100,
+        "the generic default logo must not replace a real station favicon (r = {})",
+        pixel.r
+    );
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}
+
+#[test]
+fn closing_the_browser_invalidates_in_flight_station_publishes() {
+    let shell = shell_with_window();
+    let queue = PlaylistCommandQueue::new();
+    shell.wire_playlist_commands(&queue);
+    let w = shell.window();
+
+    w.invoke_open_playlist_browser();
+    let generation = w.get_playlist_generation();
+    // The user is at level 0 when an in-flight level-1 browse is abandoned.
+    w.invoke_close_playlist_browser();
+
+    assert!(!w.get_playlist_browser_is_open());
+    assert_eq!(
+        w.get_playlist_generation(),
+        generation + 1,
+        "close must invalidate work started by the abandoned browse"
+    );
+
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: u64::try_from(generation).expect("non-negative generation"),
+        stations: Some((BOLLYWOOD.into(), vec![station("Late station", 0)])),
+        status: BrowseStatus::Ready,
+        ..Default::default()
+    });
+    assert_eq!(
+        w.get_playlist_browser_current_level(),
+        PlaylistLevel::Playlists as i32,
+        "a late Ready publish must not force the closed overlay back to level 1"
+    );
+}

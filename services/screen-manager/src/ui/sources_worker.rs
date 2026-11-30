@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use speaker_mpd::{
-    DEFAULT_STATION_CACHE_CAPACITY, DEFAULT_STATION_CACHE_DIR, DEFAULT_STATIONS_MANIFEST_PATH,
-    MpdArtKey, MpdDevice, MpdPlaybackState, MpdStatus, StationCache, StationManifest,
-    StationNameSource, StreamArtResolver,
+    ArtSource, DEFAULT_STATION_CACHE_CAPACITY, DEFAULT_STATION_CACHE_DIR,
+    DEFAULT_STATIONS_MANIFEST_PATH, MpdArtKey, MpdDevice, MpdPlaybackState, MpdStatus,
+    StationCache, StationManifest, StationNameSource, StreamArtResolver,
 };
 use zbus::{Connection, Proxy};
 
@@ -1156,6 +1156,10 @@ async fn run_playlist_worker(
     tracing::info!("Playlist browser worker stopped");
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "bounded per-entry waterfall with cache and publish branches"
+)]
 async fn resolve_station_thumbnails_batch(
     resolver: &StreamArtResolver,
     cache: Arc<StationCache>,
@@ -1232,11 +1236,20 @@ async fn resolve_station_thumbnails_batch(
             // favicon into `identity.image_bytes`. Do not throw it away when
             // the by-name logo lookup misses — that would show the fallback
             // glyph on the first browse and only reveal the art on the next
-            // one (via the cache-hit path).
-            let art_bytes = art
-                .image_bytes
-                .clone()
-                .or_else(|| identity.image_bytes.clone());
+            // one (via the cache-hit path). The one tier that must NOT win
+            // over a real station favicon is the generic `default_logo`: it
+            // is a fallback for stations with no art, not station-specific
+            // artwork.
+            let art_bytes = if matches!(art.source, ArtSource::DefaultLogo | ArtSource::None) {
+                identity
+                    .image_bytes
+                    .clone()
+                    .or_else(|| art.image_bytes.clone())
+            } else {
+                art.image_bytes
+                    .clone()
+                    .or_else(|| identity.image_bytes.clone())
+            };
 
             // Store in cache (name + optional art bytes)
             let mut identity_to_cache = identity.clone();
