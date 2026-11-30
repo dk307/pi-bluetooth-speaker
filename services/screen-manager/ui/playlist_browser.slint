@@ -3,20 +3,22 @@
 // Two-level browse: level 0 = playlists list, level 1 = stations inside a
 // playlist. Full-screen: `ScreenAppBar` on top of a scrollable list.
 //
-// Style contract: the list deliberately reuses the *source switcher's*
-// visual language (`ui/source_switcher.slint`) so selecting a playlist feels
-// like selecting an audio source: a `surface_container_high` card with a
-// 16dp radius and outline border, 64px rows that are `surface` (or
-// `secondary_container` + primary border + leading dot when active), a
-// 16dp-inset leading icon, headline/supporting text set in the switcher's
-// exact sizes and weights (18/700 and 13/600 at `clamped_font_scale`), and
-// the same `StateLayerArea` press feedback.
+// Style contract: the list keeps the *source switcher's* geometry
+// (`ui/source_switcher.slint`) so selecting a playlist feels like selecting an
+// audio source: a `surface_container_high` card with a 16dp radius and outline
+// border, 64px rows that are `surface` (or `secondary_container` + primary
+// border + leading dot when active), a 16dp-inset leading icon and the same
+// `StateLayerArea` press feedback. Text itself follows the shared list
+// convention used by Settings and the Bluetooth device cards — `MaterialText`
+// bound to `MaterialTypography` tokens (`headline_small` / `body_large`) with
+// the standard `on_surface` / `on_surface_variant` roles — so it never looks
+// dimmer than the rest of the UI.
 //
 // Animation discipline (M-NO-PERPETUAL-ANIMATION-DRIVER): no perpetual animation
 // drivers; any live motion is driven by a frame counter from a single Timer that
 // only runs while the screen genuinely animates.
 
-import { MaterialPalette, MaterialStyleMetrics, TouchScale, StateLayerArea, CircularProgressIndicator } from "@material/material.slint";
+import { MaterialText, MaterialTypography, MaterialPalette, MaterialStyleMetrics, TouchScale, StateLayerArea, CircularProgressIndicator } from "@material/material.slint";
 import { ScreenAppBar } from "screen_app_bar.slint";
 
 // One playlist row in the playlists list (level 0).
@@ -44,11 +46,6 @@ global PlaylistMetrics {
     out property <length> card_padding: MaterialStyleMetrics.padding_24;
     out property <length> row_gap: 10px;
     out property <length> icon_size: 24px * TouchScale.widget_scale;
-    // Source-switcher typography: headline 18/700, supporting 13/600.
-    out property <length> headline_size: 18px * TouchScale.clamped_font_scale;
-    out property <int> headline_weight: 700;
-    out property <length> supporting_size: 13px * TouchScale.clamped_font_scale;
-    out property <int> supporting_weight: 600;
     // "Now playing" marker, same as the switcher's active dot.
     out property <length> active_dot: 10px;
 }
@@ -91,8 +88,8 @@ export component PlaylistBrowserScreen inherits Rectangle {
         // like every other screen (`ScreenAppBar` is sized by its layout).
         ScreenAppBar {
             title: root.bar_title;
-            trailing_icon: root.level == 1 ? @image-url("../../../assets/icons/left.svg") : @image-url("../../../assets/icons/close.svg");
-            trailing_tooltip: root.level == 1 ? "Back to playlists" : "Close";
+            trailing_icon: root.level == 1 ? @image-url("../../../assets/icons/back.svg") : @image-url("../../../assets/icons/close.svg");
+            trailing_tooltip: root.level == 1 ? "Back" : "Close";
             trailing_clicked => {
                 if (root.level == 1) {
                     root.back_pressed()
@@ -136,19 +133,17 @@ export component PlaylistBrowserScreen inherits Rectangle {
                         height: MaterialStyleMetrics.size_48;
                     }
 
-                    if root.browse_pending : Text {
+                    if root.browse_pending : MaterialText {
                         text: "Loading...";
+                        style: MaterialTypography.title_large;
                         color: MaterialPalette.on_surface;
-                        font-size: PlaylistMetrics.headline_size;
-                        font-weight: PlaylistMetrics.headline_weight;
                         horizontal-alignment: center;
                     }
 
-                    if root.error_text != "" : Text {
+                    if root.error_text != "" : MaterialText {
                         text: root.error_text;
+                        style: MaterialTypography.title_large;
                         color: MaterialPalette.error;
-                        font-size: PlaylistMetrics.headline_size;
-                        font-weight: PlaylistMetrics.headline_weight;
                         horizontal-alignment: center;
                     }
                 }
@@ -211,7 +206,7 @@ export component PlaylistBrowserScreen inherits Rectangle {
                                                 source: @image-url("../../../assets/icons/radio.svg");
                                                 width: PlaylistMetrics.icon_size;
                                                 height: PlaylistMetrics.icon_size;
-                                                colorize: MaterialPalette.primary;
+                                                colorize: MaterialPalette.on_surface_variant;
                                                 image-fit: contain;
                                             }
                                         }
@@ -221,22 +216,18 @@ export component PlaylistBrowserScreen inherits Rectangle {
                                             horizontal-stretch: 1;
                                             spacing: 2px;
 
-                                            Text {
-                                                width: 100%;
+                                            MaterialText {
                                                 text: row.display_name;
+                                                style: MaterialTypography.headline_small;
                                                 color: MaterialPalette.on_surface;
-                                                font-size: PlaylistMetrics.headline_size;
-                                                font-weight: PlaylistMetrics.headline_weight;
-                                                overflow: elide;
+                                                wrap: no-wrap;
                                             }
 
-                                            Text {
-                                                width: 100%;
+                                            MaterialText {
                                                 text: row.subtitle;
+                                                style: MaterialTypography.body_large;
                                                 color: MaterialPalette.on_surface_variant;
-                                                font-size: PlaylistMetrics.supporting_size;
-                                                font-weight: PlaylistMetrics.supporting_weight;
-                                                overflow: elide;
+                                                wrap: no-wrap;
                                             }
                                         }
                                     }
@@ -308,22 +299,18 @@ export component PlaylistBrowserScreen inherits Rectangle {
                                             horizontal-stretch: 1;
                                             spacing: 2px;
 
-                                            Text {
-                                                width: 100%;
+                                            MaterialText {
                                                 text: row.name;
+                                                style: MaterialTypography.headline_small;
                                                 color: row.is_playing ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
-                                                font-size: PlaylistMetrics.headline_size;
-                                                font-weight: PlaylistMetrics.headline_weight;
-                                                overflow: elide;
+                                                wrap: no-wrap;
                                             }
 
-                                            Text {
-                                                width: 100%;
+                                            MaterialText {
                                                 text: row.subtitle;
+                                                style: MaterialTypography.body_large;
                                                 color: row.is_playing ? MaterialPalette.primary : MaterialPalette.on_surface_variant;
-                                                font-size: PlaylistMetrics.supporting_size;
-                                                font-weight: PlaylistMetrics.supporting_weight;
-                                                overflow: elide;
+                                                wrap: no-wrap;
                                             }
                                         }
                                     }
@@ -364,11 +351,10 @@ export component PlaylistBrowserScreen inherits Rectangle {
                         horizontal-alignment: center;
                     }
 
-                    Text {
+                    MaterialText {
                         text: "No playlists saved";
+                        style: MaterialTypography.headline_small;
                         color: MaterialPalette.on_surface_variant;
-                        font-size: PlaylistMetrics.headline_size;
-                        font-weight: PlaylistMetrics.headline_weight;
                         horizontal-alignment: center;
                     }
                 }
@@ -377,11 +363,10 @@ export component PlaylistBrowserScreen inherits Rectangle {
                     alignment: center;
                     spacing: MaterialStyleMetrics.spacing_16;
 
-                    Text {
+                    MaterialText {
                         text: "No stations in this playlist";
+                        style: MaterialTypography.headline_small;
                         color: MaterialPalette.on_surface_variant;
-                        font-size: PlaylistMetrics.headline_size;
-                        font-weight: PlaylistMetrics.headline_weight;
                         horizontal-alignment: center;
                     }
                 }
