@@ -336,7 +336,7 @@ export component NowPlayingView inherits Rectangle {
 
         // Left Column: square cover art / vinyl disc box vertically centered
         // in the available space below the status bar (30px margins top/bottom).
-        Rectangle {
+        left_col := Rectangle {
             width: 360px;
 
             cover_card := Rectangle {
@@ -390,26 +390,6 @@ export component NowPlayingView inherits Rectangle {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
-            }
-
-            // Playlist browser launch. Anchored to the cover art's bottom-right
-            // corner (derived from `cover_card` geometry, never a literal pixel
-            // offset) so it reads as a media-player control rather than a screen
-            // control like Settings/Visualizer. Only the MPD media player has
-            // playlists, so it is hidden for every other active source.
-            playlist_btn := OutlineIconButton {
-                x: cover_card.x + cover_card.width - self.width - MaterialStyleMetrics.padding_16;
-                y: cover_card.y + cover_card.height - self.height - MaterialStyleMetrics.padding_16;
-                visible: root.active_source_id == "rmpd";
-                icon: @image-url("../../../assets/icons/radio.svg");
-                tooltip: "Playlists";
-                button_size: MaterialStyleMetrics.size_56;
-                icon_size: MaterialStyleMetrics.size_30;
-                icon_color: MaterialPalette.primary;
-                background_color: MaterialPalette.surface;
-                border_color: MaterialPalette.outline_variant;
-                cache-rendering-hint: true;
-                clicked => { root.open_playlist_browser(); }
             }
         }
 
@@ -789,6 +769,26 @@ export component NowPlayingView inherits Rectangle {
                     }
                 }
         }
+    }
+
+    // Playlist browser launch, in the same bottom row as Visualizer/Settings
+    // but anchored to the right edge of the cover-art column (derived from
+    // `left_col` geometry, never a literal pixel offset) so it reads as the
+    // media player's control sitting next to the artwork. Only the MPD media
+    // player has playlists, so it is hidden for every other active source.
+    playlist_btn := OutlineIconButton {
+        x: left_col.x + left_col.width + MaterialStyleMetrics.spacing_16;
+        y: settings_btn.y;
+        visible: root.active_source_id == "rmpd";
+        icon: @image-url("../../../assets/icons/radio.svg");
+        tooltip: "Playlists";
+        button_size: MaterialStyleMetrics.size_56;
+        icon_size: MaterialStyleMetrics.size_30;
+        icon_color: MaterialPalette.primary;
+        background_color: MaterialPalette.surface;
+        border_color: MaterialPalette.outline_variant;
+        cache-rendering-hint: true;
+        clicked => { root.open_playlist_browser(); }
     }
 
     // Dedicated Visualizer launch button anchored just left of Settings.
