@@ -49,6 +49,10 @@ MESON_BUILD="${BUILD_DIR}/build"
 CROSS_FILE="${BUILD_DIR}/aarch64-trixie-cross.ini"
 BIN_PATH="${MESON_BUILD}/upmpdcli"
 FORCE="${FORCE:-0}"
+
+# Bounded downloads: a stalled mirror must fail loudly (retry a few times,
+# then die) instead of hanging the build pipeline indefinitely.
+CURL_FETCH=(curl -fsSL --connect-timeout 20 --max-time 900 --retry 3 --retry-delay 3)
 # Default matches the radio plugins enabled in baseline/etc/upmpdcli.conf.
 PLUGINS="${PLUGINS:-radio-browser,radio-paradise}"
 
@@ -71,14 +75,17 @@ UPMPDCLI_SHA256="15bc3cd9b4db4dc540d9e106031ba476a57310be254fc7d0f01b2b1ccd065b4
 # Key MUST be the upstream cdplugins/ directory name (validation whitelist).
 # Format: plugin_name|pip_packages   ("" = self-contained, no third-party deps)
 # Versions are pinned for the packages the appliance actually ships, matching
-# the SHA-256 pinning used for the sysroot .debs and source tarballs. The
-# unpinned `requests` entries (qobuz/bbc/hra) belong to plugins this appliance
-# does not ship - they must be pinned as soon as one of them is enabled.
+# the SHA-256 pinning used for the sysroot .debs and source tarballs. The full
+# transitive closure is pinned explicitly (pyradios pulls httpx, not requests),
+# so a re-run cannot silently change what executes on the device; PyPI files
+# are immutable per version, so an exact pin fixes the bytes. The unpinned
+# `requests` entries (qobuz/bbc/hra) belong to plugins this appliance does not
+# ship - they must be pinned as soon as one of them is enabled.
 declare -A PLUGIN_PIP_PKGS=(
     ["tidal"]="tidalapi==0.8.11"
     ["qobuz"]="requests"
     ["subsonic"]="subsonic-connector==0.3.10b3 py-sonic==1.0.2"
-    ["radio-browser"]="pyradios==2.1.1"
+    ["radio-browser"]="pyradios==2.1.1 httpx==0.29.0 httpcore==1.0.9 anyio==4.16.0 h11==0.16.0 idna==3.20 certifi==2026.11.20 typing_extensions==4.16.0"
     ["radio-paradise"]=""
     ["bbc"]="requests"
     ["upradios"]=""
@@ -180,10 +187,12 @@ verify_sysroot_pc() {
 
 phase_preflight() {
   local tool
-  for tool in git meson ninja aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ \
+  # git and jq are not used by this script - requiring them would abort
+  # preflight (and with it every phase) on a host that could build fine.
+  for tool in meson ninja aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ \
               aarch64-linux-gnu-ar aarch64-linux-gnu-strip \
               aarch64-linux-gnu-objdump pkg-config dpkg-deb curl \
-              file sha256sum ssh scp jq; do
+              file sha256sum ssh scp; do
     command -v "${tool}" >/dev/null 2>&1 || die "missing host tool: ${tool}"
   done
 
@@ -205,7 +214,7 @@ phase_sysroot() {
       log "fetching ${name} ${version}"
       deb_tmp="${deb}.tmp"
       rm -f "${deb_tmp}"
-      if ! curl -fsSL -o "${deb_tmp}" "${url}"; then
+      if ! "${CURL_FETCH[@]}" -o "${deb_tmp}" "${url}"; then
         rm -f "${deb_tmp}"
         die "download failed: ${url}"
       fi
@@ -273,7 +282,7 @@ download_and_verify() {
   else
     log "fetching ${name} ${version}"
     rm -f "${tarball_tmp}"
-    if ! curl -fsSL -o "${tarball_tmp}" "${url}"; then
+    if ! "${CURL_FETCH[@]}" -o "${tarball_tmp}" "${url}"; then
       rm -f "${tarball_tmp}"
       die "download failed: ${url}"
     fi
@@ -318,6 +327,25 @@ extract_source() {
   echo "${src_dir}"
 }
 
+# Configure a Meson build directory with the pinned cross environment.
+# On an already-configured directory plain `meson setup` is a silent no-op
+# that keeps the OLD options (meson 1.10: "Directory already configured"),
+# so an option changed in this script would never reach an existing build
+# tree. Pass --reconfigure when coredata exists so re-runs apply current
+# options; a fresh directory must not get --reconfigure (older meson rejects
+# it on an unconfigured tree).
+meson_setup() {
+  local build_dir="$1" src_dir="$2"
+  shift 2
+  local reconf=()
+  if [[ -f "${build_dir}/meson-private/coredata.dat" ]]; then
+    reconf=(--reconfigure)
+  fi
+  PKG_CONFIG_SYSROOT_DIR="${SYSROOT}" \
+  PKG_CONFIG_LIBDIR="${SYSROOT}/usr/lib/aarch64-linux-gnu/pkgconfig:${SYSROOT}/usr/share/pkgconfig" \
+    meson setup ${reconf[@]+"${reconf[@]}"} "${build_dir}" "${src_dir}" "$@"
+}
+
 build_libnpupnp() {
   local tarball src_dir build_dir
   tarball="$(download_and_verify "libnpupnp" "${LIBNPUPNP_VERSION}" "${LIBNPUPNP_URL}" "${LIBNPUPNP_SHA256}" "${SRC_DIR}")"
@@ -325,9 +353,7 @@ build_libnpupnp() {
   build_dir="${src_dir}/build"
 
   log "Configuring libnpupnp ${LIBNPUPNP_VERSION} via Meson..."
-  PKG_CONFIG_SYSROOT_DIR="${SYSROOT}" \
-  PKG_CONFIG_LIBDIR="${SYSROOT}/usr/lib/aarch64-linux-gnu/pkgconfig:${SYSROOT}/usr/share/pkgconfig" \
-    meson setup "${build_dir}" "${src_dir}" \
+  meson_setup "${build_dir}" "${src_dir}" \
       --cross-file "${CROSS_FILE}" \
       --wrap-mode=nodownload \
       --buildtype=release \
@@ -348,9 +374,7 @@ build_libupnpp() {
   build_dir="${src_dir}/build"
 
   log "Configuring libupnpp ${LIBUPNPP_VERSION} via Meson..."
-  PKG_CONFIG_SYSROOT_DIR="${SYSROOT}" \
-  PKG_CONFIG_LIBDIR="${SYSROOT}/usr/lib/aarch64-linux-gnu/pkgconfig:${SYSROOT}/usr/share/pkgconfig" \
-    meson setup "${build_dir}" "${src_dir}" \
+  meson_setup "${build_dir}" "${src_dir}" \
       --cross-file "${CROSS_FILE}" \
       --wrap-mode=nodownload \
       --buildtype=release \
@@ -370,9 +394,7 @@ build_upmpdcli() {
   build_dir="${MESON_BUILD}"
 
   log "Configuring upmpdcli ${UPMPDCLI_VERSION} via Meson..."
-  PKG_CONFIG_SYSROOT_DIR="${SYSROOT}" \
-  PKG_CONFIG_LIBDIR="${SYSROOT}/usr/lib/aarch64-linux-gnu/pkgconfig:${SYSROOT}/usr/share/pkgconfig" \
-    meson setup "${build_dir}" "${src_dir}" \
+  meson_setup "${build_dir}" "${src_dir}" \
       --cross-file "${CROSS_FILE}" \
       --wrap-mode=nodownload \
       --buildtype=release \
