@@ -75,22 +75,38 @@ UPMPDCLI_SHA256="15bc3cd9b4db4dc540d9e106031ba476a57310be254fc7d0f01b2b1ccd065b4
 # Key MUST be the upstream cdplugins/ directory name (validation whitelist).
 # Format: plugin_name|pip_packages   ("" = self-contained, no third-party deps)
 # Versions are pinned for the packages the appliance actually ships, matching
-# the SHA-256 pinning used for the sysroot .debs and source tarballs. The full
-# transitive closure is pinned explicitly (pyradios pulls httpx, not requests),
-# so a re-run cannot silently change what executes on the device; PyPI files
-# are immutable per version, so an exact pin fixes the bytes. The unpinned
-# `requests` entries (qobuz/bbc/hra) belong to plugins this appliance does not
-# ship - they must be pinned as soon as one of them is enabled.
+# the SHA-256 pinning used for the sysroot .debs and source tarballs. EVERY
+# entry carries its full transitive closure - resolved host-side with
+#   pip install --dry-run --ignore-installed --report - <spec>
+# and transcribed verbatim - so a re-run cannot silently change what executes
+# on the device, for plugins this appliance ships or not: a future maintainer
+# enabling qobuz/bbc/hra must not inherit whatever PyPI serves that day, and
+# a floating transitive dep (tidalapi alone drags in 12) is the same
+# reproducibility hole as a floating direct one. PyPI files are immutable per
+# version, so an exact pin fixes the bytes.
 declare -A PLUGIN_PIP_PKGS=(
-    ["tidal"]="tidalapi==0.8.11"
-    ["qobuz"]="requests"
+    ["tidal"]="tidalapi==0.8.11 isodate==0.7.2 mpegdash==0.4.1 pyaes==1.6.1 python-dateutil==2.9.0.post0 ratelimit==2.2.1 requests==2.34.2 charset-normalizer==3.5.3 idna==3.20 typing_extensions==4.16.0 urllib3==2.8.0 certifi==2026.11.20 six==1.17.0"
+    ["qobuz"]="requests==2.34.2 charset-normalizer==3.5.3 idna==3.20 urllib3==2.8.0 certifi==2026.11.20"
     ["subsonic"]="subsonic-connector==0.3.10b3 py-sonic==1.0.2"
     ["radio-browser"]="pyradios==2.1.1 httpx==0.29.0 httpcore==1.0.9 anyio==4.16.0 h11==0.16.0 idna==3.20 certifi==2026.11.20 typing_extensions==4.16.0"
     ["radio-paradise"]=""
-    ["bbc"]="requests"
+    ["bbc"]="requests==2.34.2 charset-normalizer==3.5.3 idna==3.20 urllib3==2.8.0 certifi==2026.11.20"
     ["upradios"]=""
     ["uprcl"]=""
-    ["hra"]="requests"
+    ["hra"]="requests==2.34.2 charset-normalizer==3.5.3 idna==3.20 urllib3==2.8.0 certifi==2026.11.20"
+)
+
+# Private libraries this script ships to /usr/local/lib, as
+# <real-file>:<SONAME>. An explicit list, never a glob: `libupnpp.so*` stages
+# whatever the sysroot happens to contain (a stale second soname from a
+# partial rebuild, dev-only links) and copies it unexamined, while
+# verify_binary asserts one specific soname - the two could silently drift.
+# A libupnpp/libnpupnp version bump must edit this list (and the DT_NEEDED
+# assertion) deliberately; phase_apply cross-checks each file's real SONAME
+# against it, so a forgotten update dies instead of deploying.
+PRIVATE_LIBS=(
+  "libupnpp.so.1.0.4:libupnpp.so.17"
+  "libnpupnp.so.13.3.2:libnpupnp.so.13"
 )
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -133,6 +149,14 @@ fi
 log() { printf '[upmpdcli] %s\n' "$*" >&2; }
 die() { echo "[upmpdcli] ERROR: $*" >&2; exit 1; }
 
+# Validate --plugins ONCE, before any consumer: the consistency gate
+# (apply/plugins/all dispatch) parses this list before phase_plugins would
+# have reached its own check, so the charset gate cannot live inside
+# phase_plugins alone - validation must precede first use.
+if [[ -n "${PLUGINS}" ]]; then
+  [[ "${PLUGINS}" =~ ^[A-Za-z0-9,_-]+$ ]] || die "unsafe --plugins value: ${PLUGINS}"
+fi
+
 # Shared binary verification - returns 0 on success, exits on failure
 verify_binary() {
   local bin_path="${1:-${BIN_PATH}}"
@@ -169,6 +193,28 @@ verify_binary() {
     || die "Expected dynamic libjsoncpp.so.26 in DT_NEEDED (got: ${needed[*]})"
   printf '%s\n' "${needed[@]}" | grep -qx 'libmpdclient.so.2' \
     || die "Expected dynamic libmpdclient.so.2 in DT_NEEDED (got: ${needed[*]})"
+
+  # Every private soname the binary needs must be one this script actually
+  # installs (PRIVATE_LIBS): the explicit libupnpp.so.17 assertion above could
+  # otherwise pass while a future DT_NEEDED has no staged/installed provider,
+  # which only surfaces as a linker error on the Pi.
+  local needed_priv priv_pair priv_satisfied
+  for needed_priv in "${needed[@]}"; do
+    case "${needed_priv}" in
+      libupnpp.so*|libnpupnp.so*)
+        priv_satisfied=0
+        for priv_pair in "${PRIVATE_LIBS[@]}"; do
+          if [[ "${needed_priv}" == "${priv_pair##*:}" ]]; then
+            priv_satisfied=1
+            break
+          fi
+        done
+        if [[ "${priv_satisfied}" != 1 ]]; then
+          die "binary needs ${needed_priv} but PRIVATE_LIBS installs no such soname (known: ${PRIVATE_LIBS[*]})"
+        fi
+        ;;
+    esac
+  done
 
   log "DT_NEEDED libraries: ${needed[*]}"
   log "Local ABI verification passed (aarch64, GLIBC <= 2.41, GLIBCXX <= 3.4.33)"
@@ -432,8 +478,6 @@ phase_verify() {
 
 phase_plugins() {
   [[ -n "${PLUGINS}" ]] || die "No plugins specified. Use --plugins radio-browser,radio-paradise"
-  [[ "${PLUGINS}" =~ ^[A-Za-z0-9,_-]+$ ]] \
-    || die "unsafe --plugins value: ${PLUGINS}"
 
   # Resolve the whole package map host-side and pass only two validated,
   # space-free CSV words as argv. The remote script is a quoted heredoc, so no
@@ -456,7 +500,11 @@ phase_plugins() {
     pip_pkgs+=("${plugin_pkg_arr[@]}")
   done
   pkgs_csv="$(IFS=','; echo "${pip_pkgs[*]}")"
-  [[ -z "${pkgs_csv}" || "${pkgs_csv}" =~ ^[A-Za-z0-9.,=+_:-]+$ ]] \
+  # Same character set as the per-entry check above, minus whitespace: a map
+  # value is a space-separated list, the CSV is what `read -ra` split on those
+  # spaces and re-joined with commas - no space can survive it, and no colon
+  # is ever produced, so ':' is deliberately NOT accepted here.
+  [[ -z "${pkgs_csv}" || "${pkgs_csv}" =~ ^[A-Za-z0-9.,=_+-]+$ ]] \
     || die "unsafe package csv: ${pkgs_csv}"
 
   log "Installing plugin dependencies on ${REMOTE_HOST} for: ${PLUGINS}"
@@ -634,45 +682,110 @@ phase_apply() {
   verify_staged_sha256 "${data_tarball}" "${REMOTE_STAGE}/upmpdcli-datadir.tgz"
   log "Staged files verified (sha256 on both ends): binary, conf, unit, datadir"
 
-  # Also copy private libraries from sysroot. These are MANDATORY (verify_binary
-  # asserts libupnpp.so.17 is a DT_NEEDED entry): silencing a failed copy here
-  # only surfaces later as an opaque linker error, after the config and unit
-  # have already been overwritten.
-  local -a privlibs=(
-    "${SYSROOT}"/usr/local/lib/libupnpp.so*
-    "${SYSROOT}"/usr/local/lib/libnpupnp.so*
-  )
-  local lib
-  for lib in "${privlibs[@]}"; do
-    [[ -e "${lib}" ]] || die "missing private library in sysroot: ${lib}"
+  # Stage the private libraries (MANDATORY: verify_binary asserts libupnpp.so.17
+  # is a DT_NEEDED entry; a failed copy here would only surface later as an
+  # opaque linker error, after config and unit have already been overwritten).
+  # Explicit PRIVATE_LIBS file:soname pairs - no globs, so a stale extra soname
+  # or dev link in the sysroot cannot ride along unexamined - and the staged
+  # files get the same sha256-both-ends check as every other artifact.
+  local priv_entry priv_file priv_soname priv_src priv_got privlibs_csv
+  for priv_entry in "${PRIVATE_LIBS[@]}"; do
+    priv_file="${priv_entry%%:*}"
+    priv_soname="${priv_entry##*:}"
+    priv_src="${SYSROOT}/usr/local/lib/${priv_file}"
+    [[ -f "${priv_src}" && ! -L "${priv_src}" ]] \
+      || die "private library missing from sysroot (real file required): ${priv_src}"
+    priv_got="$(aarch64-linux-gnu-objdump -p "${priv_src}" | awk '/SONAME/ {print $2}')"
+    [[ "${priv_got}" == "${priv_soname}" ]] \
+      || die "SONAME mismatch: ${priv_file} carries '${priv_got}' but PRIVATE_LIBS expects '${priv_soname}' - update PRIVATE_LIBS (and verify_binary) for the new libupnpp/libnpupnp version"
+    scp "${priv_src}" "${REMOTE_HOST}:${REMOTE_STAGE}/${priv_file}"
+    verify_staged_sha256 "${priv_src}" "${REMOTE_STAGE}/${priv_file}"
   done
-  scp "${privlibs[@]}" "${REMOTE_HOST}:${REMOTE_STAGE}/"
+  privlibs_csv="$(IFS=','; echo "${PRIVATE_LIBS[*]}")"
+  [[ "${privlibs_csv}" =~ ^[A-Za-z0-9._:,]+$ ]] \
+    || die "unsafe private-library list: ${privlibs_csv}"
 
   ssh "${REMOTE_HOST}" bash -s -- \
-    "${REMOTE_STAGE}" "${remote_bin}" "${remote_conf}" "${remote_unit}" "${PLUGINS}" <<'EOF'
+    "${REMOTE_STAGE}" "${remote_bin}" "${remote_conf}" "${remote_unit}" \
+    "${PLUGINS}" "${privlibs_csv}" <<'EOF'
 set -euo pipefail
-STAGE="$1"; RBIN="$2"; RCONF="$3"; RUNIT="$4"; PLUGINS_CSV="$5"
+STAGE="$1"; RBIN="$2"; RCONF="$3"; RUNIT="$4"; PLUGINS_CSV="$5"; PRIVLIBS_CSV="$6"
 
-# Cleanup plus datadir-swap rollback. If the deploy aborts after the old tree
-# was moved aside but before the new one passed verification, restore the last
-# known-good tree: a half-swapped or broken datadir leaves upmpdcli
-# restart-looping on "cdplugins not a directory". .old is only deleted once
-# the new tree has passed verification (SWAP_OK) - SIGKILL/power loss cannot
-# be trapped, so the recoverable copy must outlive the risky window.
+# Cleanup plus a transactional rollback of the whole deploy, not just the
+# datadir. Any non-zero exit restores the PRE-deploy state of every artifact
+# this script writes: the datadir from .old (once the swap began) and the
+# binary/conf/unit from ${STAGE}/prev (once they were about to be installed).
+# Rolling back only the datadir would leave a mixed-version system - a NEW
+# conf enabling plugins next to an OLD datadir, exactly the "cdplugins not a
+# directory" / missing-plugin restart loop this rollback exists to prevent -
+# with no .old left to recover from.
+# Commit point = exit 0: then .old is dropped. SIGKILL/power loss cannot be
+# trapped, so .old (and prev) must outlive every risky step; prev lives inside
+# STAGE, which is removed LAST, after any restore has read from it.
 SWAP_STARTED=0
-SWAP_OK=0
+ARTIFACTS_SAVED=0
+UNIT_LOADED=0
+SERVICE_RESTARTED=0
+ARTIFACTS=(/usr/local/bin/upmpdcli /etc/upmpdcli.conf /etc/systemd/system/upmpdcli.service)
 on_exit() {
   rc=$?
-  rm -rf "${STAGE}"
-  if [[ "${SWAP_STARTED}" == 1 && -d /usr/local/share/upmpdcli.old ]]; then
-    if [[ "${SWAP_OK}" == 1 ]]; then
-      rm -rf /usr/local/share/upmpdcli.old
-    else
+  # The rollback must never abort halfway: this runs under `set -e`, and a
+  # failing restore step would skip the rest of the rollback AND the STAGE
+  # cleanup (observed on hardware: `cp` over the binary systemd is executing
+  # dies with ETXTBSY "Text file busy"). Report each failure, keep going, and
+  # preserve the original exit status.
+  set +e
+  if [[ "${rc}" -eq 0 ]]; then
+    rm -rf /usr/local/share/upmpdcli.old
+  else
+    # State is read from what actually exists, not from a flag: a signal can
+    # land between a `mv` and the statement that would record it, and the file
+    # system already tells the full story - .old present = our backup of the
+    # previous tree (live is then new or missing, restore it); .old absent with
+    # SWAP_STARTED = first deploy (live is this run's own, remove it).
+    if [[ -d /usr/local/share/upmpdcli.old ]]; then
       rm -rf /usr/local/share/upmpdcli
-      mv /usr/local/share/upmpdcli.old /usr/local/share/upmpdcli
-      echo "[upmpdcli] deploy failed before the new datadir was verified - previous tree restored" >&2
+      if mv /usr/local/share/upmpdcli.old /usr/local/share/upmpdcli; then
+        echo "[upmpdcli] deploy failed - previous datadir restored" >&2
+      else
+        echo "[upmpdcli] ROLLBACK FAILED: could not restore previous datadir from .old" >&2
+      fi
+    elif [[ "${SWAP_STARTED}" == 1 ]]; then
+      # first deploy: the live tree is this deploy's own, remove it
+      rm -rf /usr/local/share/upmpdcli
+      echo "[upmpdcli] deploy failed - first-deploy datadir removed (no previous tree)" >&2
+    fi
+    if [[ "${ARTIFACTS_SAVED}" == 1 ]]; then
+      local art prev restore_failed=0
+      for art in "${ARTIFACTS[@]}"; do
+        prev="${STAGE}/prev/$(basename "${art}")"
+        # rm BEFORE cp: writing over a file that systemd is currently
+        # executing fails with ETXTBSY, while unlinking the path leaves the
+        # running process its inode and lets the restore proceed.
+        rm -rf "${art}"
+        if [[ -e "${prev}" ]]; then
+          cp -a "${prev}" "${art}" || restore_failed=1
+        fi
+        # no prev = first deploy: the rm above already removed this run's copy
+      done
+      if [[ "${restore_failed}" == 1 ]]; then
+        echo "[upmpdcli] ROLLBACK FAILED: could not restore previous binary/config/unit" >&2
+      else
+        echo "[upmpdcli] deploy failed - previous binary/config/unit restored" >&2
+      fi
+      # If systemd already saw the new unit/process, make it see the restored
+      # one too: reload whenever the new unit was ever loaded, restart whenever
+      # the new binary was ever started - otherwise the in-memory unit or the
+      # running process would keep serving the discarded version until reboot.
+      if [[ "${UNIT_LOADED}" == 1 ]]; then
+        systemctl daemon-reload >/dev/null 2>&1
+      fi
+      if [[ "${SERVICE_RESTARTED}" == 1 ]]; then
+        systemctl restart upmpdcli.service >/dev/null 2>&1
+      fi
     fi
   fi
+  rm -rf "${STAGE}"
   exit "${rc}"
 }
 trap on_exit EXIT
@@ -689,14 +802,44 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y \
 # 2. Install private libraries (libupnpp, libnpupnp) to /usr/local/lib
 # These are built from source and not in Debian repos, and the binary cannot
 # start without them: fail loudly instead of deferring to a linker error.
+# Explicit <file>:<soname> pairs from the host - no globs: the soname symlink
+# is what the dynamic linker resolves DT_NEEDED against, so it must be created
+# from the same list verify_binary asserted, never inferred from whatever
+# happens to sit in STAGE.
 mkdir -p /usr/local/lib
-for f in "${STAGE}"/libupnpp.so* "${STAGE}"/libnpupnp.so*; do
-  [[ -e "${f}" ]] || { echo "missing staged private library: ${f}" >&2; exit 1; }
+IFS=',' read -ra priv_pairs <<< "${PRIVLIBS_CSV}"
+[[ ${#priv_pairs[@]} -gt 0 ]] || { echo "empty private-library list" >&2; exit 1; }
+for pair in "${priv_pairs[@]}"; do
+  file="${pair%%:*}"; soname="${pair##*:}"
+  [[ -f "${STAGE}/${file}" ]] \
+    || { echo "missing staged private library: ${file}" >&2; exit 1; }
+  install -m 755 "${STAGE}/${file}" "/usr/local/lib/${file}"
+  # -f replaces the plain copies earlier glob-based deploys left behind
+  ln -sfn "${file}" "/usr/local/lib/${soname}"
 done
-cp -a "${STAGE}"/libupnpp.so* "${STAGE}"/libnpupnp.so* /usr/local/lib/
+# dev-only links (libupnpp.so / libnpupnp.so): never resolved at runtime,
+# DT_NEEDED carries the soname - retire them so the install set is exactly
+# what PRIVATE_LIBS describes.
+rm -f /usr/local/lib/libupnpp.so /usr/local/lib/libnpupnp.so
 ldconfig
+for pair in "${priv_pairs[@]}"; do
+  soname="${pair##*:}"
+  [[ -e "/usr/local/lib/${soname}" ]] \
+    || { echo "soname link did not resolve after install: ${soname}" >&2; exit 1; }
+done
 
-# 3. Install binary, config, and system unit
+# 3. Install binary, config, and system unit - but first snapshot whatever is
+# currently deployed, so a later failure can restore it (see on_exit): the
+# rollback is only transactional if every artifact it writes has a previous
+# version to go back to. Missing file = first deploy, recorded as such.
+mkdir -p "${STAGE}/prev"
+for art in "${ARTIFACTS[@]}"; do
+  if [[ -e "${art}" ]]; then
+    cp -a "${art}" "${STAGE}/prev/$(basename "${art}")"
+  fi
+done
+ARTIFACTS_SAVED=1
+
 chmod +x "${RBIN}"
 VER_OUT="$("${RBIN}" --version 2>&1 || true)"
 printf '%s\n' "${VER_OUT}" | sed -n '1,5p'
@@ -723,16 +866,26 @@ if [[ ! -d "${DATADIR_STAGE}/usr/local/share/upmpdcli/cdplugins" ]]; then
   rm -rf "${DATADIR_STAGE}"
   exit 1
 fi
-SWAP_STARTED=1
-rm -rf /usr/local/share/upmpdcli.old
+# A leftover .old means an earlier deploy was interrupted mid-swap and its own
+# rollback never ran: live may be that deploy's UNVERIFIED tree while .old is
+# the last tree that passed verification. Run the interrupted deploy's rollback
+# first, so the tree backed up below is the known-good one. Never `rm -rf .old`
+# before taking the new backup - that would destroy the only good copy and, if
+# this run then fails, roll back to the unverified tree instead.
+if [[ -d /usr/local/share/upmpdcli.old ]]; then
+  echo "leftover /usr/local/share/upmpdcli.old from an interrupted deploy - restoring it first" >&2
+  rm -rf /usr/local/share/upmpdcli
+  mv /usr/local/share/upmpdcli.old /usr/local/share/upmpdcli
+fi
 if [[ -d /usr/local/share/upmpdcli ]]; then
   mv /usr/local/share/upmpdcli /usr/local/share/upmpdcli.old
 fi
+SWAP_STARTED=1
 mv "${DATADIR_STAGE}/usr/local/share/upmpdcli" /usr/local/share/upmpdcli
 rm -rf "${DATADIR_STAGE}"
 # NOTE: /usr/local/share/upmpdcli.old is NOT removed here - on_exit() drops it
-# only after the entry-point verification below passed (SWAP_OK=1), and
-# restores it (replacing the new tree) if this script dies or fails earlier.
+# only on a clean exit 0 (the commit point), and restores it (replacing the
+# new tree) if this script dies or fails at any later step.
 
 # 5. Create upmpdcli user and state directory
 if ! id -u upmpdcli >/dev/null 2>&1; then
@@ -754,18 +907,24 @@ for plugin in ${PLUGINS_CSV//,/ }; do
   [[ -f "/usr/local/share/upmpdcli/cdplugins/${plugin}/${plugin}-app.py" ]] \
     || { echo "plugin entry point missing: ${plugin}-app.py" >&2; exit 1; }
 done
-SWAP_OK=1   # new tree verified in place - on_exit() may now drop .old
+# Entry-point verification passed: the new tree is in place and consistent
+# with --plugins. (The .old cleanup itself happens in on_exit on exit 0.)
 
 systemctl daemon-reload
+UNIT_LOADED=1
 systemctl enable --now upmpdcli.service
 systemctl restart upmpdcli.service
-systemctl is-active --quiet upmpdcli.service
+SERVICE_RESTARTED=1
+# No `is-active` gate here: under `set -e` it would abort on a service that is
+# merely pending its RestartSec=5 auto-restart, skipping exactly the probe
+# diagnostics below that exist to report a crash-looping service. The
+# SSDP/HTTP/plugin probe is the gate - it retries, then prints status+journal.
 
-# Post-deployment verification: `is-active` right after restart proves only
-# that systemd spawned the process - a config parse failure or missing plugin
-# shows up seconds later as a restart loop, and `--version` exercises neither
-# discovery nor HTTP nor the plugins. Probe the three things a control point
-# actually needs, over the real network:
+# Post-deployment verification: a successful restart proves only that systemd
+# spawned the process - a config parse failure or missing plugin shows up
+# seconds later as a restart loop, and `--version` exercises neither discovery
+# nor HTTP nor the plugins. Probe the three things a control point actually
+# needs, over the real network:
 #   1. SSDP discovery answers an M-SEARCH with OUR MediaRenderer description
 #      (pinned to this host's own LAN IPs and to the MediaRenderer ST - the
 #      LAN hosts other renderers, one of which also listens on 49152, and
@@ -855,7 +1014,13 @@ case "${PHASE}" in
   sysroot)   phase_sysroot ;;
   build)     phase_build ;;
   verify)    phase_verify ;;
-  plugins)   phase_plugins ;;
+  plugins)
+    # Same gate as apply/all: this phase mutates the target (apt + pip3 as
+    # root), so the conf-vs-plugins consistency check must run before it, not
+    # only on the entry points that also install files.
+    verify_plugin_consistency "${CONF_FILE}"
+    phase_plugins
+    ;;
   apply)
     verify_plugin_consistency "${CONF_FILE}"
     phase_plugins
