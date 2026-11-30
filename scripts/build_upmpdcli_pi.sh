@@ -724,8 +724,12 @@ STAGE="$1"; RBIN="$2"; RCONF="$3"; RUNIT="$4"; PLUGINS_CSV="$5"; PRIVLIBS_CSV="$
 # STAGE, which is removed LAST, after any restore has read from it.
 SWAP_STARTED=0
 ARTIFACTS_SAVED=0
+LIBS_SAVED=0
 UNIT_LOADED=0
 SERVICE_RESTARTED=0
+# Names (real file, soname link, dev-only link) the library install touches,
+# filled in by step 2 so on_exit can put each one back or remove it.
+PRIVLIB_NAMES=()
 ARTIFACTS=(/usr/local/bin/upmpdcli /etc/upmpdcli.conf /etc/systemd/system/upmpdcli.service)
 on_exit() {
   rc=$?
@@ -754,6 +758,36 @@ on_exit() {
       # first deploy: the live tree is this deploy's own, remove it
       rm -rf /usr/local/share/upmpdcli
       echo "[upmpdcli] deploy failed - first-deploy datadir removed (no previous tree)" >&2
+    fi
+    # Libraries are snapshotted and restored independently of the binary:
+    # the soname symlink is what the dynamic linker resolves DT_NEEDED
+    # against, so restoring only the binary would leave the old binary
+    # loading the NEW library - the fault that failed the deploy would
+    # outlive its own rollback. Unlink before copying (a mapped library
+    # gives ETXTBSY when written in place), then rebuild the cache so the
+    # restore is what the restarted service actually resolves.
+    if [[ "${LIBS_SAVED}" == 1 ]]; then
+      local lname lib_failed=0 lib_restored=0 lib_removed=0
+      for lname in "${PRIVLIB_NAMES[@]}"; do
+        rm -rf "/usr/local/lib/${lname}" || lib_failed=1
+        if [[ -e "${STAGE}/prev/lib/${lname}" ]]; then
+          cp -a "${STAGE}/prev/lib/${lname}" "/usr/local/lib/${lname}" \
+            && lib_restored=1 || lib_failed=1
+        else
+          lib_removed=1   # first deploy: this run created it
+        fi
+      done
+      ldconfig || lib_failed=1
+      if [[ "${lib_failed}" == 1 ]]; then
+        echo "[upmpdcli] ROLLBACK FAILED: could not restore previous private libraries" >&2
+      elif [[ "${lib_restored}" == 1 ]]; then
+        # dev-only links absent from the snapshot are normal (a previous
+        # deploy retired them), so only a run that restored NOTHING had no
+        # previous generation at all
+        echo "[upmpdcli] deploy failed - previous private libraries restored" >&2
+      elif [[ "${lib_removed}" == 1 ]]; then
+        echo "[upmpdcli] deploy failed - first-deploy private libraries removed" >&2
+      fi
     fi
     if [[ "${ARTIFACTS_SAVED}" == 1 ]]; then
       local art prev restore_failed=0
@@ -809,6 +843,24 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y \
 mkdir -p /usr/local/lib
 IFS=',' read -ra priv_pairs <<< "${PRIVLIBS_CSV}"
 [[ ${#priv_pairs[@]} -gt 0 ]] || { echo "empty private-library list" >&2; exit 1; }
+# Snapshot the current library state BEFORE the first write. The soname
+# symlink and the ldconfig cache are both rewritten below, so a deploy that
+# fails later (probe, datadir verification) must put this generation back
+# too - otherwise the restored binary resolves its DT_NEEDED soname through
+# the re-pointed link to the NEW library and the fault that failed the
+# deploy survives its own rollback. Three names per pair: the real file, the
+# soname link, and the dev-only link `${file%.so.*}.so` that step 2 retires.
+mkdir -p "${STAGE}/prev/lib"
+for pair in "${priv_pairs[@]}"; do
+  file="${pair%%:*}"; soname="${pair##*:}"
+  for name in "${file}" "${soname}" "${file%%.so.*}.so"; do
+    [[ " ${PRIVLIB_NAMES[*]-} " == *" ${name} "* ]] || PRIVLIB_NAMES+=("${name}")
+    if [[ -e "/usr/local/lib/${name}" || -L "/usr/local/lib/${name}" ]]; then
+      cp -a "/usr/local/lib/${name}" "${STAGE}/prev/lib/"
+    fi
+  done
+done
+LIBS_SAVED=1
 for pair in "${priv_pairs[@]}"; do
   file="${pair%%:*}"; soname="${pair##*:}"
   [[ -f "${STAGE}/${file}" ]] \
