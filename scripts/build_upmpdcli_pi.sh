@@ -550,8 +550,9 @@ stage_datadir() {
 # --plugins decides which cdplugins/ trees survive prune_cdplugins, and the
 # conf's <name>user/<name>autostart keys decide which ones upmpdcli starts.
 # Divergence deploys "successfully" and fails at runtime - a pruned tree still
-# advertised in the device description, or a shipped tree that never runs -
-# so fail before touching the target.
+# advertised in the device description, or a shipped tree that never runs.
+# Call this BEFORE phase_plugins: that phase already mutates the target
+# (apt/pip), so the gate must fire while only local files have been read.
 verify_plugin_consistency() {
   local conf="$1"
   local -a requested=()
@@ -564,15 +565,19 @@ verify_plugin_consistency() {
     want["${plugin}"]=1
   done
 
-  # Enabled = an uncommented <name>user / <name>autostart line whose <name> is
-  # a known upstream cdplugins directory (so unrelated keys ending in "user"
-  # or "title" cannot be mistaken for plugin enablement).
+  # Enabled = an uncommented <name>user / <name>autostart line. An enabled
+  # prefix that is NOT a known cdplugins name must be an error, never a skip:
+  # uncommenting e.g. `deezeruser` (documented in this conf, absent from the
+  # map) would otherwise sail through the gate and deploy a conf whose plugin
+  # tree prune_cdplugins removed - the exact divergence this check exists to
+  # catch. Commented lines start with '#' and never match the regex.
   local -A enabled=()
   local prefix
   while IFS= read -r line; do
     [[ "${line}" =~ ^([A-Za-z0-9_-]+)(user|autostart)[[:space:]]*= ]] || continue
     prefix="${BASH_REMATCH[1]}"
-    [[ -n "${PLUGIN_PIP_PKGS[${prefix}]+set}" ]] || continue
+    [[ -n "${PLUGIN_PIP_PKGS[${prefix}]+set}" ]] \
+      || die "conf ${conf} enables '${prefix}user/${prefix}autostart' but '${prefix}' is not a known plugin in PLUGIN_PIP_PKGS: add the upstream cdplugins name to the map (with its pip deps) or comment the key out"
     enabled["${prefix}"]=1
   done < "${conf}"
 
@@ -601,7 +606,6 @@ verify_staged_sha256() {
 
 phase_apply() {
   verify_binary "${BIN_PATH}"
-  verify_plugin_consistency "${CONF_FILE}"
 
   local remote_bin remote_conf remote_unit data_tarball
   REMOTE_STAGE="$(ssh "${REMOTE_HOST}" mktemp -d)" \
@@ -648,7 +652,34 @@ phase_apply() {
     "${REMOTE_STAGE}" "${remote_bin}" "${remote_conf}" "${remote_unit}" "${PLUGINS}" <<'EOF'
 set -euo pipefail
 STAGE="$1"; RBIN="$2"; RCONF="$3"; RUNIT="$4"; PLUGINS_CSV="$5"
-trap 'rm -rf "${STAGE}"' EXIT
+
+# Cleanup plus datadir-swap rollback. If the deploy aborts after the old tree
+# was moved aside but before the new one passed verification, restore the last
+# known-good tree: a half-swapped or broken datadir leaves upmpdcli
+# restart-looping on "cdplugins not a directory". .old is only deleted once
+# the new tree has passed verification (SWAP_OK) - SIGKILL/power loss cannot
+# be trapped, so the recoverable copy must outlive the risky window.
+SWAP_STARTED=0
+SWAP_OK=0
+on_exit() {
+  rc=$?
+  rm -rf "${STAGE}"
+  if [[ "${SWAP_STARTED}" == 1 && -d /usr/local/share/upmpdcli.old ]]; then
+    if [[ "${SWAP_OK}" == 1 ]]; then
+      rm -rf /usr/local/share/upmpdcli.old
+    else
+      rm -rf /usr/local/share/upmpdcli
+      mv /usr/local/share/upmpdcli.old /usr/local/share/upmpdcli
+      echo "[upmpdcli] deploy failed before the new datadir was verified - previous tree restored" >&2
+    fi
+  fi
+  exit "${rc}"
+}
+trap on_exit EXIT
+# Bash skips the EXIT trap when it dies from an untrapped signal - which is
+# how an ssh drop (SIGHUP) or Ctrl-C would kill the deploy mid-swap. Convert
+# signals into a normal exit so the rollback above always runs.
+trap 'exit 1' HUP INT TERM
 
 # 1. Install missing runtime shared libraries (libmicrohttpd, jsoncpp, libmpdclient, libcurl, expat)
 apt-get update
@@ -692,12 +723,16 @@ if [[ ! -d "${DATADIR_STAGE}/usr/local/share/upmpdcli/cdplugins" ]]; then
   rm -rf "${DATADIR_STAGE}"
   exit 1
 fi
+SWAP_STARTED=1
 rm -rf /usr/local/share/upmpdcli.old
 if [[ -d /usr/local/share/upmpdcli ]]; then
   mv /usr/local/share/upmpdcli /usr/local/share/upmpdcli.old
 fi
 mv "${DATADIR_STAGE}/usr/local/share/upmpdcli" /usr/local/share/upmpdcli
-rm -rf "${DATADIR_STAGE}" /usr/local/share/upmpdcli.old
+rm -rf "${DATADIR_STAGE}"
+# NOTE: /usr/local/share/upmpdcli.old is NOT removed here - on_exit() drops it
+# only after the entry-point verification below passed (SWAP_OK=1), and
+# restores it (replacing the new tree) if this script dies or fails earlier.
 
 # 5. Create upmpdcli user and state directory
 if ! id -u upmpdcli >/dev/null 2>&1; then
@@ -719,11 +754,91 @@ for plugin in ${PLUGINS_CSV//,/ }; do
   [[ -f "/usr/local/share/upmpdcli/cdplugins/${plugin}/${plugin}-app.py" ]] \
     || { echo "plugin entry point missing: ${plugin}-app.py" >&2; exit 1; }
 done
+SWAP_OK=1   # new tree verified in place - on_exit() may now drop .old
 
 systemctl daemon-reload
 systemctl enable --now upmpdcli.service
 systemctl restart upmpdcli.service
 systemctl is-active --quiet upmpdcli.service
+
+# Post-deployment verification: `is-active` right after restart proves only
+# that systemd spawned the process - a config parse failure or missing plugin
+# shows up seconds later as a restart loop, and `--version` exercises neither
+# discovery nor HTTP nor the plugins. Probe the three things a control point
+# actually needs, over the real network:
+#   1. SSDP discovery answers an M-SEARCH with OUR MediaRenderer description
+#      (pinned to this host's own LAN IPs and to the MediaRenderer ST - the
+#      LAN hosts other renderers, one of which also listens on 49152, and
+#      upmpdcli itself announces three device uuids on that port),
+#   2. that description fetches over HTTP and really is a MediaRenderer,
+#   3. every plugin passed to --plugins has its helper process running.
+# Budget (~36s) covers RestartSec=5 plus the 20s stop timeout of the previous
+# run; the first iteration succeeding is the normal case.
+LAN_IPS="$(ip -4 -o addr show scope global \
+  | awk '{split($4,a,"/"); printf "%s%s", sep, a[1]; sep=","}')"
+probe_ok=0
+probe_msg=""
+for _ in $(seq 1 6); do
+  if probe_msg="$({
+       python3 - "${LAN_IPS}" <<'PY' || exit 1
+import socket, sys, urllib.request
+
+lan_ips = set(sys.argv[1].split(","))
+msearch = (b"M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
+           b'MAN: "ssdp:discover"\r\nMX: 2\r\nST: ssdp:all\r\n\r\n')
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(3.0)
+s.sendto(msearch, ("239.255.255.250", 1900))
+location = None
+try:
+    while location is None:
+        data, _ = s.recvfrom(4096)
+        st = loc = None
+        for line in data.split(b"\r\n"):
+            low = line.lower()
+            if low.startswith(b"st:"):
+                st = line.split(b":", 1)[1].strip().lower()
+            elif low.startswith(b"location:"):
+                loc = line.split(b":", 1)[1].strip().decode(errors="replace")
+        if st != b"urn:schemas-upnp-org:device:mediarenderer:1" or not loc:
+            continue
+        host = loc.split("/")[2].split(":")[0] if loc.startswith("http://") else ""
+        if host in lan_ips:
+            location = loc
+except socket.timeout:
+    pass
+if location is None:
+    sys.exit("no SSDP reply advertising a MediaRenderer on this host (own IPs: %s)"
+             % ",".join(sorted(lan_ips)))
+try:
+    xml = urllib.request.urlopen(location, timeout=5).read()
+except Exception as e:
+    sys.exit("description fetch failed (%s): %s" % (location, e))
+if b"MediaRenderer" not in xml:
+    sys.exit("description at %s is not a MediaRenderer" % location)
+print("discovery OK: %s (%d bytes)" % (location, len(xml)))
+PY
+       want=0; got=0
+       for p in ${PLUGINS_CSV//,/ }; do
+         want=$((want+1))
+         if pgrep -f "cdplugins/${p}/${p}-app.py" >/dev/null; then got=$((got+1)); fi
+       done
+       [[ "${got}" -eq "${want}" ]] \
+         || { echo "plugin helpers: ${got}/${want} running" >&2; exit 1; }
+       echo "plugin helpers OK: ${got}/${want}"
+     } 2>&1)"; then
+    probe_ok=1
+    break
+  fi
+  sleep 3
+done
+if [[ "${probe_ok}" != 1 ]]; then
+  echo "[upmpdcli] post-deployment verification failed: ${probe_msg}" >&2
+  systemctl status upmpdcli.service --no-pager -l --lines=20 >&2 || true
+  journalctl -u upmpdcli.service -n 30 --no-pager >&2 || true
+  exit 1
+fi
+echo "[upmpdcli] post-deployment verification OK: ${probe_msg}"
 systemctl status upmpdcli.service --no-pager -l --lines=10
 EOF
   log "Deploy complete."
@@ -742,6 +857,7 @@ case "${PHASE}" in
   verify)    phase_verify ;;
   plugins)   phase_plugins ;;
   apply)
+    verify_plugin_consistency "${CONF_FILE}"
     phase_plugins
     phase_apply
     ;;
@@ -750,6 +866,7 @@ case "${PHASE}" in
     phase_sysroot
     phase_build
     phase_verify
+    verify_plugin_consistency "${CONF_FILE}"
     phase_plugins
     phase_apply
     ;;
