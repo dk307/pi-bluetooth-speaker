@@ -1,0 +1,33 @@
+# Debian 13 (trixie) arm64 .deb pins for the upmpdcli cross-compile sysroot.
+# Format: package<TAB>version<TAB>url<TAB>sha256
+# Source: https://deb.debian.org/debian/dists/trixie/main/binary-arm64/Packages.xz
+libc6	2.41-12+deb13u5	https://deb.debian.org/debian/pool/main/g/glibc/libc6_2.41-12+deb13u5_arm64.deb	0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5
+libc6-dev	2.41-12+deb13u5	https://deb.debian.org/debian/pool/main/g/glibc/libc6-dev_2.41-12+deb13u5_arm64.deb	ff13ef61799ef4a9526a9e9568a8b91311f25f4211ea2ab1dd63028c000b0451
+libstdc++6	14.2.0-19	https://deb.debian.org/debian/pool/main/g/gcc-14/libstdc++6_14.2.0-19_arm64.deb	6669b0c52a2e7c6af9adfdabce3ff6e286065cdfbc7b85280862b5f799daebee
+libgcc-s1	14.2.0-19	https://deb.debian.org/debian/pool/main/g/gcc-14/libgcc-s1_14.2.0-19_arm64.deb	1108bc87879833d6d9a145f22a4a15cddb34e065b4b5f4b97bee586adbac2851
+zlib1g	1:1.3.dfsg+really1.3.1-1+deb13u1	https://deb.debian.org/debian/pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_arm64.deb	0e41b3d7ad8ad7fcd36dd4d61ca91a70018478fc4af652e044f4be770784ddff
+zlib1g-dev	1:1.3.dfsg+really1.3.1-1+deb13u1	https://deb.debian.org/debian/pool/main/z/zlib/zlib1g-dev_1.3.dfsg+really1.3.1-1+deb13u1_arm64.deb	b8f6740af90accda9a571ae7f3e5b0a40a83c2e9d095f4cab56b92b8ae744757
+libcurl4-openssl-dev	8.14.1-2+deb13u7	https://deb.debian.org/debian/pool/main/c/curl/libcurl4-openssl-dev_8.14.1-2+deb13u7_arm64.deb	013f0a7c3cda820a77133a7cc36e8b07d1646260c7f8dee8c93b63641b823485
+libcurl4t64	8.14.1-2+deb13u7	https://deb.debian.org/debian/pool/main/c/curl/libcurl4t64_8.14.1-2+deb13u7_arm64.deb	264718feb6d2466fff82da4dd783a1f221ae73031fbda7a9e398cc5861fd2303
+libssl-dev	3.5.9-1~deb13u1	https://deb.debian.org/debian/pool/main/o/openssl/libssl-dev_3.5.9-1~deb13u1_arm64.deb	465ce1c3fb062bdfda604213697a4edd2f2308c117c502351b6ab479623b8e21
+libssl3t64	3.5.9-1~deb13u1	https://deb.debian.org/debian/pool/main/o/openssl/libssl3t64_3.5.9-1~deb13u1_arm64.deb	18edc2b123e8e81efcc14ea5502454b4505285aa9d3325c22315e9304acb25ca
+libgnutls28-dev	3.8.9-3+deb13u4	https://deb.debian.org/debian/pool/main/g/gnutls28/libgnutls28-dev_3.8.9-3+deb13u4_arm64.deb	409dc73f83c024bccf85e4b1a754bd90a5bd7e10a0aa08e328f9051997523776
+libgnutls30t64	3.8.9-3+deb13u4	https://deb.debian.org/debian/pool/main/g/gnutls28/libgnutls30t64_3.8.9-3+deb13u4_arm64.deb	337ef41ab360015d051d6a07f85f8aa6706b35712e3dea23157eba9c902196e2
+nettle-dev	3.10.1-1	https://deb.debian.org/debian/pool/main/n/nettle/nettle-dev_3.10.1-1_arm64.deb	4786f95ed545c9e69ad54268f41e0c4c57524f2ef6c0df9c39041d7efe4899f7
+libnettle8t64	3.10.1-1	https://deb.debian.org/debian/pool/main/n/nettle/libnettle8t64_3.10.1-1_arm64.deb	16107ce5a7b522da021fa8aba42d42af9c5e90ddabfcda3710aff6ea95808ee0
+libhogweed6t64	3.10.1-1	https://deb.debian.org/debian/pool/main/n/nettle/libhogweed6t64_3.10.1-1_arm64.deb	cb92d5a51c4fd6c7b7cbb62aaa60c7af830d0bea5b410fb1f47ee685e26944d1
+libtasn1-6-dev	4.20.0-2+deb13u1	https://deb.debian.org/debian/pool/main/libt/libtasn1-6/libtasn1-6-dev_4.20.0-2+deb13u1_arm64.deb	d83948124f19b06583d7d6deb8c059c120967148c486b16f49cfec074d35f94c
+libtasn1-6	4.20.0-2+deb13u1	https://deb.debian.org/debian/pool/main/libt/libtasn1-6/libtasn1-6_4.20.0-2+deb13u1_arm64.deb	e421da949cd26245f24c594265d6a01900b5e060e80793f68b977f7bfaa009ef
+libidn2-dev	2.3.8-2	https://deb.debian.org/debian/pool/main/libi/libidn2/libidn2-dev_2.3.8-2_arm64.deb	c15483eaf07bdb7d1b84a263d5fce7cf27e4476b3c9fc74cb40ce4b388d3ed10
+libidn2-0	2.3.8-2	https://deb.debian.org/debian/pool/main/libi/libidn2/libidn2-0_2.3.8-2_arm64.deb	d2e5cef812f15db1eeb35f0a193158ee102a9e94284036c0e293521f2761d2d7
+libp11-kit-dev	0.25.5-3	https://deb.debian.org/debian/pool/main/p/p11-kit/libp11-kit-dev_0.25.5-3_arm64.deb	dfa60658ea83b7e558bf019152ddd9563d96e2fce24d2385158fe10987be38e7
+libp11-kit0	0.25.5-3	https://deb.debian.org/debian/pool/main/p/p11-kit/libp11-kit0_0.25.5-3_arm64.deb	78bfc746e68a5217e845f488f69100ed89d10c8886fbd3ffce937acb6a7d88fb
+libexpat1-dev	2.9.0-1~deb13u1	https://deb.debian.org/debian/pool/main/e/expat/libexpat1-dev_2.9.0-1~deb13u1_arm64.deb	d8bc76e2628931aff14bebc69fcfdc1597e0f467db56a3cabb98ce544c6dea75
+libexpat1	2.9.0-1~deb13u1	https://deb.debian.org/debian/pool/main/e/expat/libexpat1_2.9.0-1~deb13u1_arm64.deb	d9e1c50fcdad079fe16d77f1578adcc763be1bf7f2da7fa8adca7010b0c84c83
+libmicrohttpd-dev	1.0.1-4	https://deb.debian.org/debian/pool/main/libm/libmicrohttpd/libmicrohttpd-dev_1.0.1-4_arm64.deb	e974f11da9f2c65c8ee3cfa5b5f0aa978def015618e8380f6f79a5739555677d
+libmicrohttpd12t64	1.0.1-4	https://deb.debian.org/debian/pool/main/libm/libmicrohttpd/libmicrohttpd12t64_1.0.1-4_arm64.deb	c6822d190185155f25eec4ab42613b47d68ee76811415c563e88ce3a35fcf179
+libjsoncpp-dev	1.9.6-3	https://deb.debian.org/debian/pool/main/libj/libjsoncpp/libjsoncpp-dev_1.9.6-3_arm64.deb	f5fe546a82403efe73828a85f3bd28dfcfc25c372c7d9907f8e303e097944398
+libjsoncpp26	1.9.6-3	https://deb.debian.org/debian/pool/main/libj/libjsoncpp/libjsoncpp26_1.9.6-3_arm64.deb	346da1614a66ae07549243f2abf1dc5fdcc590a4ccb408458b5ea7ef7997477d
+libmpdclient-dev	2.22-1.1+b1	https://deb.debian.org/debian/pool/main/libm/libmpdclient/libmpdclient-dev_2.22-1.1+b1_arm64.deb	a4c391f51acb1e1a12e922ce281163a1107aa125156990d924566e876bcad0fc
+libmpdclient2t64	2.22-1.1+b1	https://deb.debian.org/debian/pool/main/libm/libmpdclient/libmpdclient2t64_2.22-1.1+b1_arm64.deb	bb7c3c48fe5eb0073b5e0674d0bf1213775eb0b4fb64a5a94b8ef40c4922a035
+
