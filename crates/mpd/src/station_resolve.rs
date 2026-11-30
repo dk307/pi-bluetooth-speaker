@@ -83,6 +83,27 @@ pub fn split_station_label(label: &str) -> (Box<str>, Option<Box<str>>) {
 /// assert_eq!(host_display("https://stream.zeno.fm/abc").as_ref(), "stream.zeno.fm");
 /// assert_eq!(host_display("http://u@h.example:8000/x").as_ref(), "h.example");
 /// ```
+/// Returns `true` when `value` is an absolute URL with a valid URI scheme.
+///
+/// M3U `#EXTINF` titles are occasionally URLs themselves; such a title must
+/// never be rendered verbatim in the UI. Detection stays on the domain type so
+/// every caller shares the same rule.
+#[must_use]
+pub fn is_url_like(value: &str) -> bool {
+    let Some((scheme, rest)) = value.trim().split_once("://") else {
+        return false;
+    };
+    !scheme.is_empty()
+        && !rest.is_empty()
+        && scheme.chars().enumerate().all(|(i, c)| {
+            if i == 0 {
+                c.is_ascii_alphabetic()
+            } else {
+                c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')
+            }
+        })
+}
+
 #[must_use]
 pub fn host_display(url: &str) -> Box<str> {
     let after_scheme = match url.find("://") {

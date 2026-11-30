@@ -7,7 +7,8 @@
 //!
 //! * `index.json` — ordered JSON array of `{url, display_name, name_source,
 //!   art_file}` records (oldest first; FIFO eviction past capacity).
-//! * `art-<fnv1a64-hex>.img` — raw logo blob for one stream URL.
+//! * `art-<url-hash>-<content-hash>.img` — raw logo blob (content-addressed
+//!   per URL so a re-put never overwrites the committed art).
 //!
 //! All writes are atomic (temp file + `rename`); a corrupt or missing index
 //! degrades to an empty cache instead of failing (`M-PANIC-ON-BUG`).
@@ -192,6 +193,9 @@ impl StationCache {
             .iter()
             .find(|r| r.url.as_ref() == url)
             .and_then(|r| r.art_file.clone());
+        // A same-URL refresh writes a fresh content-addressed blob; the old
+        // one must be removed only after the new index is durable.
+        let superseded_art = existing_art.clone();
         let StationIdentity {
             display_name,
             image_bytes,
@@ -213,6 +217,7 @@ impl StationCache {
             _ => existing_art,
         };
 
+        let committed_art = art_file.clone();
         let mut updated = snapshot;
         if let Some(pos) = updated.iter().position(|r| r.url.as_ref() == url) {
             updated.remove(pos);
@@ -227,6 +232,11 @@ impl StationCache {
         // would leave the old on-disk index pointing at removed blobs if the
         // index write fails, silently losing art on the next boot.
         let mut evicted_blobs: Vec<Box<str>> = Vec::new();
+        if let Some(old) = superseded_art
+            && Some(old.as_ref()) != committed_art.as_deref()
+        {
+            evicted_blobs.push(old);
+        }
         while updated.len() > self.capacity.get() {
             let Some(evicted) = updated.pop_front() else {
                 break;
@@ -294,14 +304,20 @@ impl StationCache {
         Ok(())
     }
 
-    /// Writes logo bytes to `art-<fnv1a64(url)>.img` atomically and returns
-    /// the blob filename. `None` in memory-only mode (names are cached, art
-    /// is not persisted).
+    /// Writes logo bytes to `art-<hash(url)>-<hash(bytes)>.img` atomically and
+    /// returns the blob filename. The content hash makes a re-put write a new
+    /// file instead of overwriting the one the committed index still points
+    /// at, so a failed index write cannot destroy prior art. `None` in
+    /// memory-only mode (names are cached, art is not persisted).
     fn write_blob(&self, url: &str, bytes: &[u8]) -> io::Result<Option<String>> {
         let Some(dir) = self.dir.as_ref() else {
             return Ok(None);
         };
-        let file = format!("art-{:016x}.img", fnv1a64(url));
+        let file = format!(
+            "art-{:016x}-{:016x}.img",
+            fnv1a64(url.as_bytes()),
+            fnv1a64(bytes)
+        );
         let tmp = dir.join(format!("{file}{BLOB_TMP_SUFFIX}"));
         fs::write(&tmp, bytes)?;
         fs::rename(&tmp, dir.join(&file))?;
@@ -312,9 +328,9 @@ impl StationCache {
 /// FNV-1a 64-bit hash — a tiny, dependency-free, deterministic blob name.
 /// Collisions across ≤1024 URLs are astronomically unlikely (~2^-14 per put)
 /// and only ever affect art bytes, never names (keyed by URL in the index).
-fn fnv1a64(data: &str) -> u64 {
+fn fnv1a64(data: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in data.as_bytes() {
+    for byte in data {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_01b3);
     }

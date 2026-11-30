@@ -1558,8 +1558,14 @@ impl MpdDevice {
                     Ok(songs
                         .into_iter()
                         .enumerate()
-                        .map(|(idx, song)| {
-                            let index = u32::try_from(idx).unwrap_or(u32::MAX);
+                        .filter_map(|(idx, song)| {
+                            let Ok(index) = u32::try_from(idx) else {
+                                tracing::warn!(
+                                    index = idx,
+                                    "Playlist entry index exceeds u32; skipping"
+                                );
+                                return None;
+                            };
                             // Live radio entries report `duration: 0.000`; treat
                             // zero/absent as "unknown" (None), not a real length.
                             let duration = song.duration.filter(|d| !d.is_zero());
@@ -1571,7 +1577,7 @@ impl MpdDevice {
                                 .or_else(|| song.tags.get(&Tag::Title))
                                 .and_then(|values| values.first())
                                 .cloned();
-                            PlaylistEntry::new(song.url, title, duration, index)
+                            Some(PlaylistEntry::new(song.url, title, duration, index))
                         })
                         .collect())
                 })
@@ -1604,13 +1610,14 @@ impl MpdDevice {
             // Index validation only when entries were configured; an unconfigured
             // (listed but unread) playlist cannot be range-checked faithfully.
             if let Some(entries) = g.playlist_entries.get(name.as_str())
-                && usize::try_from(index).unwrap_or(usize::MAX) >= entries.len()
+                && !usize::try_from(index).is_ok_and(|i| i < entries.len())
             {
                 return Err(MpdError::command_failed("play", "Bad song index"));
             }
         }
         let load_name = name.as_str().to_owned();
-        let position = usize::try_from(index).unwrap_or(usize::MAX);
+        let position = usize::try_from(index)
+            .map_err(|e| MpdError::protocol_error(format!("playlist index out of range: {e}")))?;
         self.exec_simple(
             "playlist",
             true,

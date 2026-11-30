@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use speaker_mpd::{
     ArtSource, StationCache, StationIdentity, StationManifest, StationNameSource,
-    StreamArtResolver, StreamArtResult, host_display, parse_radio_browser_by_url,
+    StreamArtResolver, StreamArtResult, host_display, is_url_like, parse_radio_browser_by_url,
     split_station_label, unescape_regex_literal,
 };
 
@@ -56,6 +56,29 @@ fn host_display_strips_scheme_path_userinfo_port_and_www() {
     ];
     for (url, expected) in cases {
         assert_eq!(host_display(url).as_ref(), expected, "url = {url}");
+    }
+}
+
+#[test]
+fn url_like_extinf_titles_are_detected_for_fallback() {
+    for url in [
+        "http://stream.example/live",
+        "HTTPS://Stream.Example/x",
+        "icecast://radio.example/live",
+        "mms://media.example/stream",
+        " https://stream.example/live ",
+    ] {
+        assert!(is_url_like(url), "url = {url}");
+    }
+    for label in [
+        "SomaFM Groove Salad",
+        "Radio Paradise (FLAC)",
+        "example.com",
+        "https://",
+        "://missing-scheme",
+        "",
+    ] {
+        assert!(!is_url_like(label), "label = {label}");
     }
 }
 
@@ -445,6 +468,48 @@ fn split_station_label_moves_technical_info_out_of_the_name() {
         assert_eq!(&*got_name, name, "label {label}");
         assert_eq!(got_info.as_deref(), info, "label {label}");
     }
+}
+
+#[test]
+fn a_failed_index_write_keeps_the_previous_art_for_a_refreshed_url() {
+    let dir = TempDir::new("overwrite-rollback");
+    let cache = StationCache::at_with_capacity(dir.path(), NonZeroUsize::new(4).expect("4"))
+        .expect("cache");
+    let url = "http://example.invalid/station";
+    let identity = |bytes: Vec<u8>| StationIdentity {
+        display_name: "Station".into(),
+        image_bytes: Some(bytes),
+        name_source: StationNameSource::RadioBrowser,
+    };
+
+    cache.put(url, identity(vec![1, 2, 3])).expect("first put");
+    // Block the atomic index rename for the refresh.
+    fs::create_dir(dir.path().join("index.json.tmp")).expect("blocked temp path");
+    assert!(
+        cache.put(url, identity(vec![9, 8, 7])).is_err(),
+        "the refresh's index write must fail"
+    );
+
+    let cached = cache.get(url).expect("the old index entry stays in memory");
+    assert_eq!(
+        cached.image_bytes.as_deref(),
+        Some([1, 2, 3].as_slice()),
+        "a failed index write must not replace the committed art"
+    );
+    let blobs = fs::read_dir(dir.path())
+        .expect("read dir")
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with("art-"))
+        .filter_map(|e| fs::read(e.path()).ok())
+        .collect::<Vec<_>>();
+    assert!(
+        blobs.iter().any(|bytes| bytes.as_slice() == [1, 2, 3]),
+        "the committed blob must survive on disk"
+    );
+    assert!(
+        blobs.iter().any(|bytes| bytes.as_slice() == [9, 8, 7]),
+        "the freshly written blob is harmless orphaned garbage until the index commits"
+    );
 }
 
 #[test]

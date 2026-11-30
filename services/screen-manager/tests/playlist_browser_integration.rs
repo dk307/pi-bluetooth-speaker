@@ -1418,3 +1418,168 @@ fn worker_resolves_thumbnails_through_the_resolver_waterfall() {
     running.store(false, Ordering::Relaxed);
     join_worker(Ok(handle), "playlist-browser");
 }
+
+#[test]
+fn worker_never_renders_url_shaped_extinf_titles() {
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        mock,
+        resolver,
+        cache,
+        _dir,
+        ..
+    } = mocked_worker("playlist-worker-url-title");
+
+    let name = PlaylistName::new(BOLLYWOOD).expect("name");
+    mock.set_playlist_entries(
+        &name,
+        vec![PlaylistEntry::new(
+            STREAM_URL,
+            Some("http://stream.example/live"),
+            None,
+            0,
+        )],
+    );
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 1,
+        name: BOLLYWOOD.into(),
+        display_name: "Bollywood".into(),
+    });
+    let opened = await_publish(&shared, |u| u.stations.is_some()).expect("stations publish");
+    let (_, stations) = opened.stations.expect("stations");
+    assert_eq!(
+        stations[0].name.as_str(),
+        "stream.zeno.fm",
+        "an EXTINF title that is a URL must take the hostname fallback"
+    );
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}
+
+#[test]
+fn worker_highlights_the_station_mpd_reports_as_playing() {
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        mock,
+        resolver,
+        cache,
+        _dir,
+        ..
+    } = mocked_worker("playlist-worker-playing-highlight");
+
+    mock.set_track(
+        Some(speaker_mpd::MpdTrack {
+            file: STREAM_URL.into(),
+            title: None,
+            artist: None,
+            album: None,
+            station_name: None,
+            duration: None,
+        }),
+        None,
+        None,
+    );
+    mock.set_playlist_entries(
+        &PlaylistName::new(BOLLYWOOD).expect("name"),
+        vec![
+            PlaylistEntry::new("http://other.example/live", Some("Other"), None, 0),
+            PlaylistEntry::new(STREAM_URL, Some("Hits Of Bollywood"), None, 1),
+        ],
+    );
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 1,
+        name: BOLLYWOOD.into(),
+        display_name: "Bollywood".into(),
+    });
+    let opened = await_publish(&shared, |u| u.stations.is_some()).expect("stations publish");
+    assert_eq!(
+        opened.playing,
+        Some((BOLLYWOOD.to_string(), 1)),
+        "the playing row is discovered from MpdStatus.current_track.file"
+    );
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}
+
+#[test]
+fn worker_retries_art_for_a_cached_name_only_station() {
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        resolver,
+        resolver_mock,
+        cache,
+        _dir,
+        ..
+    } = mocked_worker("playlist-worker-art-retry");
+
+    cache
+        .put(
+            STREAM_URL,
+            StationIdentity {
+                display_name: "Hits Of Bollywood".into(),
+                image_bytes: None,
+                name_source: StationNameSource::RadioBrowser,
+            },
+        )
+        .expect("seed name-only cache entry");
+    resolver_mock.set_station_lookup("Hits Of Bollywood", minimal_png_bytes());
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::ResolveThumbs {
+        generation: 1,
+        entries: vec![PlaylistEntry::new(
+            STREAM_URL,
+            Option::<&str>::None,
+            None,
+            0,
+        )],
+    });
+    let published = await_publish(&shared, |u| !u.images.is_empty())
+        .expect("a cached name-only station must retry its logo");
+    assert_eq!(published.images[0].0, 0);
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}

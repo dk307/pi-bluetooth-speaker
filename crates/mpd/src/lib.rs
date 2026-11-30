@@ -20,7 +20,7 @@ pub use station_cache::{DEFAULT_STATION_CACHE_CAPACITY, DEFAULT_STATION_CACHE_DI
 #[cfg(feature = "stream-art")]
 #[doc(inline)]
 pub use station_resolve::{
-    StationIdentity, StationNameSource, host_display, parse_radio_browser_by_url,
+    StationIdentity, StationNameSource, host_display, is_url_like, parse_radio_browser_by_url,
     split_station_label, unescape_regex_literal,
 };
 #[cfg(feature = "stream-art")]

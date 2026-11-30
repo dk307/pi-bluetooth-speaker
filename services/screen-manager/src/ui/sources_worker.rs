@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use speaker_mpd::{
-    DEFAULT_STATION_CACHE_DIR, DEFAULT_STATIONS_MANIFEST_PATH, MpdArtKey, MpdDevice,
-    MpdPlaybackState, MpdStatus, StationCache, StationManifest, StationNameSource,
-    StreamArtResolver,
+    DEFAULT_STATION_CACHE_CAPACITY, DEFAULT_STATION_CACHE_DIR, DEFAULT_STATIONS_MANIFEST_PATH,
+    MpdArtKey, MpdDevice, MpdPlaybackState, MpdStatus, StationCache, StationManifest,
+    StationNameSource, StreamArtResolver,
 };
 use zbus::{Connection, Proxy};
 
@@ -28,8 +28,10 @@ const AUDIO_SOURCES_PATH: &str = "/org/speaker/sources";
 const AUDIO_SOURCES_IFACE: &str = "org.speaker.AudioSources1";
 
 const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Single source of truth with `StationCache::at`: the in-memory fallback
+/// holds the same number of entries as the on-disk cache.
 const CACHE_CAPACITY: std::num::NonZeroUsize =
-    std::num::NonZeroUsize::new(100).expect("100 is non-zero");
+    std::num::NonZeroUsize::new(DEFAULT_STATION_CACHE_CAPACITY).unwrap();
 const PLAYING_POSITION_TICK: Duration = Duration::from_secs(1);
 const DBUS_CALL_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -999,12 +1001,16 @@ async fn run_playlist_worker(
                             let station_rows: Vec<crate::ui::StationRow> = entries
                                 .iter()
                                 .enumerate()
-                                .map(|(idx, e)| {
+                                .filter_map(|(idx, e)| {
                                     // EXTINF title > cached identity > URI,
                                     // then split the trailing "(FLAC)" /
                                     // "(ICY MP3)" info out of the displayed
-                                    // name into the row's subtitle.
-                                    let resolved_name: String = e.title().map_or_else(
+                                    // name into the row's subtitle. A title
+                                    // that is itself a URL is NOT a human
+                                    // label, so it takes the identity
+                                    // waterfall just like a missing title.
+                                    let title = e.title().filter(|t| !speaker_mpd::is_url_like(t));
+                                    let resolved_name: String = title.map_or_else(
                                         || {
                                             if let Some(cached) = cache.get(e.uri()) {
                                                 cached.display_name.to_string()
@@ -1019,23 +1025,45 @@ async fn run_playlist_worker(
                                     );
                                     let (name, info) =
                                         speaker_mpd::split_station_label(&resolved_name);
-                                    crate::ui::StationRow {
+                                    let Ok(index) = i32::try_from(idx) else {
+                                        tracing::warn!(
+                                            index = idx,
+                                            "Playlist row index exceeds i32; skipping"
+                                        );
+                                        return None;
+                                    };
+                                    Some(crate::ui::StationRow {
                                         name: slint::SharedString::from(name.as_ref()),
                                         subtitle: slint::SharedString::from(
                                             info.as_deref().unwrap_or(""),
                                         ),
                                         art: None,
                                         is_playing: false,
-                                        index: i32::try_from(idx).unwrap_or(0),
-                                    }
+                                        index,
+                                    })
                                 })
                                 .collect();
+                            // Highlight the station that is actually playing
+                            // (MpdStatus.current_track.file), if MPD reports
+                            // one. A status hiccup must not fail the browse.
+                            let playing_uri = device
+                                .read_status()
+                                .await
+                                .ok()
+                                .and_then(|status| status.current_track)
+                                .map(|track| track.file.into_string());
+                            let playing = playing_uri
+                                .as_deref()
+                                .and_then(|uri| entries.iter().position(|e| e.uri() == uri))
+                                .and_then(|idx| u32::try_from(idx).ok())
+                                .map(|idx| (name.clone(), idx));
                             publish_playlist(
                                 &shared,
                                 crate::ui::PlaylistSharedUpdate {
                                     generation,
                                     stations: Some((name.clone(), station_rows)),
                                     status: crate::ui::BrowseStatus::Ready,
+                                    playing,
                                     ..Default::default()
                                 },
                             );
@@ -1163,27 +1191,54 @@ async fn resolve_station_thumbnails_batch(
     for (idx, entry) in entries.into_iter().enumerate() {
         // Extract owned URL before spawning task to avoid lifetime issues
         let url: String = entry.uri().to_string();
-        let entry_title = entry.title().map(Box::<str>::from);
+        // A URL masquerading as an EXTINF title is not a human label: treat
+        // it as absent so the resolved identity is published to the row.
+        let entry_title = entry
+            .title()
+            .filter(|t| !speaker_mpd::is_url_like(t))
+            .map(Box::<str>::from);
         let resolver = resolver.clone();
         let cache = Arc::clone(&cache);
         let shared = Arc::clone(&shared);
         let handle = tokio::spawn(async move {
-            // Check cache first
+            // Cache hit with art: publish the decoded logo immediately.
+            // Cache hit with a name only: retry art through the waterfall.
+            // A transient logo failure must not be permanent just because it
+            // was recorded as `image_bytes: None` on a previous browse.
             if let Some(cached) = cache.get(&url) {
-                let art = if let Some(bytes) = cached.image_bytes {
-                    decode_cover_image(bytes).await
-                } else {
-                    None
-                };
-                if let Some((buf, _seed)) = art {
-                    publish_playlist(
-                        &shared,
-                        crate::ui::PlaylistSharedUpdate {
-                            generation,
-                            images: vec![(idx, buf)],
-                            ..Default::default()
-                        },
-                    );
+                if let Some(bytes) = cached.image_bytes.clone() {
+                    if let Some((buf, _seed)) = decode_cover_image(bytes).await {
+                        publish_playlist(
+                            &shared,
+                            crate::ui::PlaylistSharedUpdate {
+                                generation,
+                                images: vec![(idx, buf)],
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    return;
+                }
+                let art_name = entry_title
+                    .as_deref()
+                    .unwrap_or(cached.display_name.as_ref());
+                let art = resolver.resolve_art_for_url(&url, Some(art_name)).await;
+                if let Some(bytes) = art.image_bytes.clone() {
+                    if let Some((buf, _seed)) = decode_cover_image(bytes.clone()).await {
+                        publish_playlist(
+                            &shared,
+                            crate::ui::PlaylistSharedUpdate {
+                                generation,
+                                images: vec![(idx, buf)],
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    let mut refreshed = cached;
+                    refreshed.image_bytes = Some(bytes);
+                    if let Err(e) = cache.put(&url, refreshed) {
+                        tracing::warn!(error = %e, url = %url, "Failed to cache retried station art");
+                    }
                 }
                 return;
             }
@@ -1202,7 +1257,9 @@ async fn resolve_station_thumbnails_batch(
             if let Some(bytes) = art.image_bytes.clone() {
                 identity_to_cache.image_bytes = Some(bytes);
             }
-            let _ = cache.put(&url, identity_to_cache);
+            if let Err(e) = cache.put(&url, identity_to_cache) {
+                tracing::warn!(error = %e, url = %url, "Failed to cache station identity");
+            }
 
             // A titleless row started with the hostname; replace it with the
             // resolved human name in the same delta as its thumbnail.
