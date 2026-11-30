@@ -265,6 +265,85 @@ fn a_successful_play_clears_a_pending_failure_in_the_same_drain() {
 }
 
 #[test]
+fn non_close_deltas_never_close_the_browser_in_one_drain() {
+    let generation = 9;
+    let mut pending = PlaylistSharedUpdate {
+        generation,
+        status: BrowseStatus::Loading,
+        ..Default::default()
+    };
+    merge_playlist_update(
+        &mut pending,
+        PlaylistSharedUpdate {
+            generation,
+            stations: Some((BOLLYWOOD.into(), vec![station("A", 0)])),
+            status: BrowseStatus::Ready,
+            ..Default::default()
+        },
+    );
+    merge_playlist_update(
+        &mut pending,
+        PlaylistSharedUpdate {
+            generation,
+            images: vec![(0, CoverPixelBuffer::new(2, 2))],
+            ..Default::default()
+        },
+    );
+    assert!(
+        !pending.close_browser,
+        "rows and art are not a confirmed play"
+    );
+
+    let shell = shell_with_window();
+    shell.wire_playlist_commands(&PlaylistCommandQueue::new());
+    let w = shell.window();
+    w.invoke_open_playlist_browser();
+    shell.apply_playlist(pending);
+    assert!(
+        w.get_playlist_browser_is_open(),
+        "browsing must not be closed by a merged Loading/Ready/art delta"
+    );
+
+    // A failed play is never a close signal either.
+    let mut pending = PlaylistSharedUpdate {
+        generation,
+        ..Default::default()
+    };
+    merge_playlist_update(
+        &mut pending,
+        PlaylistSharedUpdate {
+            generation,
+            status: BrowseStatus::Error,
+            error_text: Some("MPD connection lost".into()),
+            ..Default::default()
+        },
+    );
+    assert!(!pending.close_browser, "failed play keeps the browser open");
+}
+
+#[test]
+fn a_later_failure_cannot_reopen_a_confirmed_successful_play() {
+    let generation = 11;
+    let mut pending = PlaylistSharedUpdate {
+        generation,
+        close_browser: true,
+        ..Default::default()
+    };
+    merge_playlist_update(
+        &mut pending,
+        PlaylistSharedUpdate {
+            generation,
+            status: BrowseStatus::Error,
+            error_text: Some("late failure".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(pending.status, BrowseStatus::Idle);
+    assert_eq!(pending.error_text, None);
+    assert!(pending.close_browser);
+}
+
+#[test]
 fn merging_a_new_generation_discards_pending_deltas() {
     let mut pending = PlaylistSharedUpdate {
         generation: 1,
@@ -1638,6 +1717,59 @@ fn worker_retries_art_for_a_cached_name_only_station() {
     });
     let published = await_publish(&shared, |u| !u.images.is_empty())
         .expect("a cached name-only station must retry its logo");
+    assert_eq!(published.images[0].0, 0);
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}
+
+#[test]
+fn worker_publishes_the_favicon_resolved_during_identity_lookup() {
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        mock,
+        resolver,
+        resolver_mock,
+        cache,
+        _dir,
+        ..
+    } = mocked_worker("playlist-worker-identity-favicon");
+
+    // Radio-Browser by-URL returns a name AND a favicon in one call; the
+    // separate by-name logo lookup has no entry in this scenario.
+    resolver_mock.set_station_by_url(
+        STREAM_URL,
+        StationIdentity {
+            display_name: "Hits Of Bollywood".into(),
+            image_bytes: Some(minimal_png_bytes()),
+            name_source: StationNameSource::RadioBrowser,
+        },
+    );
+    mock.set_playlist_entries(
+        &PlaylistName::new(BOLLYWOOD).expect("name"),
+        vec![PlaylistEntry::new(STREAM_URL, None::<&str>, None, 0)],
+    );
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 1,
+        name: BOLLYWOOD.into(),
+        display_name: "Bollywood".into(),
+    });
+    let published = await_publish(&shared, |u| !u.images.is_empty())
+        .expect("identity favicon must be published on the first browse");
     assert_eq!(published.images[0].0, 0);
 
     running.store(false, Ordering::Relaxed);

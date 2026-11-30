@@ -162,6 +162,12 @@ async fn mock_backend_fails_symmetrically_for_unknown_playlists_and_indexes() {
     assert!(load_err.is_command_failed());
     assert!(load_err.to_string().contains("No such playlist"));
 
+    // A listed playlist without configured entries is empty: every index is
+    // out of range, just like on real MPD (mock fidelity).
+    let empty_err = mpd.play_playlist_at(&known, 0).await.unwrap_err();
+    assert!(empty_err.is_command_failed());
+    assert!(empty_err.to_string().contains("Bad song index"));
+
     // With one configured entry, index 1 is out of range (`Bad song index`)
     // while index 0 succeeds and is recorded as the replace sequence.
     mock.set_playlist_entries(

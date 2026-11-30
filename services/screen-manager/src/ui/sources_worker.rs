@@ -1228,10 +1228,19 @@ async fn resolve_station_thumbnails_batch(
                 .as_deref()
                 .unwrap_or(identity.display_name.as_ref());
             let art = resolver.resolve_art_for_url(&url, Some(art_name)).await;
+            // Radio-Browser's by-URL lookup already downloads the station
+            // favicon into `identity.image_bytes`. Do not throw it away when
+            // the by-name logo lookup misses — that would show the fallback
+            // glyph on the first browse and only reveal the art on the next
+            // one (via the cache-hit path).
+            let art_bytes = art
+                .image_bytes
+                .clone()
+                .or_else(|| identity.image_bytes.clone());
 
             // Store in cache (name + optional art bytes)
             let mut identity_to_cache = identity.clone();
-            if let Some(bytes) = art.image_bytes.clone() {
+            if let Some(bytes) = art_bytes.clone() {
                 identity_to_cache.image_bytes = Some(bytes);
             }
             if let Err(e) = cache.put(&url, identity_to_cache) {
@@ -1251,8 +1260,8 @@ async fn resolve_station_thumbnails_batch(
                 ));
             }
 
-            // Publish art if resolved
-            if let Some(bytes) = art.image_bytes
+            // Publish art if resolved (by-name logo or by-URL favicon)
+            if let Some(bytes) = art_bytes
                 && let Some(buf) = decode_cover_image(bytes).await
             {
                 delta.images.push((idx, buf.0));

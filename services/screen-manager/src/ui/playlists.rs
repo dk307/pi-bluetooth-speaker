@@ -61,34 +61,37 @@ pub fn station_count_label(count: Option<usize>) -> SharedString {
 /// sibling thumbnails that finish in the same drain window. A publish with a
 /// *different* generation supersedes all pending deltas from the old browse.
 pub fn merge_playlist_update(pending: &mut PlaylistSharedUpdate, update: PlaylistSharedUpdate) {
-    if pending.generation != update.generation {
+    if pending.generation == update.generation {
+        if update.playlists.is_some() {
+            pending.playlists = update.playlists;
+        }
+        if update.stations.is_some() {
+            pending.stations = update.stations;
+        }
+        if update.status != BrowseStatus::Idle {
+            pending.status = update.status;
+        }
+        if update.error_text.is_some() {
+            pending.error_text = update.error_text;
+        }
+        // Only a confirmed successful play carries this flag. Propagating it
+        // unconditionally would close the browser on the Loading/Ready/art
+        // deltas that share the same 50 ms drain window.
+        pending.close_browser |= update.close_browser;
+        pending.images.extend(update.images);
+        pending.names.extend(update.names);
+        if update.playing.is_some() {
+            pending.playing = update.playing;
+        }
+    } else {
         *pending = update;
-        return;
     }
-    if update.playlists.is_some() {
-        pending.playlists = update.playlists;
-    }
-    if update.stations.is_some() {
-        pending.stations = update.stations;
-    }
-    if update.status != BrowseStatus::Idle {
-        pending.status = update.status;
-    }
-    if update.error_text.is_some() {
-        pending.error_text = update.error_text;
-    }
-    if update.close_browser {
-        // A successful play is terminal. A same-generation failure that had
-        // not reached the render thread yet must not survive the merge and
-        // block the close in `apply_playlist`.
+    // A successful play is terminal regardless of publish order: clear any
+    // same-generation failure still pending in the shared slot so
+    // `apply_playlist` actually closes instead of showing a stale error.
+    if pending.close_browser {
         pending.status = BrowseStatus::Idle;
         pending.error_text = None;
-    }
-    pending.close_browser = true;
-    pending.images.extend(update.images);
-    pending.names.extend(update.names);
-    if update.playing.is_some() {
-        pending.playing = update.playing;
     }
 }
 

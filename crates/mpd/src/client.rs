@@ -1607,11 +1607,11 @@ impl MpdDevice {
             if !g.playlist_exists(name.as_str()) {
                 return Err(MpdError::command_failed("load", "No such playlist"));
             }
-            // Index validation only when entries were configured; an unconfigured
-            // (listed but unread) playlist cannot be range-checked faithfully.
-            if let Some(entries) = g.playlist_entries.get(name.as_str())
-                && !usize::try_from(index).is_ok_and(|i| i < entries.len())
-            {
+            // Mock fidelity: a listed playlist with no configured entries IS
+            // an empty playlist, so every position is out of range. Skipping
+            // the check would let tests "play" a station real MPD rejects.
+            let entry_count = g.playlist_entries.get(name.as_str()).map_or(0, Vec::len);
+            if !usize::try_from(index).is_ok_and(|i| i < entry_count) {
                 return Err(MpdError::command_failed("play", "Bad song index"));
             }
         }
