@@ -54,7 +54,9 @@ struct CacheRecord {
 /// Persistent station identity + artwork cache keyed by stream URL.
 #[derive(Debug)]
 pub struct StationCache {
-    dir: PathBuf,
+    /// `None` for the process-local fallback used when the persistent cache
+    /// directory cannot be opened: names still resolve, art is not persisted.
+    dir: Option<PathBuf>,
     capacity: NonZeroUsize,
     state: Mutex<VecDeque<CacheRecord>>,
 }
@@ -90,10 +92,22 @@ impl StationCache {
         }
         let records = Self::load_index(&dir);
         Ok(Self {
-            dir,
+            dir: Some(dir),
             capacity,
             state: Mutex::new(records),
         })
+    }
+
+    /// Creates a process-local, disk-free cache for when the persistent cache
+    /// directory is unwritable. Human names still resolve and are cached for
+    /// this process; artwork is resolved fresh on every browse.
+    #[must_use]
+    pub fn in_memory(capacity: NonZeroUsize) -> Self {
+        Self {
+            dir: None,
+            capacity,
+            state: Mutex::new(VecDeque::new()),
+        }
     }
 
     /// Returns the cached [`StationIdentity`] for `url`, loading logo bytes
@@ -107,16 +121,18 @@ impl StationCache {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let record = records.iter().find(|r| r.url.as_ref() == url)?;
-        let image_bytes = record.art_file.as_deref().and_then(|file| {
-            match fs::read(self.dir.join(file)) {
-                Ok(bytes) if bytes.is_empty() => None,
-                Ok(bytes) => Some(bytes),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(e) => {
-                    tracing::warn!(error = %e, file = %file, "Failed to read cached station art blob");
-                    None
+        let image_bytes = self.dir.as_ref().and_then(|dir| {
+            record.art_file.as_deref().and_then(|file| {
+                match fs::read(dir.join(file)) {
+                    Ok(bytes) if bytes.is_empty() => None,
+                    Ok(bytes) => Some(bytes),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                    Err(e) => {
+                        tracing::warn!(error = %e, file = %file, "Failed to read cached station art blob");
+                        None
+                    }
                 }
-            }
+            })
         });
         Some(StationIdentity {
             display_name: record.display_name.clone(),
@@ -151,7 +167,7 @@ impl StationCache {
         } = identity;
         let art_file = match image_bytes {
             Some(bytes) if !bytes.is_empty() && bytes.len() <= MAX_IMAGE_BYTES => {
-                Some(Box::<str>::from(self.write_blob(url, &bytes)?))
+                self.write_blob(url, &bytes)?.map(Box::<str>::from)
             }
             Some(bytes) if !bytes.is_empty() => {
                 tracing::warn!(
@@ -180,8 +196,9 @@ impl StationCache {
                 break;
             };
             tracing::debug!(url = %evicted.url, "Evicting station cache entry");
-            if let Some(file) = evicted.art_file.as_deref()
-                && let Err(e) = fs::remove_file(self.dir.join(file))
+            if let Some(dir) = self.dir.as_ref()
+                && let Some(file) = evicted.art_file.as_deref()
+                && let Err(e) = fs::remove_file(dir.join(file))
                 && e.kind() != io::ErrorKind::NotFound
             {
                 tracing::warn!(error = %e, file = %file, "Failed to delete evicted station art blob");
@@ -222,22 +239,29 @@ impl StationCache {
 
     /// Persists `records` atomically (temp file + rename).
     fn write_index(&self, records: &VecDeque<CacheRecord>) -> io::Result<()> {
+        let Some(dir) = self.dir.as_ref() else {
+            return Ok(());
+        };
         let json = serde_json::to_vec(records)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let tmp = self.dir.join(INDEX_TMP_FILE);
+        let tmp = dir.join(INDEX_TMP_FILE);
         fs::write(&tmp, json)?;
-        fs::rename(&tmp, self.dir.join(INDEX_FILE))?;
+        fs::rename(&tmp, dir.join(INDEX_FILE))?;
         Ok(())
     }
 
     /// Writes logo bytes to `art-<fnv1a64(url)>.img` atomically and returns
-    /// the blob filename.
-    fn write_blob(&self, url: &str, bytes: &[u8]) -> io::Result<String> {
+    /// the blob filename. `None` in memory-only mode (names are cached, art
+    /// is not persisted).
+    fn write_blob(&self, url: &str, bytes: &[u8]) -> io::Result<Option<String>> {
+        let Some(dir) = self.dir.as_ref() else {
+            return Ok(None);
+        };
         let file = format!("art-{:016x}.img", fnv1a64(url));
-        let tmp = self.dir.join(format!("{file}{BLOB_TMP_SUFFIX}"));
+        let tmp = dir.join(format!("{file}{BLOB_TMP_SUFFIX}"));
         fs::write(&tmp, bytes)?;
-        fs::rename(&tmp, self.dir.join(&file))?;
-        Ok(file)
+        fs::rename(&tmp, dir.join(&file))?;
+        Ok(Some(file))
     }
 }
 

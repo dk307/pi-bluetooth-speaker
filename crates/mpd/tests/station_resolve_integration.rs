@@ -448,6 +448,41 @@ fn split_station_label_moves_technical_info_out_of_the_name() {
 }
 
 #[test]
+fn in_memory_cache_keeps_names_without_persisting_art() {
+    let cache = StationCache::in_memory(NonZeroUsize::new(2).expect("2 != 0"));
+    let url = "http://example.invalid/stream";
+    cache
+        .put(
+            url,
+            StationIdentity {
+                display_name: "Example Radio".into(),
+                image_bytes: Some(vec![1, 2, 3]),
+                name_source: StationNameSource::RadioBrowser,
+            },
+        )
+        .expect("in-memory put never touches disk");
+    let cached = cache.get(url).expect("name cached in memory");
+    assert_eq!(&*cached.display_name, "Example Radio");
+    assert!(
+        cached.image_bytes.is_none(),
+        "art is resolved fresh in the disk-free fallback"
+    );
+
+    for i in 0..3 {
+        cache
+            .put(
+                &format!("http://example.invalid/{i}"),
+                sample_identity(
+                    &format!("http://example.invalid/{i}"),
+                    StationNameSource::FallbackHost,
+                ),
+            )
+            .expect("put");
+    }
+    assert!(cache.get(url).is_none(), "oldest entry evicted at capacity");
+}
+
+#[test]
 fn station_cache_creates_nested_directories_and_defaults_capacity() {
     let tmp = TempDir::new("nested");
     let nested = tmp.path().join("a/b/c");

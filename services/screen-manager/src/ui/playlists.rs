@@ -53,6 +53,34 @@ pub fn station_count_label(count: Option<usize>) -> SharedString {
     })
 }
 
+/// Merges a worker publish into the one pending render-thread delta.
+///
+/// The shared slot is drained by a 50 ms timer, so several publishes can land
+/// before the shell sees any of them. Replacing the slot would drop the
+/// station `Ready` rows when a fast thumbnail publish follows, and would drop
+/// sibling thumbnails that finish in the same drain window. A publish with a
+/// *different* generation supersedes all pending deltas from the old browse.
+pub fn merge_playlist_update(pending: &mut PlaylistSharedUpdate, update: PlaylistSharedUpdate) {
+    if pending.generation != update.generation {
+        *pending = update;
+        return;
+    }
+    if update.playlists.is_some() {
+        pending.playlists = update.playlists;
+    }
+    if update.stations.is_some() {
+        pending.stations = update.stations;
+    }
+    if update.status != BrowseStatus::Idle {
+        pending.status = update.status;
+    }
+    pending.images.extend(update.images);
+    pending.names.extend(update.names);
+    if update.playing.is_some() {
+        pending.playing = update.playing;
+    }
+}
+
 /// Commands sent from the render thread to the playlist worker.
 #[derive(Debug, Clone)]
 pub enum PlaylistCommand {
@@ -70,11 +98,10 @@ pub enum PlaylistCommand {
         name: String,
         index: u32,
     },
-    /// Resolve thumbnails for the stations of `name` (fire-and-forget,
-    /// incremental publishes via `images` field in shared state).
+    /// Resolve thumbnails for `entries` (fire-and-forget, incremental publishes
+    /// via `images` / `names` fields in shared state).
     ResolveThumbs {
         generation: u64,
-        name: String,
         entries: Vec<speaker_mpd::PlaylistEntry>,
     },
 }
@@ -140,6 +167,9 @@ pub struct PlaylistSharedUpdate {
     /// Uses `CoverPixelBuffer` (`SharedPixelBuffer`) which is Send+Sync for
     /// cross-thread passing; the render thread wraps it in `slint::Image`.
     pub images: Vec<(usize, CoverPixelBuffer)>,
+    /// Incremental human-name arrivals for rows that had no EXTINF title:
+    /// `(station_row_index, resolved name)`.
+    pub names: Vec<(usize, SharedString)>,
     /// Currently playing station highlight: `(playlist_name, station_index)`.
     pub playing: Option<(String, u32)>,
 }

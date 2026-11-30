@@ -65,7 +65,7 @@ pub use now_playing::{
 #[doc(inline)]
 pub use playlists::{
     BrowseStatus, PlaylistCommand, PlaylistCommandQueue, PlaylistLevel, PlaylistRow,
-    PlaylistSharedUpdate, StationRow, station_count_label,
+    PlaylistSharedUpdate, StationRow, merge_playlist_update, station_count_label,
 };
 #[doc(inline)]
 pub use shell::{AppShell, BtLinkDetails, EncoderVolumeTracker};

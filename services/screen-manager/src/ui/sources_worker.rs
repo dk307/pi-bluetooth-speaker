@@ -28,6 +28,8 @@ const AUDIO_SOURCES_PATH: &str = "/org/speaker/sources";
 const AUDIO_SOURCES_IFACE: &str = "org.speaker.AudioSources1";
 
 const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const CACHE_CAPACITY: std::num::NonZeroUsize =
+    std::num::NonZeroUsize::new(100).expect("100 is non-zero");
 const PLAYING_POSITION_TICK: Duration = Duration::from_secs(1);
 const DBUS_CALL_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -89,15 +91,14 @@ fn publish_mpd_probed_codec(shared: &Arc<Mutex<BtSharedUpdate>>, codec: Option<&
     g.mpd_probed_codec = Some(codec);
 }
 
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Owned Arc required for thread-safe ownership transfer"
-)]
-fn publish_playlist(shared: Arc<Mutex<BtSharedUpdate>>, update: crate::ui::PlaylistSharedUpdate) {
+fn publish_playlist(shared: &Arc<Mutex<BtSharedUpdate>>, update: crate::ui::PlaylistSharedUpdate) {
     let mut g = shared
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    g.playlist = Some(update);
+    let pending = g
+        .playlist
+        .get_or_insert_with(crate::ui::PlaylistSharedUpdate::default);
+    crate::ui::merge_playlist_update(pending, update);
 }
 
 fn sleep_interruptible(duration: Duration, running: &AtomicBool) {
@@ -802,11 +803,8 @@ pub fn join_worker(res: std::io::Result<std::thread::JoinHandle<()>>, label: &st
 /// Spawns the playlist browser worker thread.
 ///
 /// # Errors
-/// Returns an [`std::io::Error`] if spawning the OS thread fails.
-#[allow(
-    clippy::missing_panics_doc,
-    reason = "False positive: panics are documented in function docs"
-)]
+/// Returns an [`std::io::Error`] if the station cache cannot be opened or
+/// spawning the OS thread fails.
 pub fn spawn_playlist_worker(
     shared: Arc<Mutex<BtSharedUpdate>>,
     running: Arc<AtomicBool>,
@@ -816,24 +814,21 @@ pub fn spawn_playlist_worker(
     let (device, resolver, cache) = if mocked {
         let (device, _) = MpdDevice::new_mocked();
         let (resolver, _) = StreamArtResolver::new_mocked(StationManifest::default());
-        let cache = StationCache::at_with_capacity(
-            "/tmp/speaker-stations-test",
-            std::num::NonZeroUsize::new(100).expect("100 is non-zero"),
-        )
-        .unwrap_or_else(|_| StationCache::at("/tmp/speaker-stations-test").unwrap());
+        // Per-process directory keeps mocked sessions hermetic: a stale
+        // index.json from another run must never leak into this one.
+        let dir =
+            std::env::temp_dir().join(format!("speaker-stations-test-{}", std::process::id()));
+        let cache = StationCache::at_with_capacity(dir, CACHE_CAPACITY)?;
         (device, resolver, cache)
     } else {
         let manifest = StationManifest::load_or_default(Path::new(DEFAULT_STATIONS_MANIFEST_PATH));
         let cache = StationCache::at(DEFAULT_STATION_CACHE_DIR).unwrap_or_else(|e| {
             tracing::warn!(
                 error = %e,
-                "Failed to open station cache; using in-memory fallback"
+                path = DEFAULT_STATION_CACHE_DIR,
+                "Station cache unavailable; caching resolved names in memory only"
             );
-            StationCache::at_with_capacity(
-                "/tmp/speaker-stations-fallback",
-                std::num::NonZeroUsize::new(100).expect("100 is non-zero"),
-            )
-            .expect("fallback cache creation must succeed")
+            StationCache::in_memory(CACHE_CAPACITY)
         });
         (MpdDevice::new(), StreamArtResolver::new(manifest), cache)
     };
@@ -844,7 +839,7 @@ pub fn spawn_playlist_worker(
 ///
 /// # Errors
 /// Returns an [`std::io::Error`] if spawning the OS thread fails.
-#[allow(
+#[expect(
     clippy::needless_pass_by_value,
     reason = "Owned Arc required for thread spawn"
 )]
@@ -878,7 +873,7 @@ pub fn spawn_playlist_worker_with_resources(
 const PLAYLIST_CMD_POLL: Duration = Duration::from_millis(50);
 const THUMB_BATCH_SIZE: usize = 3;
 
-#[allow(
+#[expect(
     clippy::too_many_lines,
     reason = "Worker event loop handles all playlist commands in one function"
 )]
@@ -906,7 +901,7 @@ async fn run_playlist_worker(
                 } => {
                     generation = gen_num;
                     publish_playlist(
-                        Arc::clone(&shared),
+                        &shared,
                         crate::ui::PlaylistSharedUpdate {
                             generation,
                             status: crate::ui::BrowseStatus::Loading,
@@ -935,7 +930,7 @@ async fn run_playlist_worker(
                                 });
                             }
                             publish_playlist(
-                                Arc::clone(&shared),
+                                &shared,
                                 crate::ui::PlaylistSharedUpdate {
                                     generation,
                                     playlists: Some(rows),
@@ -947,7 +942,7 @@ async fn run_playlist_worker(
                         Err(e) => {
                             tracing::warn!(error = %e.summary(), "Failed to list playlists");
                             publish_playlist(
-                                Arc::clone(&shared),
+                                &shared,
                                 crate::ui::PlaylistSharedUpdate {
                                     generation,
                                     status: crate::ui::BrowseStatus::Error,
@@ -965,7 +960,7 @@ async fn run_playlist_worker(
                     generation = gen_num;
 
                     publish_playlist(
-                        Arc::clone(&shared),
+                        &shared,
                         crate::ui::PlaylistSharedUpdate {
                             generation,
                             status: crate::ui::BrowseStatus::Loading,
@@ -977,7 +972,7 @@ async fn run_playlist_worker(
                         Err(e) => {
                             tracing::warn!(error = %e.summary(), "Invalid playlist name");
                             publish_playlist(
-                                Arc::clone(&shared),
+                                &shared,
                                 crate::ui::PlaylistSharedUpdate {
                                     generation,
                                     status: crate::ui::BrowseStatus::Error,
@@ -1002,7 +997,10 @@ async fn run_playlist_worker(
                                             if let Some(cached) = cache.get(e.uri()) {
                                                 cached.display_name.to_string()
                                             } else {
-                                                e.uri().to_string()
+                                                // Never render the raw stream URL:
+                                                // the hostname is the first
+                                                // human-readable fallback.
+                                                speaker_mpd::host_display(e.uri()).to_string()
                                             }
                                         },
                                         ToString::to_string,
@@ -1021,7 +1019,7 @@ async fn run_playlist_worker(
                                 })
                                 .collect();
                             publish_playlist(
-                                Arc::clone(&shared),
+                                &shared,
                                 crate::ui::PlaylistSharedUpdate {
                                     generation,
                                     stations: Some((name.clone(), station_rows)),
@@ -1030,7 +1028,6 @@ async fn run_playlist_worker(
                                 },
                             );
                             // Kick off thumbnail resolution in batches.
-                            let cmds = commands.clone();
                             let resolver = resolver.clone();
                             let cache = Arc::clone(&cache);
                             let shared = Arc::clone(&shared);
@@ -1038,7 +1035,7 @@ async fn run_playlist_worker(
                             let entries = entries.clone();
                             tokio::spawn(async move {
                                 resolve_station_thumbnails_batch(
-                                    &resolver, cache, shared, &cmds, gen_num, entries,
+                                    &resolver, cache, shared, gen_num, entries,
                                 )
                                 .await;
                             });
@@ -1046,7 +1043,7 @@ async fn run_playlist_worker(
                         Err(e) => {
                             tracing::warn!(error = %e.summary(), playlist = %name, "Failed to list playlist");
                             publish_playlist(
-                                shared,
+                                &shared,
                                 crate::ui::PlaylistSharedUpdate {
                                     generation,
                                     status: crate::ui::BrowseStatus::Error,
@@ -1074,7 +1071,6 @@ async fn run_playlist_worker(
                 crate::ui::PlaylistCommand::ResolveThumbs {
                     generation: gen_num,
                     entries,
-                    ..
                 } => {
                     // Adopt the command's generation so the thumbnails this
                     // batch publishes are stamped with the browse that asked
@@ -1084,10 +1080,9 @@ async fn run_playlist_worker(
                     let resolver = resolver.clone();
                     let cache = Arc::clone(&cache);
                     let shared = Arc::clone(&shared);
-                    let cmds = commands.clone();
                     tokio::spawn(async move {
                         resolve_station_thumbnails_batch(
-                            &resolver, cache, shared, &cmds, generation, entries,
+                            &resolver, cache, shared, generation, entries,
                         )
                         .await;
                     });
@@ -1106,7 +1101,6 @@ async fn resolve_station_thumbnails_batch(
     resolver: &StreamArtResolver,
     cache: Arc<StationCache>,
     shared: Arc<Mutex<BtSharedUpdate>>,
-    _commands: &crate::ui::PlaylistCommandQueue,
     generation: u64,
     entries: Vec<speaker_mpd::PlaylistEntry>,
 ) {
@@ -1115,6 +1109,7 @@ async fn resolve_station_thumbnails_batch(
     for (idx, entry) in entries.into_iter().enumerate() {
         // Extract owned URL before spawning task to avoid lifetime issues
         let url: String = entry.uri().to_string();
+        let entry_title = entry.title().map(Box::<str>::from);
         let resolver = resolver.clone();
         let cache = Arc::clone(&cache);
         let shared = Arc::clone(&shared);
@@ -1135,25 +1130,25 @@ async fn resolve_station_thumbnails_batch(
                 };
                 if let Some((buf, _seed)) = art {
                     publish_playlist(
-                        Arc::clone(&shared),
+                        &shared,
                         crate::ui::PlaylistSharedUpdate {
                             generation,
                             images: vec![(idx, buf)],
                             ..Default::default()
                         },
                     );
-                } else {
-                    // Name cached, no art - still publish name update
-                    // (handled by the initial station_rows publish)
                 }
                 return;
             }
 
             // Cache miss: resolve identity + art
             let identity = resolver.resolve_station_identity(&url).await;
-            let art = resolver
-                .resolve_art_for_url(&url, Some(identity.display_name.as_ref()))
-                .await;
+            // Prefer the EXTINF title for name-keyed art lookups; the
+            // hostname fallback would miss station-name-indexed logos.
+            let art_name = entry_title
+                .as_deref()
+                .unwrap_or(identity.display_name.as_ref());
+            let art = resolver.resolve_art_for_url(&url, Some(art_name)).await;
 
             // Store in cache (name + optional art bytes)
             let mut identity_to_cache = identity.clone();
@@ -1162,9 +1157,17 @@ async fn resolve_station_thumbnails_batch(
             }
             let _ = cache.put(&url, identity_to_cache);
 
-            // Publish name update if it's a better name than what we had
-            if identity.name_source != StationNameSource::FallbackHost {
-                // We'd need to update the row name - for now just publish the art
+            // A titleless row started with the hostname; replace it with the
+            // resolved human name in the same delta as its thumbnail.
+            let mut delta = crate::ui::PlaylistSharedUpdate {
+                generation,
+                ..Default::default()
+            };
+            if entry_title.is_none() && identity.name_source != StationNameSource::FallbackHost {
+                delta.names.push((
+                    idx,
+                    slint::SharedString::from(identity.display_name.as_ref()),
+                ));
             }
 
             // Publish art if resolved
@@ -1175,14 +1178,10 @@ async fn resolve_station_thumbnails_batch(
                         .ok()
                         .flatten()
             {
-                publish_playlist(
-                    Arc::clone(&shared),
-                    crate::ui::PlaylistSharedUpdate {
-                        generation,
-                        images: vec![(idx, buf.0)],
-                        ..Default::default()
-                    },
-                );
+                delta.images.push((idx, buf.0));
+            }
+            if !delta.names.is_empty() || !delta.images.is_empty() {
+                publish_playlist(&shared, delta);
             }
         });
         handles.push(handle);
@@ -1190,12 +1189,21 @@ async fn resolve_station_thumbnails_batch(
         // Limit concurrency
         if handles.len() >= THUMB_BATCH_SIZE {
             for h in handles.drain(..) {
-                let _ = h.await;
+                await_thumbnail_task(h).await;
             }
         }
     }
     // Wait for remaining
     for h in handles {
-        let _ = h.await;
+        await_thumbnail_task(h).await;
+    }
+}
+
+/// Waits for one thumbnail task, re-raising worker panics (M-PANIC-ON-BUG).
+async fn await_thumbnail_task(handle: tokio::task::JoinHandle<()>) {
+    if let Err(err) = handle.await
+        && err.is_panic()
+    {
+        std::panic::resume_unwind(err.into_panic());
     }
 }

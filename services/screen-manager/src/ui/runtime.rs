@@ -276,7 +276,7 @@ impl Session {
     /// the blocking `BlueZ` connect and the initial snapshot reads off the
     /// render thread and publishes the results through the shared update
     /// channel.
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
         reason = "Session initialization handles all worker spawning and wiring"
     )]

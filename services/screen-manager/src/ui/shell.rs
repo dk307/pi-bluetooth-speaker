@@ -2861,7 +2861,7 @@ impl AppShell {
     ///
     /// Generation-based stale-result dropping mirrors the [`ArtTracker`] pattern:
     /// only the latest browse's results are applied.
-    #[allow(
+    #[expect(
         clippy::missing_panics_doc,
         reason = "False positive: panics are documented in function docs"
     )]
@@ -2930,6 +2930,17 @@ impl AppShell {
                 row.art = slint::Image::from_rgba8(buffer);
                 // A decoded thumbnail swaps the radio-glyph fallback for the art.
                 row.has_art = true;
+                rows.set_row_data(idx, row);
+            }
+        }
+
+        // Resolved identity names replace the hostname fallback on rows that
+        // had no EXTINF title (published only for those rows by the worker).
+        for (idx, name) in update.names {
+            let rows = w.get_playlist_browser_station_rows();
+            if let Some(mut row) = rows.row_data(idx) {
+                let (clean_name, _) = speaker_mpd::split_station_label(&name);
+                row.name = clean_name.as_ref().into();
                 rows.set_row_data(idx, row);
             }
         }

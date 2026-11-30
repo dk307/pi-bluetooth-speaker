@@ -14,7 +14,8 @@ use screen_manager::daemon::{BtSharedUpdate, CoverPixelBuffer, apply_shared_bt_s
 use screen_manager::ui::sources_worker::{join_worker, spawn_playlist_worker_with_resources};
 use screen_manager::ui::{
     AppShell, BrowseStatus, Framebuffer, MainWindow, PlaylistCommand, PlaylistCommandQueue,
-    PlaylistLevel, PlaylistRow, PlaylistSharedUpdate, StationRow, station_count_label,
+    PlaylistLevel, PlaylistRow, PlaylistSharedUpdate, StationRow, merge_playlist_update,
+    station_count_label,
 };
 use slint::{ComponentHandle, Model};
 use speaker_common::diag::ScopedTempDir;
@@ -181,6 +182,65 @@ fn row_defaults_are_empty_and_inactive() {
     assert!(station_row.art.is_none());
     assert!(!station_row.is_playing);
     assert_eq!(station_row.index, 0);
+}
+
+#[test]
+fn merging_playlist_publishes_accumulates_concurrent_deltas() {
+    let mut pending = PlaylistSharedUpdate {
+        generation: 7,
+        stations: Some((BOLLYWOOD.into(), vec![station("A", 0), station("B", 1)])),
+        status: BrowseStatus::Ready,
+        ..Default::default()
+    };
+    merge_playlist_update(
+        &mut pending,
+        PlaylistSharedUpdate {
+            generation: 7,
+            images: vec![(0, CoverPixelBuffer::new(2, 2))],
+            ..Default::default()
+        },
+    );
+    merge_playlist_update(
+        &mut pending,
+        PlaylistSharedUpdate {
+            generation: 7,
+            images: vec![(1, CoverPixelBuffer::new(4, 4))],
+            names: vec![(0, "Radio Paradise".into())],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        pending.status,
+        BrowseStatus::Ready,
+        "Idle deltas keep status"
+    );
+    assert!(
+        pending.stations.is_some(),
+        "thumbnail deltas keep station rows"
+    );
+    assert_eq!(pending.images.len(), 2, "sibling thumbnails both survive");
+    assert_eq!(pending.names.len(), 1);
+}
+
+#[test]
+fn merging_a_new_generation_discards_pending_deltas() {
+    let mut pending = PlaylistSharedUpdate {
+        generation: 1,
+        status: BrowseStatus::Ready,
+        images: vec![(0, CoverPixelBuffer::new(2, 2))],
+        ..Default::default()
+    };
+    merge_playlist_update(
+        &mut pending,
+        PlaylistSharedUpdate {
+            generation: 2,
+            status: BrowseStatus::Loading,
+            ..Default::default()
+        },
+    );
+    assert_eq!(pending.generation, 2);
+    assert_eq!(pending.status, BrowseStatus::Loading);
+    assert!(pending.images.is_empty(), "old-browse art must not leak");
 }
 
 #[test]
@@ -572,6 +632,27 @@ fn apply_playlist_attaches_incremental_thumbnails_to_existing_rows() {
 }
 
 #[test]
+fn apply_playlist_replaces_the_hostname_fallback_with_a_resolved_name() {
+    let shell = shell_with_window();
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 0,
+        stations: Some((BOLLYWOOD.into(), vec![station("stream.zeno.fm", 0)])),
+        status: BrowseStatus::Ready,
+        ..PlaylistSharedUpdate::default()
+    });
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 0,
+        names: vec![(0, "Radio Paradise (FLAC)".into())],
+        ..PlaylistSharedUpdate::default()
+    });
+
+    let rows = shell.window().get_playlist_browser_station_rows();
+    let row = rows.row_data(0).expect("row 0");
+    assert_eq!(row.name.as_str(), "Radio Paradise");
+    assert_eq!(row.subtitle.as_str(), "FLAC");
+}
+
+#[test]
 fn apply_playlist_highlights_only_the_playing_station() {
     let shell = shell_with_window();
     shell.apply_playlist(PlaylistSharedUpdate {
@@ -900,6 +981,74 @@ fn worker_splits_station_technical_info_into_the_subtitle() {
 }
 
 #[test]
+fn worker_never_renders_raw_urls_and_publishes_resolved_names() {
+    let playlist = "stream_art_test.m3u";
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        mock,
+        resolver,
+        resolver_mock,
+        cache,
+        ..
+    } = mocked_worker("playlist-worker-names");
+
+    mock.set_playlists(vec![
+        PlaylistSummary::new(playlist, None::<&str>).expect("summary"),
+    ]);
+    mock.set_playlist_entries(
+        &PlaylistName::new(playlist).expect("name"),
+        vec![
+            PlaylistEntry::new(STREAM_URL, None::<&str>, None, 0),
+            PlaylistEntry::new("http://other.example/stream", None::<&str>, None, 1),
+        ],
+    );
+    resolver_mock.set_station_by_url(
+        STREAM_URL,
+        StationIdentity {
+            display_name: "Radio Paradise".into(),
+            image_bytes: None,
+            name_source: StationNameSource::RadioBrowser,
+        },
+    );
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 1,
+        name: playlist.into(),
+        display_name: "Stream Art Test".into(),
+    });
+    let published = await_publish(&shared, |u| !u.names.is_empty()).expect("resolved name publish");
+    assert_eq!(published.names[0].0, 0);
+    assert_eq!(published.names[0].1.as_str(), "Radio Paradise");
+    // The merged pending delta still carries the station rows, so the shell
+    // never applies a name update against an empty list.
+    let (_, stations) = published.stations.expect("station rows kept by the merge");
+    assert_eq!(stations.len(), 2);
+    assert_eq!(stations[0].name.as_str(), "stream.zeno.fm");
+    assert_ne!(
+        stations[0].name.as_str(),
+        STREAM_URL,
+        "raw URLs never render"
+    );
+    assert_eq!(stations[1].name.as_str(), "other.example");
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}
+
+#[test]
 fn worker_reports_an_error_for_a_missing_playlist_and_ignores_bad_names() {
     let WorkerHarness {
         shared,
@@ -991,7 +1140,6 @@ fn worker_resolves_thumbnails_from_the_station_cache_hit_path() {
 
     commands.push(PlaylistCommand::ResolveThumbs {
         generation: 4,
-        name: BOLLYWOOD.into(),
         entries: vec![PlaylistEntry::new(
             STREAM_URL,
             Some("Hits Of Bollywood"),
@@ -1053,7 +1201,6 @@ fn worker_resolves_thumbnails_through_the_resolver_waterfall() {
 
     commands.push(PlaylistCommand::ResolveThumbs {
         generation: 1,
-        name: BOLLYWOOD.into(),
         entries: vec![PlaylistEntry::new(
             STREAM_URL,
             Option::<&str>::None,
