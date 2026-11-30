@@ -27,17 +27,27 @@ TimeoutStopSec=20
 # Security hardening
 NoNewPrivileges=true
 PrivateTmp=true
-# ProtectSystem=strict omitted: CAP_DAC_OVERRIDE bypasses it; rely on CAP bounding instead
+# Read-only system hierarchy: upmpdcli only writes to its own state and cache
+# dirs, which ReadWritePaths below re-opens. Note that capabilities cannot
+# substitute for this - CAP_DAC_OVERRIDE bypasses DAC permission checks, not a
+# read-only mount, so any write outside those two dirs fails with EROFS.
+ProtectSystem=strict
 ProtectHome=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 
-# Allow access to ALSA, network, plugin/icon caches, and state
-# (plugin code in /usr/local/share/upmpdcli is read-only by design)
+# Writable locations: plugin/icon caches (<cachedir>/www, created by upmpdcli
+# and the plugins) and state. Everything else - including the plugin code in
+# /usr/local/share/upmpdcli - is read-only by design. Only meaningful together
+# with ProtectSystem=strict above; on its own it grants nothing.
 ReadWritePaths=/var/lib/upmpdcli /var/cache/upmpdcli
-CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_NET_BIND_SERVICE
+# No capabilities at all: User= without AmbientCapabilities already leaves
+# CapPrm/CapEff at 0, and the bounding set is what decides whether a later unit
+# edit could hand some. upmpdcli only binds high ports (49152/49149), so it
+# needs none - not even CAP_NET_BIND_SERVICE.
+CapabilityBoundingSet=
 
 [Install]
 WantedBy=multi-user.target
