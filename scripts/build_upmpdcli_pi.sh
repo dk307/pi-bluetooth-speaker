@@ -432,53 +432,42 @@ phase_verify() {
 
 phase_plugins() {
   [[ -n "${PLUGINS}" ]] || die "No plugins specified. Use --plugins radio-browser,radio-paradise"
-  # The package map is embedded into the remote script text: ssh joins its
-  # arguments with plain spaces, so passing data as argv gets re-parsed (and
-  # executed) by the remote shell. Values are validated so the embedded
-  # literals stay inert.
   [[ "${PLUGINS}" =~ ^[A-Za-z0-9,_-]+$ ]] \
     || die "unsafe --plugins value: ${PLUGINS}"
 
-  log "Installing plugin dependencies on ${REMOTE_HOST} for: ${PLUGINS}"
-
-  # tab-separated plugin -> pip packages (single source of truth)
-  local assoc=$'declare -A PLUGIN_PIP_PKGS=(\n' k
-  for k in "${!PLUGIN_PIP_PKGS[@]}"; do
-    [[ "${PLUGIN_PIP_PKGS[${k}]}" =~ ^[A-Za-z0-9.,=+_[:space:]-]*$ ]] \
-      || die "unsafe pip package list for plugin ${k}: ${PLUGIN_PIP_PKGS[${k}]}"
-    assoc+="  ['${k}']='${PLUGIN_PIP_PKGS[${k}]}'"$'\n'
+  # Resolve the whole package map host-side and pass only two validated,
+  # space-free CSV words as argv. The remote script is a quoted heredoc, so no
+  # text derived from plugin names or the package map is ever interpolated
+  # into what runs as root on the Pi - the embedding pattern a review flagged
+  # is gone, and the remote validation loop with it.
+  local plugin plugin_pkgs pkgs_csv
+  local -a requested=() pip_pkgs=() plugin_pkg_arr=()
+  IFS=',' read -ra requested <<< "${PLUGINS}"
+  for plugin in "${requested[@]}"; do
+    plugin="$(echo "${plugin}" | xargs)"
+    [[ -z "${plugin}" ]] && continue
+    [[ -n "${PLUGIN_PIP_PKGS[${plugin}]+set}" ]] \
+      || die "unknown plugin '${plugin}'; known: ${!PLUGIN_PIP_PKGS[*]}"
+    plugin_pkgs="${PLUGIN_PIP_PKGS[${plugin}]}"
+    [[ -n "${plugin_pkgs}" ]] || continue   # empty value = self-contained plugin
+    [[ "${plugin_pkgs}" =~ ^[A-Za-z0-9.,=+_[:space:]-]+$ ]] \
+      || die "unsafe pip package list for plugin ${plugin}: ${plugin_pkgs}"
+    read -ra plugin_pkg_arr <<< "${plugin_pkgs}"
+    pip_pkgs+=("${plugin_pkg_arr[@]}")
   done
-  assoc+=')'
+  pkgs_csv="$(IFS=','; echo "${pip_pkgs[*]}")"
+  [[ -z "${pkgs_csv}" || "${pkgs_csv}" =~ ^[A-Za-z0-9.,=+_:-]+$ ]] \
+    || die "unsafe package csv: ${pkgs_csv}"
+
+  log "Installing plugin dependencies on ${REMOTE_HOST} for: ${PLUGINS}"
 
   # Plugin code runs system python3 (shebang `#!/usr/bin/env python3`), so
   # dependencies must land in the system interpreter. Trixie marks it as
   # externally managed (PEP 668), hence --break-system-packages.
-  ssh "${REMOTE_HOST}" bash -s <<EOF
+  ssh "${REMOTE_HOST}" bash -s -- "${PLUGINS}" "${pkgs_csv}" <<'EOF'
 set -euo pipefail
-${assoc}
-PLUGINS_CSV='${PLUGINS}'
-
-# Parse comma-separated plugin list
-IFS=',' read -ra PLUGIN_LIST <<< "\${PLUGINS_CSV}"
-
-# Collect pip packages (a plugin may declare an empty list: nothing to install)
-pip_pkgs=()
-for plugin in "\${PLUGIN_LIST[@]}"; do
-  plugin="\$(echo "\${plugin}" | xargs)"  # trim whitespace
-  [[ -z "\${plugin}" ]] && continue
-
-  # Key must exist; an empty value is valid and means "no third-party deps".
-  if [[ -z "\${PLUGIN_PIP_PKGS[\${plugin}]+set}" ]]; then
-    echo "[upmpdcli] Unknown plugin: \${plugin}. Known: \${!PLUGIN_PIP_PKGS[*]}" >&2
-    exit 1
-  fi
-
-  if [[ -n "\${PLUGIN_PIP_PKGS[\${plugin}]:-}" ]]; then
-    # Values may hold several packages: split on whitespace
-    read -ra plugin_pkgs <<< "\${PLUGIN_PIP_PKGS[\${plugin}]}"
-    pip_pkgs+=("\${plugin_pkgs[@]}")
-  fi
-done
+PLUGINS_CSV="$1"
+PKGS_CSV="$2"
 
 # python3-pip is required; python3 itself is a runtime dependency of the plugin
 if ! command -v pip3 >/dev/null 2>&1; then
@@ -486,12 +475,13 @@ if ! command -v pip3 >/dev/null 2>&1; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip
 fi
 
-if [[ \${#pip_pkgs[@]} -gt 0 ]]; then
-  echo "[upmpdcli] pip3 install --break-system-packages \${pip_pkgs[*]}"
-  pip3 install --no-cache-dir --break-system-packages "\${pip_pkgs[@]}" 2>&1 | tail -20
+if [[ -n "${PKGS_CSV}" ]]; then
+  IFS=',' read -ra pip_pkgs <<< "${PKGS_CSV}"
+  echo "[upmpdcli] pip3 install --break-system-packages ${pip_pkgs[*]}"
+  pip3 install --no-cache-dir --break-system-packages "${pip_pkgs[@]}" 2>&1 | tail -20
 fi
 
-echo "[upmpdcli] Plugin dependencies ready: \${PLUGINS_CSV}"
+echo "[upmpdcli] Plugin dependencies ready: ${PLUGINS_CSV}"
 EOF
   log "Plugin dependency installation complete."
 }
@@ -556,8 +546,62 @@ stage_datadir() {
   log "Staged $(tar -tzf "${tarball}" | wc -l) datadir entries -> ${tarball}"
 }
 
+# Cross-check the two sources of truth for which plugins the appliance runs:
+# --plugins decides which cdplugins/ trees survive prune_cdplugins, and the
+# conf's <name>user/<name>autostart keys decide which ones upmpdcli starts.
+# Divergence deploys "successfully" and fails at runtime - a pruned tree still
+# advertised in the device description, or a shipped tree that never runs -
+# so fail before touching the target.
+verify_plugin_consistency() {
+  local conf="$1"
+  local -a requested=()
+  local plugin
+  IFS=',' read -ra requested <<< "${PLUGINS}"
+  local -A want=()
+  for plugin in "${requested[@]}"; do
+    plugin="$(echo "${plugin}" | xargs)"
+    [[ -z "${plugin}" ]] && continue
+    want["${plugin}"]=1
+  done
+
+  # Enabled = an uncommented <name>user / <name>autostart line whose <name> is
+  # a known upstream cdplugins directory (so unrelated keys ending in "user"
+  # or "title" cannot be mistaken for plugin enablement).
+  local -A enabled=()
+  local prefix
+  while IFS= read -r line; do
+    [[ "${line}" =~ ^([A-Za-z0-9_-]+)(user|autostart)[[:space:]]*= ]] || continue
+    prefix="${BASH_REMATCH[1]}"
+    [[ -n "${PLUGIN_PIP_PKGS[${prefix}]+set}" ]] || continue
+    enabled["${prefix}"]=1
+  done < "${conf}"
+
+  for plugin in "${!enabled[@]}"; do
+    [[ -n "${want[${plugin}]+set}" ]] \
+      || die "conf ${conf} enables plugin '${plugin}' but --plugins '${PLUGINS}' prunes it: add it to --plugins or comment out its ${plugin}user/${plugin}autostart keys"
+  done
+  for plugin in "${!want[@]}"; do
+    [[ -n "${enabled[${plugin}]+set}" ]] \
+      || die "plugin '${plugin}' ships via --plugins but ${conf} never enables it (no ${plugin}user key): it would deploy but never run"
+  done
+  log "Plugin consistency OK: --plugins == conf-enabled (${PLUGINS})"
+}
+
+# sha256 must match on both ends of every scp before anything is installed.
+verify_staged_sha256() {
+  local local_path="$1" remote_path="$2" local_sha remote_sha
+  local_sha="$(sha256sum "${local_path}" | awk '{print $1}')"
+  # cut masks ssh's exit code, so treat an empty remote hash as failure.
+  remote_sha="$(ssh "${REMOTE_HOST}" "sha256sum '${remote_path}' 2>/dev/null | cut -d' ' -f1")"
+  [[ -n "${remote_sha}" ]] \
+    || die "could not hash staged file on ${REMOTE_HOST}: ${remote_path}"
+  [[ "${local_sha}" == "${remote_sha}" ]] \
+    || die "sha256 mismatch after transfer for ${remote_path}: local=${local_sha} remote=${remote_sha}"
+}
+
 phase_apply() {
   verify_binary "${BIN_PATH}"
+  verify_plugin_consistency "${CONF_FILE}"
 
   local remote_bin remote_conf remote_unit data_tarball
   REMOTE_STAGE="$(ssh "${REMOTE_HOST}" mktemp -d)" \
@@ -576,6 +620,15 @@ phase_apply() {
   scp "${CONF_FILE}" "${REMOTE_HOST}:${remote_conf}"
   scp "${UNIT_FILE}" "${REMOTE_HOST}:${remote_unit}"
   scp "${data_tarball}" "${REMOTE_HOST}:${REMOTE_STAGE}/upmpdcli-datadir.tgz"
+
+  # deploy_binaries.sh discipline: verify both ends after transfer, before any
+  # of it is installed over the running system. A truncated/corrupted scp must
+  # fail here, not land as a broken binary or config.
+  verify_staged_sha256 "${BIN_PATH}" "${remote_bin}"
+  verify_staged_sha256 "${CONF_FILE}" "${remote_conf}"
+  verify_staged_sha256 "${UNIT_FILE}" "${remote_unit}"
+  verify_staged_sha256 "${data_tarball}" "${REMOTE_STAGE}/upmpdcli-datadir.tgz"
+  log "Staged files verified (sha256 on both ends): binary, conf, unit, datadir"
 
   # Also copy private libraries from sysroot. These are MANDATORY (verify_binary
   # asserts libupnpp.so.17 is a DT_NEEDED entry): silencing a failed copy here
