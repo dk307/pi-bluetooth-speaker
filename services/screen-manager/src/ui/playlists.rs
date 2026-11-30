@@ -61,6 +61,18 @@ pub fn station_count_label(count: Option<usize>) -> SharedString {
 /// sibling thumbnails that finish in the same drain window. A publish with a
 /// *different* generation supersedes all pending deltas from the old browse.
 pub fn merge_playlist_update(pending: &mut PlaylistSharedUpdate, update: PlaylistSharedUpdate) {
+    if update.generation < pending.generation {
+        // An in-flight thumbnail batch keeps publishing under the generation
+        // that spawned it. Its late deltas must never replace the newer
+        // browse already pending for the render thread (M-PANIC-ON-BUG for
+        // signal-ordering defects).
+        tracing::debug!(
+            stale = update.generation,
+            pending = pending.generation,
+            "Dropping stale playlist publish"
+        );
+        return;
+    }
     if pending.generation == update.generation {
         if update.playlists.is_some() {
             pending.playlists = update.playlists;

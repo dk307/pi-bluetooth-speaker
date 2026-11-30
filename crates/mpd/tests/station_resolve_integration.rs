@@ -7,8 +7,8 @@ use std::num::NonZeroUsize;
 use speaker_common::diag::ScopedTempDir;
 use speaker_mpd::{
     ArtSource, StationCache, StationIdentity, StationManifest, StationNameSource,
-    StreamArtResolver, StreamArtResult, host_display, is_url_like, parse_radio_browser_by_url,
-    split_station_label, unescape_regex_literal,
+    StreamArtResolver, StreamArtResult, UNKNOWN_STATION_LABEL, host_display, is_url_like,
+    parse_radio_browser_by_url, split_station_label, unescape_regex_literal,
 };
 
 #[test]
@@ -22,8 +22,8 @@ fn host_display_strips_scheme_path_userinfo_port_and_www() {
         ("example.com/path?x=1#f", "example.com"),
         ("stream.zeno.fm", "stream.zeno.fm"),
         ("", ""),
-        ("https://", "https://"),
-        ("http://:8000/", "http://:8000/"),
+        ("https://", UNKNOWN_STATION_LABEL),
+        ("http://:8000/", UNKNOWN_STATION_LABEL),
         ("HTTPS://UPPER.example/S", "UPPER.example"),
     ];
     for (url, expected) in cases {
@@ -217,6 +217,40 @@ async fn station_name_for_url_skips_rules_without_name_match() {
     assert_eq!(
         manifest.station_name_for_url("https://other.example/x"),
         None
+    );
+}
+
+#[tokio::test]
+async fn manifest_identity_keeps_its_name_but_uses_the_by_url_favicon() {
+    let manifest = StationManifest::from_toml_str(
+        r#"
+[[station]]
+name_match = "Bollywood Hits"
+url_match = "stream\\.zeno\\.fm"
+logo = "/logos/missing.png"
+"#,
+    )
+    .expect("valid manifest");
+    let (resolver, mock) = StreamArtResolver::new_mocked(manifest);
+    // The by-URL record has a different name: only its favicon may be used.
+    mock.set_station_by_url(
+        "https://stream.zeno.fm/abc",
+        StationIdentity {
+            display_name: "Radio Browser Name".into(),
+            image_bytes: Some(vec![4, 5, 6]),
+            name_source: StationNameSource::RadioBrowser,
+        },
+    );
+
+    let identity = resolver
+        .resolve_station_identity("https://stream.zeno.fm/abc")
+        .await;
+    assert_eq!(identity.display_name.as_ref(), "Bollywood Hits");
+    assert_eq!(identity.name_source, StationNameSource::Manifest);
+    assert_eq!(
+        identity.image_bytes.as_deref(),
+        Some([4, 5, 6].as_slice()),
+        "a manifest name must not discard the by-URL favicon"
     );
 }
 

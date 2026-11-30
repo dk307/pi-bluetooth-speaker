@@ -92,17 +92,24 @@ pub fn is_url_like(value: &str) -> bool {
         })
 }
 
+/// Neutral human label for stream URIs with no displayable authority.
+///
+/// Never let a raw URL leak into a station row just because the authority is
+/// malformed (e.g. `http://:8000/`).
+pub const UNKNOWN_STATION_LABEL: &str = "Unknown station";
+
 /// Extracts a display label from a stream URL's host.
 ///
 /// Strips the scheme, path/query/fragment, userinfo, port, and a leading
-/// `www.`. IPv6 literal brackets are preserved (`[::1]`). Returns the
-/// original `url` when nothing displayable remains.
+/// `www.`. IPv6 literal brackets are preserved (`[::1]`). A malformed URI
+/// with no host yields [`UNKNOWN_STATION_LABEL`], never the raw URL.
 ///
 /// # Examples
 /// ```
 /// use speaker_mpd::host_display;
 /// assert_eq!(host_display("https://stream.zeno.fm/abc").as_ref(), "stream.zeno.fm");
 /// assert_eq!(host_display("http://u@h.example:8000/x").as_ref(), "h.example");
+/// assert_eq!(host_display("http://:8000/").as_ref(), "Unknown station");
 /// ```
 #[must_use]
 pub fn host_display(url: &str) -> Box<str> {
@@ -121,7 +128,11 @@ pub fn host_display(url: &str) -> Box<str> {
     let host = strip_port(host_port);
     let host = host.strip_prefix("www.").unwrap_or(host).trim();
     if host.is_empty() {
-        return Box::from(url);
+        return if url.trim().is_empty() {
+            Box::from("")
+        } else {
+            Box::from(UNKNOWN_STATION_LABEL)
+        };
     }
     Box::from(host)
 }

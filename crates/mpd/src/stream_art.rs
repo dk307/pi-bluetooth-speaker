@@ -668,6 +668,22 @@ impl StreamArtResolver {
         }
     }
 
+    /// Fetches only the favicon from a Radio-Browser by-URL record, leaving a
+    /// stronger name source (e.g. the offline manifest) untouched.
+    fn radio_browser_favicon(&self, url: &str) -> Option<Vec<u8>> {
+        match &*self.backend {
+            ResolverBackend::Live { agent, .. } => fetch_radio_browser_by_url(agent, url)
+                .and_then(|(_, favicon)| favicon)
+                .and_then(|favicon| fetch_image_bytes(agent, favicon.as_ref())),
+            ResolverBackend::Mock(mock) => mock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .station_by_url
+                .get(url)
+                .and_then(|identity| identity.image_bytes.clone()),
+        }
+    }
+
     fn resolve_station_identity_blocking(&self, url: &str) -> StationIdentity {
         let (manifest_name, station_lookup_enabled) = {
             let manifest = self
@@ -681,11 +697,16 @@ impl StreamArtResolver {
                 manifest.station_art_lookup_enabled(),
             )
         };
-        // Tier 1: offline manifest rule match.
+        // Tier 1: offline manifest rule match. The manifest owns the name,
+        // but a by-URL favicon is still useful when the local logo and the
+        // by-name logo lookup both miss — do not lose it by returning early.
         if let Some(name) = manifest_name.filter(|s| !s.trim().is_empty()) {
+            let image_bytes = station_lookup_enabled
+                .then(|| self.radio_browser_favicon(url))
+                .flatten();
             return StationIdentity {
                 display_name: name,
-                image_bytes: None,
+                image_bytes,
                 name_source: StationNameSource::Manifest,
             };
         }

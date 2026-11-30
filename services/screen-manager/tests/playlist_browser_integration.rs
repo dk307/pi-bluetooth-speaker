@@ -223,6 +223,32 @@ fn merging_playlist_publishes_accumulates_concurrent_deltas() {
 }
 
 #[test]
+fn a_late_thumbnail_from_an_abandoned_browse_cannot_clobber_newer_rows() {
+    let mut pending = PlaylistSharedUpdate {
+        generation: 2,
+        stations: Some((BOLLYWOOD.into(), vec![station("A", 0)])),
+        status: BrowseStatus::Ready,
+        ..Default::default()
+    };
+    merge_playlist_update(
+        &mut pending,
+        PlaylistSharedUpdate {
+            generation: 1,
+            images: vec![(0, CoverPixelBuffer::new(2, 2))],
+            status: BrowseStatus::Loading,
+            ..Default::default()
+        },
+    );
+    assert_eq!(pending.generation, 2, "the newer browse stays pending");
+    assert!(
+        pending.stations.is_some(),
+        "a late old-generation thumbnail must not destroy the new rows"
+    );
+    assert!(pending.images.is_empty());
+    assert_eq!(pending.status, BrowseStatus::Ready);
+}
+
+#[test]
 fn a_successful_play_clears_a_pending_failure_in_the_same_drain() {
     let generation = 1;
     let mut pending = PlaylistSharedUpdate {
