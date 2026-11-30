@@ -376,7 +376,7 @@ fn playlist_row_action_resolves_display_name_and_advances_generation() {
 }
 
 #[test]
-fn station_row_action_plays_the_selected_index_and_closes() {
+fn station_row_action_plays_the_selected_index_and_waits_for_the_result() {
     let shell = shell_with_window();
     let queue = PlaylistCommandQueue::new();
     shell.wire_playlist_commands(&queue);
@@ -397,7 +397,10 @@ fn station_row_action_plays_the_selected_index_and_closes() {
         1,
         "playing does not start a new browse"
     );
-    assert!(!w.get_playlist_browser_is_open(), "optimistic close");
+    assert!(
+        w.get_playlist_browser_is_open(),
+        "the browser stays open until the worker confirms the play"
+    );
     assert!(
         matches!(
             queue.drain()[0],
@@ -409,21 +412,78 @@ fn station_row_action_plays_the_selected_index_and_closes() {
         ),
         "station activation is a replace-mode play at the row index"
     );
+
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 1,
+        close_browser: true,
+        ..PlaylistSharedUpdate::default()
+    });
+    assert!(
+        !w.get_playlist_browser_is_open(),
+        "the worker's success delta closes the browser"
+    );
+}
+
+#[test]
+fn a_failed_play_keeps_the_browser_open_with_the_error() {
+    let shell = shell_with_window();
+    let queue = PlaylistCommandQueue::new();
+    shell.wire_playlist_commands(&queue);
+    let w = shell.window();
+    w.invoke_open_playlist_browser();
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 1,
+        stations: Some((BOLLYWOOD.into(), vec![station("Hits Of Bollywood", 0)])),
+        status: BrowseStatus::Ready,
+        ..PlaylistSharedUpdate::default()
+    });
+
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 1,
+        status: BrowseStatus::Error,
+        error_text: Some("MPD connection lost".into()),
+        ..PlaylistSharedUpdate::default()
+    });
+    assert!(
+        w.get_playlist_browser_is_open(),
+        "failure must stay visible"
+    );
+    assert_eq!(w.get_playlist_status(), BrowseStatus::Error as i32);
+    assert_eq!(w.get_playlist_error_text().as_str(), "MPD connection lost");
 }
 
 #[test]
 fn back_walks_stations_then_playlists_then_closes() {
     let shell = shell_with_window();
+    let queue = PlaylistCommandQueue::new();
+    shell.wire_playlist_commands(&queue);
     let w = shell.window();
 
     w.invoke_open_playlist_browser();
+    assert_eq!(w.get_playlist_generation(), 1);
     w.set_playlist_browser_current_level(PlaylistLevel::Stations as i32);
 
     w.invoke_playlist_back_pressed();
     assert_eq!(
+        w.get_playlist_generation(),
+        2,
+        "back invalidates in-flight work"
+    );
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 1,
+        stations: Some((BOLLYWOOD.into(), vec![station("Late station", 0)])),
+        status: BrowseStatus::Ready,
+        ..PlaylistSharedUpdate::default()
+    });
+    assert_eq!(
         w.get_playlist_browser_current_level(),
         0,
-        "first back is level 1 -> 0"
+        "a late Ready publish must not re-open the stations level"
+    );
+    assert_eq!(
+        w.get_playlist_current_name().as_str(),
+        "",
+        "stale station rows are dropped"
     );
     assert!(w.get_playlist_browser_is_open());
 
@@ -1043,6 +1103,103 @@ fn worker_never_renders_raw_urls_and_publishes_resolved_names() {
         "raw URLs never render"
     );
     assert_eq!(stations[1].name.as_str(), "other.example");
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}
+
+#[test]
+fn worker_closes_the_browser_only_after_a_successful_play() {
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        mock,
+        resolver,
+        cache,
+        ..
+    } = mocked_worker("playlist-worker-play-ok");
+
+    mock.set_playlists(vec![
+        PlaylistSummary::new(BOLLYWOOD, None::<&str>).expect("summary"),
+    ]);
+    mock.set_playlist_entries(
+        &PlaylistName::new(BOLLYWOOD).expect("name"),
+        vec![
+            PlaylistEntry::new(STREAM_URL, None::<&str>, None, 0),
+            PlaylistEntry::new(STREAM_URL, None::<&str>, None, 1),
+        ],
+    );
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::PlayStation {
+        generation: 3,
+        name: BOLLYWOOD.into(),
+        index: 1,
+    });
+    let published = await_publish(&shared, |u| u.close_browser).expect("close publish");
+    assert_eq!(published.generation, 3);
+    assert_eq!(published.status, BrowseStatus::Idle);
+    assert!(published.error_text.is_none());
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}
+
+#[test]
+fn worker_publishes_the_failure_reason_when_play_fails() {
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        mock,
+        resolver,
+        cache,
+        ..
+    } = mocked_worker("playlist-worker-play-fail");
+
+    mock.inject_fault("MPD connection lost");
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::PlayStation {
+        generation: 4,
+        name: BOLLYWOOD.into(),
+        index: 0,
+    });
+    let published = await_publish(&shared, |u| {
+        u.status == BrowseStatus::Error && u.error_text.is_some()
+    })
+    .expect("error publish");
+    assert_eq!(published.generation, 4);
+    assert!(
+        published
+            .error_text
+            .as_deref()
+            .is_some_and(|text| text.contains("MPD connection lost"))
+    );
+    assert!(
+        !published.close_browser,
+        "a failed play must not close the UI"
+    );
 
     running.store(false, Ordering::Relaxed);
     join_worker(Ok(handle), "playlist-browser");

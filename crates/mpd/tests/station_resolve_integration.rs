@@ -448,6 +448,44 @@ fn split_station_label_moves_technical_info_out_of_the_name() {
 }
 
 #[test]
+fn a_failed_index_write_never_deletes_evicted_art_blobs() {
+    let dir = TempDir::new("eviction-rollback");
+    let cache = StationCache::at_with_capacity(dir.path(), NonZeroUsize::new(1).expect("1"))
+        .expect("cache");
+    let art = |name: &str| StationIdentity {
+        display_name: name.into(),
+        image_bytes: Some(vec![1, 2, 3]),
+        name_source: StationNameSource::RadioBrowser,
+    };
+
+    cache
+        .put("http://example.invalid/first", art("First"))
+        .expect("first put");
+    // Make the atomic index write fail: `fs::write` cannot replace a directory.
+    fs::create_dir(dir.path().join("index.json.tmp")).expect("blocked temp path");
+
+    assert!(
+        cache
+            .put("http://example.invalid/second", art("Second"))
+            .is_err(),
+        "the index write must surface its I/O error"
+    );
+    let blobs = fs::read_dir(dir.path())
+        .expect("read dir")
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with("art-"))
+        .count();
+    assert_eq!(
+        blobs, 2,
+        "the old blob must survive until the new index is durable"
+    );
+    let cached = cache
+        .get("http://example.invalid/first")
+        .expect("old entry still indexed in memory");
+    assert!(cached.image_bytes.is_some(), "old art still readable");
+}
+
+#[test]
 fn in_memory_cache_keeps_names_without_persisting_art() {
     let cache = StationCache::in_memory(NonZeroUsize::new(2).expect("2 != 0"));
     let url = "http://example.invalid/stream";

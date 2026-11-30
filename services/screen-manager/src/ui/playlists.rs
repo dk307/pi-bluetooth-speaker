@@ -74,6 +74,10 @@ pub fn merge_playlist_update(pending: &mut PlaylistSharedUpdate, update: Playlis
     if update.status != BrowseStatus::Idle {
         pending.status = update.status;
     }
+    if update.error_text.is_some() {
+        pending.error_text = update.error_text;
+    }
+    pending.close_browser |= update.close_browser;
     pending.images.extend(update.images);
     pending.names.extend(update.names);
     if update.playing.is_some() {
@@ -163,6 +167,13 @@ pub struct PlaylistSharedUpdate {
     pub stations: Option<(String, Vec<StationRow>)>,
     /// Browse status for loading/error UI.
     pub status: BrowseStatus,
+    /// Specific user-visible failure reason (e.g. a failed `play` command),
+    /// overriding [`BrowseStatus::message`] when present.
+    pub error_text: Option<Box<str>>,
+    /// Set by the worker after a `PlayStation` command succeeds: the shell
+    /// closes the browser only once the result is known, so a failure stays
+    /// visible instead of silently leaving the previous track playing.
+    pub close_browser: bool,
     /// Incremental thumbnail arrivals: `(station_row_index, CoverPixelBuffer)`.
     /// Uses `CoverPixelBuffer` (`SharedPixelBuffer`) which is Send+Sync for
     /// cross-thread passing; the render thread wraps it in `slint::Image`.

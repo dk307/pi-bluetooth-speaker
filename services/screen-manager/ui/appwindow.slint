@@ -144,8 +144,7 @@ export component MainWindow inherits Window {
         // visible toast (plan A9/A16).
             || (root.bt_devices_mode == 1 && root.bt_scanning)
             || root.bt_pending_address != ""
-            || root.bt_toast_visible))
-        || (root.playlist_browser_is_open && root.playlist_browser_current_level == 1));
+            || root.bt_toast_visible)));
 
     // Lifted to MainWindow for title switching in ScreenAppBar
     in-out property <bool> show_themes: false;
@@ -681,13 +680,7 @@ export component MainWindow inherits Window {
                 error_text: root.playlist_error_text;
                 playlist_activated(name) => { root.playlist_row_action(name); }
                 station_activated(index) => { root.station_row_action(index); }
-                back_pressed => {
-                    if (root.playlist_browser_current_level == 1) {
-                        root.playlist_browser_current_level = 0;
-                    } else {
-                        root.close_playlist_browser();
-                    }
-                }
+                back_pressed => { root.playlist_back_pressed(); }
                 close_pressed => { root.close_playlist_browser(); }
             }
 

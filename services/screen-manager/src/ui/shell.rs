@@ -2799,10 +2799,13 @@ impl AppShell {
             }
         });
 
-        // Back button at level 1 (stations) -> level 0 (playlists).
+        // Back button at level 1 (stations) -> level 0 (playlists). Advancing
+        // the generation here invalidates any in-flight `list_playlist`
+        // response, which would otherwise re-open level 1 after the user left.
         let win = self.window.as_weak();
         self.window.on_playlist_back_pressed(move || {
             if let Some(w) = win.upgrade() {
+                bump_playlist_generation(&w);
                 if w.get_playlist_browser_current_level() == 1 {
                     w.set_playlist_browser_current_level(0);
                 } else {
@@ -2841,17 +2844,24 @@ impl AppShell {
         let playlist_cmds = Rc::clone(&self.playlist_commands);
         self.window.on_station_row_action(move |idx| {
             if let Some(w) = win.upgrade() {
-                let idx = u32::try_from(idx).expect("index is non-negative");
+                let Ok(idx) = u32::try_from(idx) else {
+                    tracing::warn!(raw_index = idx, "Ignoring negative station row index");
+                    return;
+                };
+                let Ok(generation) = u64::try_from(w.get_playlist_generation()) else {
+                    tracing::warn!("Ignoring station action with a stale generation");
+                    return;
+                };
                 if let Some(cmds) = playlist_cmds.borrow().as_ref() {
                     let name = w.get_playlist_current_name().to_string();
                     cmds.push(crate::ui::PlaylistCommand::PlayStation {
-                        generation: u64::try_from(w.get_playlist_generation())
-                            .expect("generation is non-negative"),
+                        generation,
                         name,
                         index: idx,
                     });
-                    // Optimistic: close browser, Now Playing will update via MPD monitor.
-                    w.set_playlist_browser_is_open(false);
+                    // The browser stays open until the worker reports the
+                    // outcome: success closes it via `close_browser`, failure
+                    // publishes an Error status the user can actually see.
                 }
             }
         });
@@ -2861,15 +2871,13 @@ impl AppShell {
     ///
     /// Generation-based stale-result dropping mirrors the [`ArtTracker`] pattern:
     /// only the latest browse's results are applied.
-    #[expect(
-        clippy::missing_panics_doc,
-        reason = "False positive: panics are documented in function docs"
-    )]
     pub fn apply_playlist(&self, update: crate::ui::PlaylistSharedUpdate) {
         let w = &self.window;
-        if update.generation
-            != u64::try_from(w.get_playlist_generation()).expect("generation is non-negative")
-        {
+        let Ok(current_generation) = u64::try_from(w.get_playlist_generation()) else {
+            tracing::warn!("Ignoring playlist publish with an invalid window generation");
+            return;
+        };
+        if update.generation != current_generation {
             tracing::debug!(
                 expected = w.get_playlist_generation(),
                 received = update.generation,
@@ -2918,9 +2926,16 @@ impl AppShell {
         // `Idle` is the "no status in this publish" sentinel carried by
         // thumbnail and playing-only deltas; applying it would wipe the
         // `Ready` state the list visibility keys on.
-        if update.status != crate::ui::BrowseStatus::Idle {
-            w.set_playlist_status(update.status as i32);
-            w.set_playlist_error_text(update.status.message().into());
+        let status = update.status;
+        if status != crate::ui::BrowseStatus::Idle {
+            w.set_playlist_status(status as i32);
+            let text = update.error_text.unwrap_or_else(|| status.message().into());
+            w.set_playlist_error_text((&*text).into());
+        }
+        // Only a successful `play` closes the browser. On failure the Error
+        // status above stays on screen so the user sees why nothing played.
+        if update.close_browser && status != crate::ui::BrowseStatus::Error {
+            w.set_playlist_browser_is_open(false);
         }
 
         // Apply incremental thumbnail updates

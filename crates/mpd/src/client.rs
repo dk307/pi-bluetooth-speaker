@@ -1742,35 +1742,16 @@ impl MpdDevice {
                 timeout,
                 client: client_slot,
             } => {
-                let client = cached_client(host, *port, *timeout, client_slot).await?;
-                let res = match await_timeout(*timeout, cmd_name, run_tcp(client)).await {
-                    Ok(res) => res,
-                    Err(e) => {
-                        *client_slot.lock().await = None;
-                        return Err(e);
-                    }
-                };
-                match res {
-                    Ok(()) => Ok(()),
-                    Err(mpd_client::client::CommandError::ConnectionClosed) => {
-                        *client_slot.lock().await = None;
-                        if !retry_on_close {
-                            return Err(map_command_error(
-                                cmd_name,
-                                mpd_client::client::CommandError::ConnectionClosed,
-                            ));
-                        }
-                        let fresh = cached_client(host, *port, *timeout, client_slot).await?;
-                        match await_timeout(*timeout, cmd_name, run_tcp(fresh)).await {
-                            Ok(res) => res.map_err(|e| map_command_error(cmd_name, e)),
-                            Err(e) => {
-                                *client_slot.lock().await = None;
-                                Err(e)
-                            }
-                        }
-                    }
-                    Err(e) => Err(map_command_error(cmd_name, e)),
-                }
+                exec_tcp_with_retry(
+                    cmd_name,
+                    retry_on_close,
+                    host,
+                    *port,
+                    *timeout,
+                    client_slot,
+                    &run_tcp,
+                )
+                .await
             }
         }
     }
@@ -1803,29 +1784,8 @@ impl MpdDevice {
                 timeout,
                 client: client_slot,
             } => {
-                let client = cached_client(host, *port, *timeout, client_slot).await?;
-                let res = match await_timeout(*timeout, cmd_name, run_tcp(client)).await {
-                    Ok(res) => res,
-                    Err(e) => {
-                        *client_slot.lock().await = None;
-                        return Err(e);
-                    }
-                };
-                match res {
-                    Ok(value) => Ok(value),
-                    Err(mpd_client::client::CommandError::ConnectionClosed) => {
-                        *client_slot.lock().await = None;
-                        let fresh = cached_client(host, *port, *timeout, client_slot).await?;
-                        match await_timeout(*timeout, cmd_name, run_tcp(fresh)).await {
-                            Ok(res) => res.map_err(|e| map_command_error(cmd_name, e)),
-                            Err(e) => {
-                                *client_slot.lock().await = None;
-                                Err(e)
-                            }
-                        }
-                    }
-                    Err(e) => Err(map_command_error(cmd_name, e)),
-                }
+                exec_tcp_with_retry(cmd_name, true, host, *port, *timeout, client_slot, &run_tcp)
+                    .await
             }
         }
     }
@@ -1874,6 +1834,52 @@ fn parse_mpd_audio_format(raw: &str) -> (Option<u32>, Option<u8>, Option<u8>) {
     });
     let ch = parts.next().and_then(|s| s.parse::<u8>().ok());
     (rate, bits, ch)
+}
+
+/// Shared TCP discipline for both value-returning and unit commands: cached
+/// client, timeout, invalidate on failure, and one retry on `ConnectionClosed`.
+async fn exec_tcp_with_retry<'a, T, F, Fut>(
+    cmd_name: &'static str,
+    retry_on_close: bool,
+    host: &'a MpdHost,
+    port: MpdPort,
+    timeout: Duration,
+    client_slot: &'a tokio::sync::Mutex<Option<Client>>,
+    run_tcp: &'a F,
+) -> Result<T, MpdError>
+where
+    F: Fn(Client) -> Fut,
+    Fut: std::future::Future<Output = Result<T, mpd_client::client::CommandError>> + 'a,
+{
+    let client = cached_client(host, port, timeout, client_slot).await?;
+    let res = match await_timeout(timeout, cmd_name, run_tcp(client)).await {
+        Ok(res) => res,
+        Err(e) => {
+            *client_slot.lock().await = None;
+            return Err(e);
+        }
+    };
+    match res {
+        Ok(value) => Ok(value),
+        Err(mpd_client::client::CommandError::ConnectionClosed) => {
+            *client_slot.lock().await = None;
+            if !retry_on_close {
+                return Err(map_command_error(
+                    cmd_name,
+                    mpd_client::client::CommandError::ConnectionClosed,
+                ));
+            }
+            let fresh = cached_client(host, port, timeout, client_slot).await?;
+            match await_timeout(timeout, cmd_name, run_tcp(fresh)).await {
+                Ok(res) => res.map_err(|e| map_command_error(cmd_name, e)),
+                Err(e) => {
+                    *client_slot.lock().await = None;
+                    Err(e)
+                }
+            }
+        }
+        Err(e) => Err(map_command_error(cmd_name, e)),
+    }
 }
 
 async fn cached_client(

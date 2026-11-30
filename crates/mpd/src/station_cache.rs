@@ -116,29 +116,40 @@ impl StationCache {
     /// yields `None`.
     #[must_use]
     pub fn get(&self, url: &str) -> Option<StationIdentity> {
-        let records = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let record = records.iter().find(|r| r.url.as_ref() == url)?;
-        let image_bytes = self.dir.as_ref().and_then(|dir| {
-            record.art_file.as_deref().and_then(|file| {
-                match fs::read(dir.join(file)) {
-                    Ok(bytes) if bytes.is_empty() => None,
-                    Ok(bytes) => Some(bytes),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                    Err(e) => {
-                        tracing::warn!(error = %e, file = %file, "Failed to read cached station art blob");
-                        None
-                    }
-                }
-            })
-        });
+        // Clone the small index fields and release the lock before the blob
+        // read: disk I/O must never serialize other cache users.
+        let (display_name, art_file, name_source) = {
+            let records = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let record = records.iter().find(|r| r.url.as_ref() == url)?;
+            (
+                record.display_name.clone(),
+                record.art_file.clone(),
+                record.name_source,
+            )
+        };
+        let image_bytes = art_file.as_deref().and_then(|file| self.read_blob(file));
         Some(StationIdentity {
-            display_name: record.display_name.clone(),
+            display_name,
             image_bytes,
-            name_source: record.name_source,
+            name_source,
         })
+    }
+
+    /// Reads one art blob; a missing/unreadable blob degrades to `None`.
+    fn read_blob(&self, file: &str) -> Option<Vec<u8>> {
+        let dir = self.dir.as_ref()?;
+        match fs::read(dir.join(file)) {
+            Ok(bytes) if bytes.is_empty() => None,
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => {
+                tracing::warn!(error = %e, file = %file, "Failed to read cached station art blob");
+                None
+            }
+        }
     }
 
     /// Stores `identity` (and its logo bytes, if any) under `url`, evicting
@@ -191,21 +202,31 @@ impl StationCache {
             name_source,
             art_file,
         });
+        // Only delete blobs AFTER the new index is durable. Deleting first
+        // would leave the old on-disk index pointing at removed blobs if the
+        // index write fails, silently losing art on the next boot.
+        let mut evicted_blobs: Vec<Box<str>> = Vec::new();
         while updated.len() > self.capacity.get() {
             let Some(evicted) = updated.pop_front() else {
                 break;
             };
             tracing::debug!(url = %evicted.url, "Evicting station cache entry");
-            if let Some(dir) = self.dir.as_ref()
-                && let Some(file) = evicted.art_file.as_deref()
-                && let Err(e) = fs::remove_file(dir.join(file))
-                && e.kind() != io::ErrorKind::NotFound
-            {
-                tracing::warn!(error = %e, file = %file, "Failed to delete evicted station art blob");
+            if let Some(file) = evicted.art_file {
+                evicted_blobs.push(file);
             }
         }
         self.write_index(&updated)?;
         *records = updated;
+        drop(records);
+        if let Some(dir) = self.dir.as_ref() {
+            for file in evicted_blobs {
+                if let Err(e) = fs::remove_file(dir.join(file.as_ref()))
+                    && e.kind() != io::ErrorKind::NotFound
+                {
+                    tracing::warn!(error = %e, file = %file, "Failed to delete evicted station art blob");
+                }
+            }
+        }
         Ok(())
     }
 

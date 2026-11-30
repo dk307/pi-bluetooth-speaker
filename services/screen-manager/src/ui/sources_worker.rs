@@ -887,7 +887,20 @@ async fn run_playlist_worker(
 ) {
     tracing::info!("Playlist browser worker started");
 
+    // Supervised thumbnail batch: the handle is awaited (and any worker panic
+    // re-raised) before a new batch starts and on shutdown. Dropping it would
+    // silently swallow a bug panic in identity/art resolution (M-PANIC-ON-BUG).
+    let mut batch_handle: Option<tokio::task::JoinHandle<()>> = None;
+
     while running.load(Ordering::Relaxed) {
+        if batch_handle
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+            && let Some(handle) = batch_handle.take()
+        {
+            await_thumbnail_task(handle).await;
+        }
+
         // Drain pending commands.
         let pending = commands.drain();
         for cmd in pending {
@@ -1033,12 +1046,15 @@ async fn run_playlist_worker(
                             let shared = Arc::clone(&shared);
                             let gen_num = generation;
                             let entries = entries.clone();
-                            tokio::spawn(async move {
+                            if let Some(handle) = batch_handle.take() {
+                                await_thumbnail_task(handle).await;
+                            }
+                            batch_handle = Some(tokio::spawn(async move {
                                 resolve_station_thumbnails_batch(
                                     &resolver, cache, shared, gen_num, entries,
                                 )
                                 .await;
-                            });
+                            }));
                         }
                         Err(e) => {
                             tracing::warn!(error = %e.summary(), playlist = %name, "Failed to list playlist");
@@ -1053,19 +1069,51 @@ async fn run_playlist_worker(
                         }
                     }
                 }
-                crate::ui::PlaylistCommand::PlayStation { name, index, .. } => {
+                crate::ui::PlaylistCommand::PlayStation {
+                    generation: gen_num,
+                    name,
+                    index,
+                } => {
                     let playlist_name = match speaker_mpd::PlaylistName::new(name.as_str()) {
                         Ok(n) => n,
                         Err(e) => {
                             tracing::warn!(error = %e.summary(), "Invalid playlist name for play");
+                            publish_playlist(
+                                &shared,
+                                crate::ui::PlaylistSharedUpdate {
+                                    generation: gen_num,
+                                    status: crate::ui::BrowseStatus::Error,
+                                    error_text: Some(e.summary().into()),
+                                    ..Default::default()
+                                },
+                            );
                             continue;
                         }
                     };
-                    if let Err(e) = device.play_playlist_at(&playlist_name, index).await {
-                        tracing::warn!(error = %e.summary(), playlist = %name, index, "Failed to play playlist station");
-                        // Could publish error status here for toast
-                    } else {
-                        tracing::info!(playlist = %name, index, "Playlist station started");
+                    match device.play_playlist_at(&playlist_name, index).await {
+                        Ok(()) => {
+                            tracing::info!(playlist = %name, index, "Playlist station started");
+                            publish_playlist(
+                                &shared,
+                                crate::ui::PlaylistSharedUpdate {
+                                    generation: gen_num,
+                                    close_browser: true,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e.summary(), playlist = %name, index, "Failed to play playlist station");
+                            publish_playlist(
+                                &shared,
+                                crate::ui::PlaylistSharedUpdate {
+                                    generation: gen_num,
+                                    status: crate::ui::BrowseStatus::Error,
+                                    error_text: Some(e.summary().into()),
+                                    ..Default::default()
+                                },
+                            );
+                        }
                     }
                 }
                 crate::ui::PlaylistCommand::ResolveThumbs {
@@ -1076,16 +1124,20 @@ async fn run_playlist_worker(
                     // batch publishes are stamped with the browse that asked
                     // for them; otherwise they would be dropped as stale.
                     generation = gen_num;
-                    // Fire-and-forget thumbnail resolution
+                    // Fire-and-forget thumbnail resolution (handle retained
+                    // so panics are re-raised by the worker supervisor).
                     let resolver = resolver.clone();
                     let cache = Arc::clone(&cache);
                     let shared = Arc::clone(&shared);
-                    tokio::spawn(async move {
+                    if let Some(handle) = batch_handle.take() {
+                        await_thumbnail_task(handle).await;
+                    }
+                    batch_handle = Some(tokio::spawn(async move {
                         resolve_station_thumbnails_batch(
                             &resolver, cache, shared, generation, entries,
                         )
                         .await;
-                    });
+                    }));
                 }
             }
         }
@@ -1094,6 +1146,9 @@ async fn run_playlist_worker(
         tokio::time::sleep(PLAYLIST_CMD_POLL).await;
     }
 
+    if let Some(handle) = batch_handle {
+        await_thumbnail_task(handle).await;
+    }
     tracing::info!("Playlist browser worker stopped");
 }
 
