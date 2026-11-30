@@ -47,7 +47,7 @@ fn minimal_png_bytes() -> Vec<u8> {
 fn station(name: &str, index: i32) -> StationRow {
     StationRow {
         name: name.into(),
-        subtitle: "Live".into(),
+        subtitle: "FLAC".into(),
         art: None,
         is_playing: false,
         index,
@@ -753,8 +753,8 @@ fn worker_lists_playlists_then_opens_a_playlist_and_plays_a_station() {
     assert_eq!(stations[0].index, 0);
     assert_eq!(
         stations[0].subtitle.as_str(),
-        "Live",
-        "zero duration reads as live radio"
+        "",
+        "no technical info means no filler subtitle"
     );
     assert_eq!(stations[1].name.as_str(), "Bollywood 2010's");
 
@@ -838,6 +838,62 @@ fn worker_reports_station_counts_as_the_playlist_subtitle() {
         "1 station",
         "a single station is not pluralized"
     );
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}
+
+#[test]
+fn worker_splits_station_technical_info_into_the_subtitle() {
+    let playlist = "stream_art_test.m3u";
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        mock,
+        resolver,
+        cache,
+        _dir,
+        ..
+    } = mocked_worker("playlist-worker-labels");
+
+    mock.set_playlists(vec![
+        PlaylistSummary::new(playlist, None::<&str>).expect("summary"),
+    ]);
+    mock.set_playlist_entries(
+        &PlaylistName::new(playlist).expect("name"),
+        vec![
+            PlaylistEntry::new(STREAM_URL, Some("SomaFM Groove Salad (ICY MP3)"), None, 0),
+            PlaylistEntry::new(STREAM_URL, Some("Radio Paradise Main Mix (FLAC)"), None, 1),
+            PlaylistEntry::new(STREAM_URL, Some("Hits Of Bollywood"), None, 2),
+        ],
+    );
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 1,
+        name: playlist.into(),
+        display_name: "Stream Art Test".into(),
+    });
+    let opened = await_publish(&shared, |u| u.stations.is_some()).expect("stations publish");
+    let (_, stations) = opened.stations.expect("stations");
+    assert_eq!(stations.len(), 3);
+    assert_eq!(stations[0].name.as_str(), "SomaFM Groove Salad");
+    assert_eq!(stations[0].subtitle.as_str(), "ICY - MP3");
+    assert_eq!(stations[1].name.as_str(), "Radio Paradise Main Mix");
+    assert_eq!(stations[1].subtitle.as_str(), "FLAC");
+    assert_eq!(stations[2].name.as_str(), "Hits Of Bollywood");
+    assert_eq!(stations[2].subtitle.as_str(), "");
 
     running.store(false, Ordering::Relaxed);
     join_worker(Ok(handle), "playlist-browser");

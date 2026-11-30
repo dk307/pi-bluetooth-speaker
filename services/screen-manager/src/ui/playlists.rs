@@ -32,7 +32,7 @@ pub struct PlaylistRow {
 pub struct StationRow {
     /// Human station name (never raw URL)
     pub name: SharedString,
-    /// Codec / fallback indicator
+    /// Technical info moved out of the label (e.g. "FLAC", "ICY - MP3")
     pub subtitle: SharedString,
     /// Thumbnail (cached logo or placeholder) - Send+Sync buffer, None = no art yet
     pub art: Option<CoverPixelBuffer>,

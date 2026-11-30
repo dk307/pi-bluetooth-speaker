@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use speaker_mpd::{
     ArtSource, StationCache, StationIdentity, StationManifest, StationNameSource,
     StreamArtResolver, StreamArtResult, host_display, parse_radio_browser_by_url,
-    unescape_regex_literal,
+    split_station_label, unescape_regex_literal,
 };
 
 /// Hand-rolled temporary directory with `Drop` cleanup (the `speaker-mpd`
@@ -415,6 +415,36 @@ fn station_cache_fifo_eviction_drops_oldest_record_and_blob() {
     let reopened = StationCache::at(tmp.path()).expect("reopen must succeed");
     assert!(reopened.get("u1").is_none());
     assert!(reopened.get("u3").is_some());
+}
+
+#[test]
+fn split_station_label_moves_technical_info_out_of_the_name() {
+    let cases = [
+        (
+            "Radio Paradise Main Mix (FLAC)",
+            "Radio Paradise Main Mix",
+            Some("FLAC"),
+        ),
+        (
+            "SomaFM Groove Salad (ICY MP3)",
+            "SomaFM Groove Salad",
+            Some("ICY - MP3"),
+        ),
+        (
+            "Radio Paradise Main Mix (AAC 320k)",
+            "Radio Paradise Main Mix",
+            Some("AAC - 320k"),
+        ),
+        ("Hits Of Bollywood", "Hits Of Bollywood", None),
+        ("BBC (Live)", "BBC", None),
+        ("  FIP  ", "FIP", None),
+        ("Name (", "Name (", None),
+    ];
+    for (label, name, info) in cases {
+        let (got_name, got_info) = split_station_label(label);
+        assert_eq!(&*got_name, name, "label {label}");
+        assert_eq!(got_info.as_deref(), info, "label {label}");
+    }
 }
 
 #[test]

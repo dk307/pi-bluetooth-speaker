@@ -31,7 +31,7 @@ export struct PlaylistRow {
 // One station row in the stations list (level 1).
 export struct StationRow {
     name: string,          // human station name (never raw URL)
-    subtitle: string,      // codec / fallback indicator
+    subtitle: string,      // technical info from the label (e.g. "FLAC", "ICY - MP3")
     art: image,            // thumbnail (cached logo or placeholder)
     has_art: bool,         // false → render the radio glyph instead of a blank slot
     is_playing: bool,      // highlight when actively playing

@@ -993,7 +993,10 @@ async fn run_playlist_worker(
                                 .iter()
                                 .enumerate()
                                 .map(|(idx, e)| {
-                                    // Resolve name: EXTINF title > cached identity > URI
+                                    // EXTINF title > cached identity > URI,
+                                    // then split the trailing "(FLAC)" /
+                                    // "(ICY MP3)" info out of the displayed
+                                    // name into the row's subtitle.
                                     let resolved_name: String = e.title().map_or_else(
                                         || {
                                             if let Some(cached) = cache.get(e.uri()) {
@@ -1004,16 +1007,13 @@ async fn run_playlist_worker(
                                         },
                                         ToString::to_string,
                                     );
+                                    let (name, info) =
+                                        speaker_mpd::split_station_label(&resolved_name);
                                     crate::ui::StationRow {
-                                        name: slint::SharedString::from(resolved_name),
-                                        subtitle: if e.duration().is_some() {
-                                            slint::SharedString::from(format!(
-                                                "{}s",
-                                                e.duration().unwrap().as_secs()
-                                            ))
-                                        } else {
-                                            slint::SharedString::from("Live")
-                                        },
+                                        name: slint::SharedString::from(name.as_ref()),
+                                        subtitle: slint::SharedString::from(
+                                            info.as_deref().unwrap_or(""),
+                                        ),
                                         art: None,
                                         is_playing: false,
                                         index: i32::try_from(idx).unwrap_or(0),

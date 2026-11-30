@@ -207,7 +207,7 @@ pub struct PlaylistCommandQueue(Arc<Mutex<VecDeque<PlaylistCommand>>>);  // clon
 |---|---|
 | No playlists on device | Empty state: "No playlists saved" + icon |
 | MPD unreachable at open | `status = Error` with retry affordance; worker keeps reconnecting (backoff), never exits |
-| Entry without EXTINF + unresolvable name | Row subtitle falls back to hostname (never raw URL) |
+| Entry without EXTINF + unresolvable name | Row name falls back to hostname (never raw URL); subtitle stays empty |
 | Resolution/network failure (transient) | Row renders name-only; art retried on next open (bounded `last_failed` backoff like `ArtTracker`) |
 | Huge playlist (100s entries) | Rows render immediately (names from `listplaylistinfo`); thumbnails stream in, bounded concurrency |
 | User navigates away mid-resolve | Generation bump drops all in-flight publishes |
@@ -241,5 +241,6 @@ pub struct PlaylistCommandQueue(Arc<Mutex<VecDeque<PlaylistCommand>>>);  // clon
 
 * Append-to-queue affordance: **v1 = Replace only** (drop `PlaylistLoadMode::Append` if no caller — anti-bloat).
 * Playlist row subtitle: **station count** (e.g. `12 stations`). Each level-0 row probes the playlist with the same `listplaylistinfo` the level-1 view uses (`Vec::len()`); a failed probe renders a blank subtitle rather than a wrong number. The free `last_modified` timestamp from `listplaylists` stays on `PlaylistSummary` (domain data) but is no longer displayed — a raw ISO timestamp reads as noise next to the station count.
+* Station row subtitle: trailing parenthesised technical info from the EXTINF label (`(FLAC)` → `FLAC`, `(ICY MP3)` → `ICY - MP3`) is split out of the displayed name by `speaker_mpd::split_station_label`; a bare `Live` qualifier is dropped because every playlist entry is a live stream.
 * Station row highlight while playing (pre-Now-Playing): **yes**, cheap via shared `playing` state.
 * icy-name probe tier: implement only if tiers 2–3 fail on real streams during Pi verification.

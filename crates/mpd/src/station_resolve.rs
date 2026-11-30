@@ -35,6 +35,42 @@ pub struct StationIdentity {
     pub name_source: StationNameSource,
 }
 
+/// Splits an EXTINF label into the station name and its trailing
+/// parenthesised technical info (`(FLAC)`, `(ICY MP3)`, `(AAC 320k)`).
+///
+/// The name is trimmed; whitespace-separated info tokens are joined with
+/// `" - "` (`"ICY MP3"` → `"ICY - MP3"`). A bare `"Live"` qualifier is
+/// discarded because every playlist entry is a live stream, so it carries
+/// no information. Labels with no trailing parenthesised suffix return
+/// `(name, None)`.
+///
+/// # Examples
+/// ```
+/// use speaker_mpd::split_station_label;
+///
+/// let (name, info) = split_station_label("Radio Paradise Main Mix (FLAC)");
+/// assert_eq!(&*name, "Radio Paradise Main Mix");
+/// assert_eq!(info.as_deref(), Some("FLAC"));
+/// ```
+#[must_use]
+pub fn split_station_label(label: &str) -> (Box<str>, Option<Box<str>>) {
+    let label = label.trim();
+    if let Some(open) = label.rfind('(')
+        && label.ends_with(')')
+    {
+        let name = label[..open].trim();
+        let info = label[open + 1..label.len() - 1].trim();
+        if !name.is_empty() && !info.is_empty() {
+            if info.eq_ignore_ascii_case("live") {
+                return (name.into(), None);
+            }
+            let info = info.split_whitespace().collect::<Vec<_>>().join(" - ");
+            return (name.into(), Some(info.into()));
+        }
+    }
+    (label.into(), None)
+}
+
 /// Extracts a display label from a stream URL's host.
 ///
 /// Strips the scheme, path/query/fragment, userinfo, port, and a leading
