@@ -1143,29 +1143,6 @@ async fn run_playlist_worker(
                         }
                     }
                 }
-                crate::ui::PlaylistCommand::ResolveThumbs {
-                    generation: gen_num,
-                    entries,
-                } => {
-                    // Adopt the command's generation so the thumbnails this
-                    // batch publishes are stamped with the browse that asked
-                    // for them; otherwise they would be dropped as stale.
-                    generation = gen_num;
-                    // Fire-and-forget thumbnail resolution (handle retained
-                    // so panics are re-raised by the worker supervisor).
-                    let resolver = resolver.clone();
-                    let cache = Arc::clone(&cache);
-                    let shared = Arc::clone(&shared);
-                    if let Some(handle) = batch_handle.take() {
-                        await_thumbnail_task(handle).await;
-                    }
-                    batch_handle = Some(tokio::spawn(async move {
-                        resolve_station_thumbnails_batch(
-                            &resolver, cache, shared, generation, entries,
-                        )
-                        .await;
-                    }));
-                }
             }
         }
 

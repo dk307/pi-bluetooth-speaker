@@ -2945,6 +2945,11 @@ impl AppShell {
         // Only a successful `play` closes the browser. On failure the Error
         // status above stays on screen so the user sees why nothing played.
         if update.close_browser && status != crate::ui::BrowseStatus::Error {
+            // Clear any error that was already applied before this delta so a
+            // later re-open cannot inherit it (the merge also clears deltas
+            // that were still pending in the shared slot).
+            w.set_playlist_status(crate::ui::BrowseStatus::Idle as i32);
+            w.set_playlist_error_text("".into());
             w.set_playlist_browser_is_open(false);
         }
 

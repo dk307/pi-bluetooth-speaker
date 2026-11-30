@@ -223,6 +223,48 @@ fn merging_playlist_publishes_accumulates_concurrent_deltas() {
 }
 
 #[test]
+fn a_successful_play_clears_a_pending_failure_in_the_same_drain() {
+    let generation = 1;
+    let mut pending = PlaylistSharedUpdate {
+        generation,
+        status: BrowseStatus::Error,
+        error_text: Some("MPD connection lost".into()),
+        ..Default::default()
+    };
+    merge_playlist_update(
+        &mut pending,
+        PlaylistSharedUpdate {
+            generation,
+            close_browser: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(pending.status, BrowseStatus::Idle);
+    assert_eq!(pending.error_text, None);
+    assert!(pending.close_browser);
+
+    // The merged delta must actually close the browser in the shell, even
+    // when the failure was applied before the success reached the renderer.
+    let shell = shell_with_window();
+    let queue = PlaylistCommandQueue::new();
+    shell.wire_playlist_commands(&queue);
+    let w = shell.window();
+    w.invoke_open_playlist_browser();
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation,
+        status: BrowseStatus::Error,
+        error_text: Some("stale failure".into()),
+        ..Default::default()
+    });
+    shell.apply_playlist(pending);
+    assert!(
+        !w.get_playlist_browser_is_open(),
+        "a successful play closes even if an error was applied just before"
+    );
+    assert_eq!(w.get_playlist_error_text().as_str(), "");
+}
+
+#[test]
 fn merging_a_new_generation_discards_pending_deltas() {
     let mut pending = PlaylistSharedUpdate {
         generation: 1,
@@ -1309,6 +1351,7 @@ fn worker_resolves_thumbnails_from_the_station_cache_hit_path() {
         resolver,
         cache,
         _dir,
+        mock,
         ..
     } = mocked_worker("playlist-worker-thumb-cache");
 
@@ -1334,14 +1377,19 @@ fn worker_resolves_thumbnails_from_the_station_cache_hit_path() {
     )
     .expect("spawn playlist worker");
 
-    commands.push(PlaylistCommand::ResolveThumbs {
-        generation: 4,
-        entries: vec![PlaylistEntry::new(
+    mock.set_playlist_entries(
+        &PlaylistName::new(BOLLYWOOD).expect("name"),
+        vec![PlaylistEntry::new(
             STREAM_URL,
             Some("Hits Of Bollywood"),
             None,
             0,
         )],
+    );
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 4,
+        name: BOLLYWOOD.into(),
+        display_name: "Bollywood".into(),
     });
 
     let published = await_publish(&shared, |u| !u.images.is_empty())
@@ -1372,6 +1420,7 @@ fn worker_resolves_thumbnails_through_the_resolver_waterfall() {
         resolver_mock,
         cache,
         _dir,
+        mock,
         ..
     } = mocked_worker("playlist-worker-thumb-resolve");
 
@@ -1395,14 +1444,19 @@ fn worker_resolves_thumbnails_through_the_resolver_waterfall() {
     )
     .expect("spawn playlist worker");
 
-    commands.push(PlaylistCommand::ResolveThumbs {
-        generation: 1,
-        entries: vec![PlaylistEntry::new(
+    mock.set_playlist_entries(
+        &PlaylistName::new(BOLLYWOOD).expect("name"),
+        vec![PlaylistEntry::new(
             STREAM_URL,
             Option::<&str>::None,
             None,
             0,
         )],
+    );
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 1,
+        name: BOLLYWOOD.into(),
+        display_name: "Bollywood".into(),
     });
 
     let published = await_publish(&shared, |u| !u.images.is_empty())
@@ -1542,6 +1596,7 @@ fn worker_retries_art_for_a_cached_name_only_station() {
         resolver_mock,
         cache,
         _dir,
+        mock,
         ..
     } = mocked_worker("playlist-worker-art-retry");
 
@@ -1567,14 +1622,19 @@ fn worker_retries_art_for_a_cached_name_only_station() {
     )
     .expect("spawn playlist worker");
 
-    commands.push(PlaylistCommand::ResolveThumbs {
-        generation: 1,
-        entries: vec![PlaylistEntry::new(
+    mock.set_playlist_entries(
+        &PlaylistName::new(BOLLYWOOD).expect("name"),
+        vec![PlaylistEntry::new(
             STREAM_URL,
             Option::<&str>::None,
             None,
             0,
         )],
+    );
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 1,
+        name: BOLLYWOOD.into(),
+        display_name: "Bollywood".into(),
     });
     let published = await_publish(&shared, |u| !u.images.is_empty())
         .expect("a cached name-only station must retry its logo");

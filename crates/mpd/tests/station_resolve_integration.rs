@@ -3,41 +3,13 @@
 
 use std::fs;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
 
+use speaker_common::diag::ScopedTempDir;
 use speaker_mpd::{
     ArtSource, StationCache, StationIdentity, StationManifest, StationNameSource,
     StreamArtResolver, StreamArtResult, host_display, is_url_like, parse_radio_browser_by_url,
     split_station_label, unescape_regex_literal,
 };
-
-/// Hand-rolled temporary directory with `Drop` cleanup (the `speaker-mpd`
-/// dev-dependency set intentionally carries no temp-dir crate).
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "speaker-mpd-station-{label}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("temp dir must be creatable");
-        Self { path }
-    }
-
-    fn path(&self) -> &std::path::Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
 
 #[test]
 fn host_display_strips_scheme_path_userinfo_port_and_www() {
@@ -299,7 +271,7 @@ fn sample_identity(name: &str, source: StationNameSource) -> StationIdentity {
 
 #[test]
 fn station_cache_roundtrips_name_and_art_bytes() {
-    let tmp = TempDir::new("roundtrip");
+    let tmp = ScopedTempDir::new("roundtrip");
     let cache = StationCache::at(tmp.path()).expect("cache dir must open");
 
     let identity = StationIdentity {
@@ -332,7 +304,7 @@ fn station_cache_roundtrips_name_and_art_bytes() {
 
 #[test]
 fn station_cache_keeps_prior_art_when_new_put_has_no_bytes() {
-    let tmp = TempDir::new("keep-art");
+    let tmp = ScopedTempDir::new("keep-art");
     let cache = StationCache::at(tmp.path()).expect("cache dir must open");
 
     let with_art = StationIdentity {
@@ -365,7 +337,7 @@ fn station_cache_keeps_prior_art_when_new_put_has_no_bytes() {
 
 #[test]
 fn station_cache_oversized_art_falls_back_to_name_only() {
-    let tmp = TempDir::new("oversized");
+    let tmp = ScopedTempDir::new("oversized");
     let cache = StationCache::at(tmp.path()).expect("cache dir must open");
 
     let oversized = StationIdentity {
@@ -389,7 +361,7 @@ fn station_cache_oversized_art_falls_back_to_name_only() {
 
 #[test]
 fn station_cache_corrupt_index_recovers_to_empty() {
-    let tmp = TempDir::new("corrupt");
+    let tmp = ScopedTempDir::new("corrupt");
     fs::write(tmp.path().join("index.json"), b"{ not json").expect("write garbage");
 
     let cache = StationCache::at(tmp.path()).expect("corrupt index must not fail open");
@@ -408,7 +380,7 @@ fn station_cache_corrupt_index_recovers_to_empty() {
 
 #[test]
 fn station_cache_fifo_eviction_drops_oldest_record_and_blob() {
-    let tmp = TempDir::new("evict");
+    let tmp = ScopedTempDir::new("evict");
     let cache = StationCache::at_with_capacity(tmp.path(), NonZeroUsize::new(2).unwrap())
         .expect("cache dir must open");
 
@@ -472,7 +444,7 @@ fn split_station_label_moves_technical_info_out_of_the_name() {
 
 #[test]
 fn a_failed_index_write_keeps_the_previous_art_for_a_refreshed_url() {
-    let dir = TempDir::new("overwrite-rollback");
+    let dir = ScopedTempDir::new("overwrite-rollback");
     let cache = StationCache::at_with_capacity(dir.path(), NonZeroUsize::new(4).expect("4"))
         .expect("cache");
     let url = "http://example.invalid/station";
@@ -514,7 +486,7 @@ fn a_failed_index_write_keeps_the_previous_art_for_a_refreshed_url() {
 
 #[test]
 fn a_failed_index_write_never_deletes_evicted_art_blobs() {
-    let dir = TempDir::new("eviction-rollback");
+    let dir = ScopedTempDir::new("eviction-rollback");
     let cache = StationCache::at_with_capacity(dir.path(), NonZeroUsize::new(1).expect("1"))
         .expect("cache");
     let art = |name: &str| StationIdentity {
@@ -587,7 +559,7 @@ fn in_memory_cache_keeps_names_without_persisting_art() {
 
 #[test]
 fn station_cache_creates_nested_directories_and_defaults_capacity() {
-    let tmp = TempDir::new("nested");
+    let tmp = ScopedTempDir::new("nested");
     let nested = tmp.path().join("a/b/c");
     let cache = StationCache::at(&nested).expect("nested dir must be created");
     assert!(nested.is_dir());

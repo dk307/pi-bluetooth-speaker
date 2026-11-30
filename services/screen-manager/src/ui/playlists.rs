@@ -77,7 +77,14 @@ pub fn merge_playlist_update(pending: &mut PlaylistSharedUpdate, update: Playlis
     if update.error_text.is_some() {
         pending.error_text = update.error_text;
     }
-    pending.close_browser |= update.close_browser;
+    if update.close_browser {
+        // A successful play is terminal. A same-generation failure that had
+        // not reached the render thread yet must not survive the merge and
+        // block the close in `apply_playlist`.
+        pending.status = BrowseStatus::Idle;
+        pending.error_text = None;
+    }
+    pending.close_browser = true;
     pending.images.extend(update.images);
     pending.names.extend(update.names);
     if update.playing.is_some() {
@@ -101,12 +108,6 @@ pub enum PlaylistCommand {
         generation: u64,
         name: String,
         index: u32,
-    },
-    /// Resolve thumbnails for `entries` (fire-and-forget, incremental publishes
-    /// via `images` / `names` fields in shared state).
-    ResolveThumbs {
-        generation: u64,
-        entries: Vec<speaker_mpd::PlaylistEntry>,
     },
 }
 

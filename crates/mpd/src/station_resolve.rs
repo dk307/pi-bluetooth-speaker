@@ -71,18 +71,6 @@ pub fn split_station_label(label: &str) -> (Box<str>, Option<Box<str>>) {
     (label.into(), None)
 }
 
-/// Extracts a display label from a stream URL's host.
-///
-/// Strips the scheme, path/query/fragment, userinfo, port, and a leading
-/// `www.`. IPv6 literal brackets are preserved (`[::1]`). Returns the
-/// original `url` when nothing displayable remains.
-///
-/// # Examples
-/// ```
-/// use speaker_mpd::host_display;
-/// assert_eq!(host_display("https://stream.zeno.fm/abc").as_ref(), "stream.zeno.fm");
-/// assert_eq!(host_display("http://u@h.example:8000/x").as_ref(), "h.example");
-/// ```
 /// Returns `true` when `value` is an absolute URL with a valid URI scheme.
 ///
 /// M3U `#EXTINF` titles are occasionally URLs themselves; such a title must
@@ -104,6 +92,18 @@ pub fn is_url_like(value: &str) -> bool {
         })
 }
 
+/// Extracts a display label from a stream URL's host.
+///
+/// Strips the scheme, path/query/fragment, userinfo, port, and a leading
+/// `www.`. IPv6 literal brackets are preserved (`[::1]`). Returns the
+/// original `url` when nothing displayable remains.
+///
+/// # Examples
+/// ```
+/// use speaker_mpd::host_display;
+/// assert_eq!(host_display("https://stream.zeno.fm/abc").as_ref(), "stream.zeno.fm");
+/// assert_eq!(host_display("http://u@h.example:8000/x").as_ref(), "h.example");
+/// ```
 #[must_use]
 pub fn host_display(url: &str) -> Box<str> {
     let after_scheme = match url.find("://") {
