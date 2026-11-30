@@ -22,6 +22,8 @@ fn playlist_name_validation_enforces_domain_invariants() {
         "ctrl\u{0}name",
         "path/to",
         "back\\slash",
+        ".",
+        "..",
     ] {
         let err = PlaylistName::new(invalid).unwrap_err();
         assert!(

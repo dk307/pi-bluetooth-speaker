@@ -39,6 +39,12 @@ const MAX_SEGMENT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_STREAM_PROBE_BYTES: usize = 512 * 1024;
 pub(crate) const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ICY_METADATA_BLOCKS: usize = 3;
+/// Single source of truth for the HTTP `User-Agent`; the version tracks the
+/// crate version so it cannot drift when the appliance is bumped.
+const USER_AGENT: &str = concat!("pi-bluetooth-speaker/", env!("CARGO_PKG_VERSION"));
+/// `de1` is a live Radio-Browser node (verified). The generic
+/// `api.radio-browser.info` name currently resolves to a Netlify 404 page,
+/// so it must NOT be substituted here.
 const ART_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
 const TRACK_LOOKUP_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 
@@ -1008,7 +1014,7 @@ fn probe_live_stream(
     let mut resp = match agent
         .get(stream_url)
         .header("Icy-MetaData", "1")
-        .header("User-Agent", "pi-bluetooth-speaker/2.3")
+        .header("User-Agent", USER_AGENT)
         .call()
     {
         Ok(r) => r,
@@ -1261,7 +1267,7 @@ fn clean_station_query(raw: &str) -> String {
 fn fetch_radio_browser_by_url(agent: &ureq::Agent, url: &str) -> Option<(String, Option<String>)> {
     let mut resp = agent
         .get("https://de1.api.radio-browser.info/json/stations/search")
-        .header("User-Agent", "pi-bluetooth-speaker/2.3")
+        .header("User-Agent", USER_AGENT)
         .query("url", url)
         .query("limit", "1")
         .query("hidebroken", "true")
@@ -1279,7 +1285,7 @@ fn fetch_radio_browser_by_url(agent: &ureq::Agent, url: &str) -> Option<(String,
 fn fetch_radio_browser_favicon(agent: &ureq::Agent, station_name: &str) -> Option<Vec<u8>> {
     let mut resp = agent
         .get("https://de1.api.radio-browser.info/json/stations/search")
-        .header("User-Agent", "pi-bluetooth-speaker/2.3")
+        .header("User-Agent", USER_AGENT)
         .query("name", station_name)
         .query("limit", "3")
         .query("hidebroken", "true")

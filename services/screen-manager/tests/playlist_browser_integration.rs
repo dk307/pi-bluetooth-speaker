@@ -496,6 +496,45 @@ fn back_walks_stations_then_playlists_then_closes() {
     assert!(!w.get_playlist_browser_is_open());
 }
 
+#[test]
+fn back_from_a_failed_play_clears_the_error_for_the_playlist_level() {
+    let shell = shell_with_window();
+    let queue = PlaylistCommandQueue::new();
+    shell.wire_playlist_commands(&queue);
+    let w = shell.window();
+
+    w.invoke_open_playlist_browser();
+    w.set_playlist_browser_current_level(PlaylistLevel::Stations as i32);
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 1,
+        status: BrowseStatus::Error,
+        error_text: Some("MPD connection lost".into()),
+        ..PlaylistSharedUpdate::default()
+    });
+    assert_eq!(w.get_playlist_status(), BrowseStatus::Error as i32);
+
+    w.invoke_playlist_back_pressed();
+    assert_eq!(w.get_playlist_browser_current_level(), 0);
+    assert_eq!(
+        w.get_playlist_status(),
+        BrowseStatus::Ready as i32,
+        "the level-0 list stays visible once the station-level error is dismissed"
+    );
+    assert_eq!(w.get_playlist_error_text().as_str(), "");
+
+    // Re-opening after a failure must also start clean.
+    w.invoke_close_playlist_browser();
+    shell.apply_playlist(PlaylistSharedUpdate {
+        generation: 2,
+        status: BrowseStatus::Error,
+        error_text: Some("still broken".into()),
+        ..PlaylistSharedUpdate::default()
+    });
+    w.invoke_open_playlist_browser();
+    assert_eq!(w.get_playlist_status(), BrowseStatus::Idle as i32);
+    assert_eq!(w.get_playlist_error_text().as_str(), "");
+}
+
 // ---------------------------------------------------------------------------
 // apply_playlist: local -> generated conversion, stale drop, thumbnails
 // ---------------------------------------------------------------------------

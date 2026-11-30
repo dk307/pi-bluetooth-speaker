@@ -506,12 +506,17 @@ impl PlaylistName {
     /// Validates and wraps a saved-playlist name.
     ///
     /// # Errors
-    /// Returns an error when the name is empty or contains control characters
-    /// or path separators (`/`, `\`).
+    /// Returns an error when the name is empty, a relative path (`.`, `..`),
+    /// or contains control characters or path separators (`/`, `\`).
     pub fn new(name: impl Into<Box<str>>) -> Result<Self, MpdError> {
         let name = name.into();
         if name.trim().is_empty() {
             return Err(MpdError::protocol_error("playlist name must not be empty"));
+        }
+        if matches!(name.as_ref(), "." | "..") {
+            return Err(MpdError::protocol_error(
+                "playlist name must not be a relative path",
+            ));
         }
         if name
             .chars()

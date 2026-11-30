@@ -2782,6 +2782,11 @@ impl AppShell {
                 w.set_playlist_browser_is_open(true);
                 w.set_playlist_browser_current_level(0);
                 w.set_playlist_display_name("".into());
+                // A prior session may have ended on a play Error; the new
+                // browse must not inherit its error_text (browse_ready keys
+                // on an empty string as well as the Ready status).
+                w.set_playlist_status(crate::ui::BrowseStatus::Idle as i32);
+                w.set_playlist_error_text("".into());
                 if let Some(cmds) = playlist_cmds.borrow().as_ref() {
                     let generation = bump_playlist_generation(&w);
                     cmds.push(crate::ui::PlaylistCommand::ListPlaylists { generation });
@@ -2808,6 +2813,11 @@ impl AppShell {
                 bump_playlist_generation(&w);
                 if w.get_playlist_browser_current_level() == 1 {
                     w.set_playlist_browser_current_level(0);
+                    // The level-0 list is already loaded and stays in the
+                    // model; clear a level-1 play error so the list remains
+                    // visible instead of showing a stale Error panel.
+                    w.set_playlist_status(crate::ui::BrowseStatus::Ready as i32);
+                    w.set_playlist_error_text("".into());
                 } else {
                     w.set_playlist_browser_is_open(false);
                 }
@@ -2954,8 +2964,9 @@ impl AppShell {
         for (idx, name) in update.names {
             let rows = w.get_playlist_browser_station_rows();
             if let Some(mut row) = rows.row_data(idx) {
-                let (clean_name, _) = speaker_mpd::split_station_label(&name);
+                let (clean_name, info) = speaker_mpd::split_station_label(&name);
                 row.name = clean_name.as_ref().into();
+                row.subtitle = info.as_deref().unwrap_or("").into();
                 rows.set_row_data(idx, row);
             }
         }

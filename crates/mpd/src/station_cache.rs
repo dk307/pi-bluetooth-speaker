@@ -59,6 +59,27 @@ pub struct StationCache {
     dir: Option<PathBuf>,
     capacity: NonZeroUsize,
     state: Mutex<VecDeque<CacheRecord>>,
+    /// Serializes writers so `put` can perform disk I/O without holding the
+    /// state lock (and therefore without blocking concurrent `get` calls).
+    write_lock: Mutex<()>,
+}
+
+/// Refuse a world-readable cache: station identities are the user's listening
+/// history, so degraded mode is preferable to silently exposing it.
+#[cfg(unix)]
+fn restrict_cache_permissions(dir: &std::path::Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("cannot restrict station cache at {}: {e}", dir.display()),
+        )
+    })
+}
+
+#[cfg(not(unix))]
+fn restrict_cache_permissions(_dir: &std::path::Path) -> io::Result<()> {
+    Ok(())
 }
 
 impl StationCache {
@@ -79,22 +100,13 @@ impl StationCache {
     pub fn at_with_capacity(dir: impl AsRef<Path>, capacity: NonZeroUsize) -> io::Result<Self> {
         let dir = dir.as_ref().to_path_buf();
         fs::create_dir_all(&dir)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Err(e) = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)) {
-                tracing::warn!(
-                    error = %e,
-                    path = %dir.display(),
-                    "Failed to tighten station cache directory permissions"
-                );
-            }
-        }
+        restrict_cache_permissions(&dir)?;
         let records = Self::load_index(&dir);
         Ok(Self {
             dir: Some(dir),
             capacity,
             state: Mutex::new(records),
+            write_lock: Mutex::new(()),
         })
     }
 
@@ -107,6 +119,7 @@ impl StationCache {
             dir: None,
             capacity,
             state: Mutex::new(VecDeque::new()),
+            write_lock: Mutex::new(()),
         }
     }
 
@@ -163,11 +176,19 @@ impl StationCache {
     /// Returns an [`io::Error`] if the blob or index cannot be written; the
     /// in-memory index is only updated after the index write succeeds.
     pub fn put(&self, url: &str, identity: StationIdentity) -> io::Result<()> {
-        let mut records = self
-            .state
+        // Serialize writers, but never hold the state mutex during disk I/O:
+        // a 4 MiB logo write must not block concurrent `get` callers.
+        let _writer = self
+            .write_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let existing_art = records
+        let snapshot = {
+            self.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        };
+        let existing_art = snapshot
             .iter()
             .find(|r| r.url.as_ref() == url)
             .and_then(|r| r.art_file.clone());
@@ -192,7 +213,7 @@ impl StationCache {
             _ => existing_art,
         };
 
-        let mut updated = records.clone();
+        let mut updated = snapshot;
         if let Some(pos) = updated.iter().position(|r| r.url.as_ref() == url) {
             updated.remove(pos);
         }
@@ -216,8 +237,10 @@ impl StationCache {
             }
         }
         self.write_index(&updated)?;
-        *records = updated;
-        drop(records);
+        *self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = updated;
         if let Some(dir) = self.dir.as_ref() {
             for file in evicted_blobs {
                 if let Err(e) = fs::remove_file(dir.join(file.as_ref()))

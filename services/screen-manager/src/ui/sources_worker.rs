@@ -814,11 +814,10 @@ pub fn spawn_playlist_worker(
     let (device, resolver, cache) = if mocked {
         let (device, _) = MpdDevice::new_mocked();
         let (resolver, _) = StreamArtResolver::new_mocked(StationManifest::default());
-        // Per-process directory keeps mocked sessions hermetic: a stale
-        // index.json from another run must never leak into this one.
-        let dir =
-            std::env::temp_dir().join(format!("speaker-stations-test-{}", std::process::id()));
-        let cache = StationCache::at_with_capacity(dir, CACHE_CAPACITY)?;
+        // Mock sessions stay disk-free: no stale index across runs and no
+        // temp directory left behind. Tests that need persistence inject
+        // their own `StationCache` via `spawn_playlist_worker_with_resources`.
+        let cache = StationCache::in_memory(CACHE_CAPACITY);
         (device, resolver, cache)
     } else {
         let manifest = StationManifest::load_or_default(Path::new(DEFAULT_STATIONS_MANIFEST_PATH));
@@ -1171,15 +1170,8 @@ async fn resolve_station_thumbnails_batch(
         let handle = tokio::spawn(async move {
             // Check cache first
             if let Some(cached) = cache.get(&url) {
-                let art = if let Some(bytes) = cached.image_bytes
-                    && let Some(buf) = tokio::task::spawn_blocking(move || {
-                        crate::daemon::decode_cover_bytes(&bytes)
-                    })
-                    .await
-                    .ok()
-                    .flatten()
-                {
-                    Some((buf.0, buf.1))
+                let art = if let Some(bytes) = cached.image_bytes {
+                    decode_cover_image(bytes).await
                 } else {
                     None
                 };
@@ -1227,11 +1219,7 @@ async fn resolve_station_thumbnails_batch(
 
             // Publish art if resolved
             if let Some(bytes) = art.image_bytes
-                && let Some(buf) =
-                    tokio::task::spawn_blocking(move || crate::daemon::decode_cover_bytes(&bytes))
-                        .await
-                        .ok()
-                        .flatten()
+                && let Some(buf) = decode_cover_image(bytes).await
             {
                 delta.images.push((idx, buf.0));
             }
@@ -1260,5 +1248,17 @@ async fn await_thumbnail_task(handle: tokio::task::JoinHandle<()>) {
         && err.is_panic()
     {
         std::panic::resume_unwind(err.into_panic());
+    }
+}
+
+/// Decodes a station logo off-thread, re-raising a decoder panic rather than
+/// swallowing the `JoinError` (M-PANIC-ON-BUG).
+async fn decode_cover_image(
+    bytes: Vec<u8>,
+) -> Option<(crate::daemon::CoverPixelBuffer, Option<u32>)> {
+    match tokio::task::spawn_blocking(move || crate::daemon::decode_cover_bytes(&bytes)).await {
+        Ok(decoded) => decoded,
+        Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+        Err(_) => None,
     }
 }
