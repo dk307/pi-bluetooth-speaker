@@ -71,7 +71,9 @@ UPMPDCLI_SHA256="15bc3cd9b4db4dc540d9e106031ba476a57310be254fc7d0f01b2b1ccd065b4
 # Key MUST be the upstream cdplugins/ directory name (validation whitelist).
 # Format: plugin_name|pip_packages   ("" = self-contained, no third-party deps)
 # Versions are pinned for the packages the appliance actually ships, matching
-# the SHA-256 pinning used for the sysroot .debs and source tarballs.
+# the SHA-256 pinning used for the sysroot .debs and source tarballs. The
+# unpinned `requests` entries (qobuz/bbc/hra) belong to plugins this appliance
+# does not ship - they must be pinned as soon as one of them is enabled.
 declare -A PLUGIN_PIP_PKGS=(
     ["tidal"]="tidalapi==0.8.11"
     ["qobuz"]="requests"
@@ -287,18 +289,31 @@ download_and_verify() {
 extract_source() {
   local tarball="$1" dest_dir="$2" name="$3" version="$4"
   local marker="${dest_dir}/.${name}-${version}.extracted"
-  local src_dir
+  local sha prev_sha="" prev_dir="" src_dir
 
-  if [[ ! -f "${marker}" ]]; then
-    rm -rf "${dest_dir}/${name}-${version}"
+  sha="$(sha256sum "${tarball}" | awk '{print $1}')"
+  if [[ -f "${marker}" ]]; then
+    prev_sha="$(sed -n '1p' "${marker}")"
+    prev_dir="$(sed -n '2p' "${marker}")"
+  fi
+
+  # The marker records WHICH tarball bytes were extracted (sha + dir). A
+  # re-pinned *_SHA256 or a FORCE=1 re-download must invalidate the old tree:
+  # otherwise download_and_verify happily verifies the new archive while the
+  # build compiles the previously extracted sources, so the guarantee would
+  # apply to bytes that are never used.
+  if [[ -n "${prev_dir}" && "${prev_sha}" == "${sha}" && -d "${prev_dir}" ]]; then
+    src_dir="${prev_dir}"
+  else
+    if [[ -n "${prev_dir}" && "${prev_dir}" == "${dest_dir}"/* ]]; then
+      rm -rf "${prev_dir}"
+    fi
+    rm -rf "${dest_dir:?}/${name}-${version}"
     tar xf "${tarball}" -C "${dest_dir}"
     # Find the extracted directory (could be named differently)
     src_dir="$(find "${dest_dir}" -maxdepth 1 -mindepth 1 -type d -name "*${version}*" | head -n1)"
     [[ -n "${src_dir}" && -d "${src_dir}" ]] || die "could not locate extracted source dir for ${name} ${version}"
-    echo "${src_dir}" > "${marker}"
-  else
-    src_dir="$(cat "${marker}")"
-    [[ -d "${src_dir}" ]] || die "recorded source dir ${src_dir} for ${name} ${version} does not exist"
+    printf '%s\n%s\n' "${sha}" "${src_dir}" > "${marker}"
   fi
   echo "${src_dir}"
 }
@@ -589,7 +604,25 @@ install -Dm644 "${RUNIT}" /etc/systemd/system/upmpdcli.service
 #    without them: control points fetch it, find no services, and drop it.
 # --no-same-owner: never let the build host's uid decide ownership of the
 #    plugin code the service executes (files become root, like the installs above).
-tar -xzf "${STAGE}/upmpdcli-datadir.tgz" -C / --no-same-owner
+# tar only overlays - it never deletes - so a deploy with a narrower --plugins
+# set (or older upstream data) would leave stale plugin code in place and
+# upmpdcli would keep serving it. Extract to a staging dir and swap the tree
+# in, so the datadir is exactly what this archive carries.
+DATADIR_STAGE="/usr/local/share/.upmpdcli.new"
+rm -rf "${DATADIR_STAGE}"
+mkdir -p "${DATADIR_STAGE}"
+tar -xzf "${STAGE}/upmpdcli-datadir.tgz" -C "${DATADIR_STAGE}" --no-same-owner
+if [[ ! -d "${DATADIR_STAGE}/usr/local/share/upmpdcli/cdplugins" ]]; then
+  echo "staged datadir has no cdplugins directory" >&2
+  rm -rf "${DATADIR_STAGE}"
+  exit 1
+fi
+rm -rf /usr/local/share/upmpdcli.old
+if [[ -d /usr/local/share/upmpdcli ]]; then
+  mv /usr/local/share/upmpdcli /usr/local/share/upmpdcli.old
+fi
+mv "${DATADIR_STAGE}/usr/local/share/upmpdcli" /usr/local/share/upmpdcli
+rm -rf "${DATADIR_STAGE}" /usr/local/share/upmpdcli.old
 
 # 5. Create upmpdcli user and state directory
 if ! id -u upmpdcli >/dev/null 2>&1; then
