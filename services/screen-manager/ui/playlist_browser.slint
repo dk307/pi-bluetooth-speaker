@@ -25,7 +25,7 @@ import { ScreenAppBar } from "screen_app_bar.slint";
 export struct PlaylistRow {
     name: string,          // raw MPD name (e.g., "bollywood.m3u")
     display_name: string,  // human label (e.g., "Bollywood")
-    subtitle: string,      // Last-Modified date or station count
+    subtitle: string,      // station count (e.g., "12 stations")
 }
 
 // One station row in the stations list (level 1).
@@ -33,6 +33,7 @@ export struct StationRow {
     name: string,          // human station name (never raw URL)
     subtitle: string,      // codec / fallback indicator
     art: image,            // thumbnail (cached logo or placeholder)
+    has_art: bool,         // false → render the radio glyph instead of a blank slot
     is_playing: bool,      // highlight when actively playing
     index: int,            // row index for activation
 }
@@ -286,10 +287,21 @@ export component PlaylistBrowserScreen inherits Rectangle {
 
                                         VerticalLayout {
                                             alignment: center;
-                                            Image {
+                                            // Most streams have no logo; without
+                                            // this fallback the row's leading slot
+                                            // renders as an empty gap.
+                                            if row.has_art : Image {
                                                 source: row.art;
                                                 width: PlaylistMetrics.icon_size;
                                                 height: PlaylistMetrics.icon_size;
+                                                image-fit: contain;
+                                            }
+
+                                            if !row.has_art : Image {
+                                                source: @image-url("../../../assets/icons/radio.svg");
+                                                width: PlaylistMetrics.icon_size;
+                                                height: PlaylistMetrics.icon_size;
+                                                colorize: MaterialPalette.on_surface_variant;
                                                 image-fit: contain;
                                             }
                                         }

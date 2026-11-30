@@ -2898,12 +2898,16 @@ impl AppShell {
             w.set_playlist_current_name(name.into());
             let generated_stations: Vec<crate::ui::generated::StationRow> = stations
                 .into_iter()
-                .map(|s| crate::ui::generated::StationRow {
-                    name: s.name,
-                    subtitle: s.subtitle,
-                    art: s.art.map(slint::Image::from_rgba8).unwrap_or_default(),
-                    is_playing: s.is_playing,
-                    index: s.index,
+                .map(|s| {
+                    let has_art = s.art.is_some();
+                    crate::ui::generated::StationRow {
+                        name: s.name,
+                        subtitle: s.subtitle,
+                        art: s.art.map(slint::Image::from_rgba8).unwrap_or_default(),
+                        has_art,
+                        is_playing: s.is_playing,
+                        index: s.index,
+                    }
                 })
                 .collect();
             w.set_playlist_browser_station_rows(slint::ModelRc::new(slint::VecModel::from(
@@ -2924,6 +2928,8 @@ impl AppShell {
             let rows = w.get_playlist_browser_station_rows();
             if let Some(mut row) = rows.row_data(idx) {
                 row.art = slint::Image::from_rgba8(buffer);
+                // A decoded thumbnail swaps the radio-glyph fallback for the art.
+                row.has_art = true;
                 rows.set_row_data(idx, row);
             }
         }

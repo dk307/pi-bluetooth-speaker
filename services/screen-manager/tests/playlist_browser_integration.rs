@@ -14,7 +14,7 @@ use screen_manager::daemon::{BtSharedUpdate, CoverPixelBuffer, apply_shared_bt_s
 use screen_manager::ui::sources_worker::{join_worker, spawn_playlist_worker_with_resources};
 use screen_manager::ui::{
     AppShell, BrowseStatus, Framebuffer, MainWindow, PlaylistCommand, PlaylistCommandQueue,
-    PlaylistLevel, PlaylistRow, PlaylistSharedUpdate, StationRow,
+    PlaylistLevel, PlaylistRow, PlaylistSharedUpdate, StationRow, station_count_label,
 };
 use slint::{ComponentHandle, Model};
 use speaker_common::diag::ScopedTempDir;
@@ -58,7 +58,7 @@ fn playlist(name: &str, display_name: &str) -> PlaylistRow {
     PlaylistRow {
         name: name.into(),
         display_name: display_name.into(),
-        subtitle: "2026-11-27T05:10:28Z".into(),
+        subtitle: "12 stations".into(),
     }
 }
 
@@ -181,6 +181,18 @@ fn row_defaults_are_empty_and_inactive() {
     assert!(station_row.art.is_none());
     assert!(!station_row.is_playing);
     assert_eq!(station_row.index, 0);
+}
+
+#[test]
+fn station_count_labels_pluralize_and_stay_blank_when_unknown() {
+    assert_eq!(
+        station_count_label(None).as_str(),
+        "",
+        "unknown count is blank"
+    );
+    assert_eq!(station_count_label(Some(0)).as_str(), "0 stations");
+    assert_eq!(station_count_label(Some(1)).as_str(), "1 station");
+    assert_eq!(station_count_label(Some(12)).as_str(), "12 stations");
 }
 
 // ---------------------------------------------------------------------------
@@ -384,7 +396,7 @@ fn apply_playlist_publishes_playlist_rows() {
     let row = rows.row_data(0).expect("row 0");
     assert_eq!(row.name.as_str(), BOLLYWOOD);
     assert_eq!(row.display_name.as_str(), "Bollywood");
-    assert_eq!(row.subtitle.as_str(), "2026-11-27T05:10:28Z");
+    assert_eq!(row.subtitle.as_str(), "12 stations");
     assert_eq!(w.get_playlist_status(), BrowseStatus::Ready as i32);
     assert_eq!(w.get_playlist_error_text().as_str(), "");
 }
@@ -425,6 +437,10 @@ fn apply_playlist_publishes_station_rows_and_switches_level() {
         "Bollywood 2010's"
     );
     assert_eq!(rows.row_data(1).expect("row 1").index, 1);
+    assert!(
+        !rows.row_data(0).expect("row 0").has_art,
+        "a fresh row renders the radio-glyph fallback until art resolves"
+    );
 }
 
 #[test]
@@ -531,6 +547,10 @@ fn apply_playlist_attaches_incremental_thumbnails_to_existing_rows() {
         0,
         "rows start without art"
     );
+    assert!(
+        !rows.row_data(0).expect("row 0").has_art,
+        "rows without art fall back to the radio glyph"
+    );
 
     let buffer = CoverPixelBuffer::new(4, 4);
     shell.apply_playlist(PlaylistSharedUpdate {
@@ -544,6 +564,10 @@ fn apply_playlist_attaches_incremental_thumbnails_to_existing_rows() {
         rows.row_data(0).expect("row 0").art.size().width,
         4,
         "thumbnail is attached to the row it was resolved for"
+    );
+    assert!(
+        rows.row_data(0).expect("row 0").has_art,
+        "a decoded thumbnail replaces the fallback glyph"
     );
 }
 
@@ -754,6 +778,65 @@ fn worker_lists_playlists_then_opens_a_playlist_and_plays_a_station() {
             |c| matches!(c, MpdMockCommand::PlayPlaylistAt { name, index: 1 } if name.as_ref() == BOLLYWOOD)
         ),
         "the station tap reaches MPD as clear + load + play"
+    );
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}
+
+#[test]
+fn worker_reports_station_counts_as_the_playlist_subtitle() {
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        mock,
+        resolver,
+        cache,
+        _dir,
+        ..
+    } = mocked_worker("playlist-worker-counts");
+
+    mock.set_playlists(vec![
+        PlaylistSummary::new(BOLLYWOOD, None::<&str>).expect("summary"),
+        PlaylistSummary::new("stream_art_test.m3u", None::<&str>).expect("summary"),
+    ]);
+    mock.set_playlist_entries(
+        &PlaylistName::new(BOLLYWOOD).expect("name"),
+        vec![
+            PlaylistEntry::new(STREAM_URL, Some("Hits Of Bollywood"), None, 0),
+            PlaylistEntry::new(STREAM_URL, Some("Bollywood 2010's"), None, 1),
+        ],
+    );
+    mock.set_playlist_entries(
+        &PlaylistName::new("stream_art_test.m3u").expect("name"),
+        vec![PlaylistEntry::new(STREAM_URL, Some("Station A"), None, 0)],
+    );
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::ListPlaylists { generation: 1 });
+    let listed = await_publish(&shared, |u| u.playlists.is_some()).expect("playlists publish");
+    let rows = listed.playlists.expect("playlists");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0].subtitle.as_str(),
+        "2 stations",
+        "subtitle counts the playlist's stations"
+    );
+    assert_eq!(
+        rows[1].subtitle.as_str(),
+        "1 station",
+        "a single station is not pluralized"
     );
 
     running.store(false, Ordering::Relaxed);

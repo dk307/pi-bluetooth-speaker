@@ -20,7 +20,7 @@ pub struct PlaylistRow {
     pub name: SharedString,
     /// Human label (e.g., "Bollywood")
     pub display_name: SharedString,
-    /// Last-Modified date or station count
+    /// Station count (e.g. "12 stations"); empty when the count is unknown
     pub subtitle: SharedString,
 }
 
@@ -40,6 +40,17 @@ pub struct StationRow {
     pub is_playing: bool,
     /// Row index for activation
     pub index: i32,
+}
+
+/// Formats the level-0 subtitle for one playlist: its station count.
+///
+/// `None` means the count could not be fetched (probe failed); an empty
+/// subtitle is better than showing a number the playlist does not have.
+#[must_use]
+pub fn station_count_label(count: Option<usize>) -> SharedString {
+    count.map_or_else(SharedString::new, |n| {
+        SharedString::from(format!("{n} station{}", if n == 1 { "" } else { "s" }))
+    })
 }
 
 /// Commands sent from the render thread to the playlist worker.
