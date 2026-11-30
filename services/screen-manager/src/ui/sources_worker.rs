@@ -1204,17 +1204,33 @@ async fn resolve_station_thumbnails_batch(
                     .as_deref()
                     .unwrap_or(cached.display_name.as_ref());
                 let art = resolver.resolve_art_for_url(&url, Some(art_name)).await;
-                if let Some(bytes) = art.image_bytes.clone() {
-                    if let Some((buf, _seed)) = decode_cover_image(bytes.clone()).await {
-                        publish_playlist(
-                            &shared,
-                            crate::ui::PlaylistSharedUpdate {
-                                generation,
-                                images: vec![(idx, buf)],
-                                ..Default::default()
-                            },
-                        );
-                    }
+                let generic = is_generic_art_source(art.source);
+                // A generic fallback must never become a permanent cached
+                // station logo. Give the by-URL identity lookup a chance to
+                // supply a real favicon that appeared since the first browse.
+                let favicon = if generic {
+                    resolver.resolve_station_identity(&url).await.image_bytes
+                } else {
+                    None
+                };
+                let art_bytes = favicon.clone().or_else(|| art.image_bytes.clone());
+                if let Some(bytes) = art_bytes.clone()
+                    && let Some((buf, _seed)) = decode_cover_image(bytes).await
+                {
+                    publish_playlist(
+                        &shared,
+                        crate::ui::PlaylistSharedUpdate {
+                            generation,
+                            images: vec![(idx, buf)],
+                            ..Default::default()
+                        },
+                    );
+                }
+                // Persist only station-specific art; otherwise keep the
+                // name-only entry so the waterfall is retried next browse.
+                if (favicon.is_some() || !generic)
+                    && let Some(bytes) = art_bytes
+                {
                     let mut refreshed = cached;
                     refreshed.image_bytes = Some(bytes);
                     if let Err(e) = cache.put(&url, refreshed) {
@@ -1234,28 +1250,22 @@ async fn resolve_station_thumbnails_batch(
             let art = resolver.resolve_art_for_url(&url, Some(art_name)).await;
             // Radio-Browser's by-URL lookup already downloads the station
             // favicon into `identity.image_bytes`. Do not throw it away when
-            // the by-name logo lookup misses — that would show the fallback
-            // glyph on the first browse and only reveal the art on the next
-            // one (via the cache-hit path). The one tier that must NOT win
-            // over a real station favicon is the generic `default_logo`: it
-            // is a fallback for stations with no art, not station-specific
-            // artwork.
-            let art_bytes = if matches!(art.source, ArtSource::DefaultLogo | ArtSource::None) {
-                identity
-                    .image_bytes
-                    .clone()
-                    .or_else(|| art.image_bytes.clone())
+            // the by-name logo lookup misses. A generic fallback (default
+            // logo / no art) may be displayed, but must NEVER be cached as
+            // station art: the cache-hit path would then publish it forever
+            // and never retry the waterfall when real art appears.
+            let generic = is_generic_art_source(art.source);
+            let station_art = if generic {
+                identity.image_bytes.clone()
             } else {
-                art.image_bytes
-                    .clone()
-                    .or_else(|| identity.image_bytes.clone())
+                art.image_bytes.clone()
             };
+            let art_bytes = station_art.clone().or_else(|| art.image_bytes.clone());
 
-            // Store in cache (name + optional art bytes)
+            // Cache station-specific art only; a generic fallback leaves a
+            // name-only entry so the next browse retries resolution.
             let mut identity_to_cache = identity.clone();
-            if let Some(bytes) = art_bytes.clone() {
-                identity_to_cache.image_bytes = Some(bytes);
-            }
+            identity_to_cache.image_bytes = station_art;
             if let Err(e) = cache.put(&url, identity_to_cache) {
                 tracing::warn!(error = %e, url = %url, "Failed to cache station identity");
             }
@@ -1296,6 +1306,13 @@ async fn resolve_station_thumbnails_batch(
     for h in handles {
         await_thumbnail_task(h).await;
     }
+}
+
+/// True for art tiers that are generic fallbacks rather than station art.
+/// These may be rendered for immediate feedback but must never be persisted
+/// as a station logo (M-ART-RETRY).
+fn is_generic_art_source(source: ArtSource) -> bool {
+    matches!(source, ArtSource::DefaultLogo | ArtSource::None)
 }
 
 /// Waits for one thumbnail task, re-raising worker panics (M-PANIC-ON-BUG).

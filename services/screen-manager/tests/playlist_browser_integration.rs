@@ -1888,6 +1888,135 @@ fn a_real_station_favicon_wins_over_the_generic_default_logo() {
 }
 
 #[test]
+#[expect(
+    clippy::used_underscore_binding,
+    reason = "the harness temp dir is underscore-prefixed because most tests only keep it alive"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "three browse generations verify display-only fallback caching and later art recovery"
+)]
+fn generic_default_logo_is_never_persisted_as_station_art() {
+    let mut harness = mocked_worker("playlist-worker-no-default-cache");
+    let manifest = speaker_mpd::StationManifest::from_toml_str(
+        "default_logo = \"/logos/default.png\"\nenable_station_art_lookup = true\n",
+    )
+    .expect("manifest");
+    let (resolver, resolver_mock) = StreamArtResolver::new_mocked(manifest);
+    harness.resolver = resolver;
+    harness.resolver_mock = resolver_mock;
+
+    let png = |size: u32, color: [u8; 4]| {
+        let img = image::RgbaImage::from_pixel(size, size, image::Rgba(color));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .expect("encode png");
+        out.into_inner()
+    };
+    harness
+        .resolver_mock
+        .set_local_file("/logos/default.png", png(2, [200, 100, 50, 255]));
+    harness.mock.set_playlist_entries(
+        &PlaylistName::new(BOLLYWOOD).expect("name"),
+        vec![PlaylistEntry::new(
+            STREAM_URL,
+            Some("Hits Of Bollywood"),
+            None,
+            0,
+        )],
+    );
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        resolver,
+        resolver_mock,
+        cache,
+        _dir,
+        ..
+    } = harness;
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    let open = |generation| PlaylistCommand::OpenPlaylist {
+        generation,
+        name: BOLLYWOOD.into(),
+        display_name: "Bollywood".into(),
+    };
+    // Reopen the index from disk on each check: the worker owns the live
+    // in-memory cache and only serializes committed state to the index file.
+    let cached_bytes = || {
+        StationCache::at_with_capacity(
+            _dir.path(),
+            std::num::NonZeroUsize::new(64).expect("64 != 0"),
+        )
+        .expect("reopen cache index")
+        .get(STREAM_URL)
+        .and_then(|identity| identity.image_bytes)
+    };
+
+    commands.push(open(1));
+    let first = await_publish(&shared, |u| u.generation == 1 && !u.images.is_empty())
+        .expect("default logo publish on first browse");
+    assert!(first.images[0].1.as_slice()[0].r > 150);
+    assert!(
+        cached_bytes().is_none(),
+        "a generic default logo must not be cached as station art"
+    );
+
+    commands.push(open(2));
+    let second = await_publish(&shared, |u| u.generation == 2 && !u.images.is_empty())
+        .expect("default logo publish on cached name-only browse");
+    assert!(second.images[0].1.as_slice()[0].r > 150);
+    assert!(
+        cached_bytes().is_none(),
+        "the waterfall must stay retryable instead of freezing the fallback"
+    );
+
+    // A favicon that becomes available later must be found by the retry path
+    // and persisted as real station art.
+    resolver_mock.set_station_by_url(
+        STREAM_URL,
+        StationIdentity {
+            display_name: "Hits Of Bollywood".into(),
+            image_bytes: Some(png(6, [10, 20, 30, 255])),
+            name_source: StationNameSource::RadioBrowser,
+        },
+    );
+    commands.push(open(3));
+    let third = await_publish(&shared, |u| u.generation == 3 && !u.images.is_empty())
+        .expect("real favicon publish after it appears");
+    assert!(
+        third.images[0].1.as_slice()[0].r < 100,
+        "the newly available station favicon must replace the generic fallback"
+    );
+    let mut persisted = false;
+    for _ in 0..150 {
+        if cached_bytes().is_some() {
+            persisted = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        persisted,
+        "real station art must be cached for later browses"
+    );
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}
+
+#[test]
 fn closing_the_browser_invalidates_in_flight_station_publishes() {
     let shell = shell_with_window();
     let queue = PlaylistCommandQueue::new();
