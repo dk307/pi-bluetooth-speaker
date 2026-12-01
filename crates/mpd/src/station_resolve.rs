@@ -186,27 +186,44 @@ pub fn unescape_regex_literal(raw: &str) -> Box<str> {
 struct RadioBrowserByUrlStation {
     name: Option<String>,
     favicon: Option<String>,
+    url: Option<String>,
+    url_resolved: Option<String>,
 }
 
-/// Parses a Radio-Browser `/json/stations/search?…` response (a JSON array)
-/// into `(name, favicon_url)` for the first station with a non-empty name.
+/// Parses a Radio-Browser `/json/stations/byurl?url=…` response into
+/// `(name, favicon_url)` for the station whose returned URL matches `expected`.
 ///
-/// `favicon_url` is `Some` only when it is a non-empty `http(s)` URL.
-/// Returns `None` when the payload is not valid JSON or no station has a name.
+/// The fuzzy `/json/stations/search?url=…` endpoint can return unrelated
+/// stations for an unregistered stream URL, so a record is accepted only when
+/// its `url` or `url_resolved` field matches the queried URL (ASCII-case
+/// insensitive, surrounding whitespace trimmed). `favicon_url` is `Some` only
+/// when it is a non-empty `http(s)` URL.
 ///
 /// # Examples
 /// ```
 /// use speaker_mpd::parse_radio_browser_by_url;
-/// let json = br#"[{"name":"Radio Paradise","favicon":"https://x/y.png"}]"#;
+/// let json = br#"[{"name":"Radio Paradise","url":"https://rp.example/flac","favicon":"https://x/y.png"}]"#;
 /// assert_eq!(
-///     parse_radio_browser_by_url(json),
+///     parse_radio_browser_by_url(json, "https://rp.example/flac"),
 ///     Some(("Radio Paradise".into(), Some("https://x/y.png".into())))
 /// );
+/// assert_eq!(parse_radio_browser_by_url(json, "https://other.example/"), None);
 /// ```
 #[must_use]
-pub fn parse_radio_browser_by_url(json: &[u8]) -> Option<(String, Option<String>)> {
+pub fn parse_radio_browser_by_url(
+    json: &[u8],
+    expected_url: &str,
+) -> Option<(String, Option<String>)> {
     let stations: Vec<RadioBrowserByUrlStation> = serde_json::from_slice(json).ok()?;
+    let expected = expected_url.trim();
     for station in stations {
+        let matches = [station.url.as_deref(), station.url_resolved.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|url| url.trim().eq_ignore_ascii_case(expected));
+        if !matches {
+            continue;
+        }
         let name = station.name.unwrap_or_default();
         let name = name.trim();
         if name.is_empty() {

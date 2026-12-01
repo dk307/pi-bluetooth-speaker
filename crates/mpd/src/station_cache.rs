@@ -18,7 +18,7 @@ use std::fs;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -153,6 +153,42 @@ impl StationCache {
         })
     }
 
+    /// Returns only the cached human name for `url` without touching art blobs.
+    ///
+    /// Row builders that display a label must not pay a 4 MiB `fs::read` whose
+    /// bytes are immediately discarded; the thumbnail worker reads the blob
+    /// when it actually needs it.
+    #[must_use]
+    pub fn get_name(&self, url: &str) -> Option<Box<str>> {
+        let records = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        records
+            .iter()
+            .find(|r| r.url.as_ref() == url)
+            .map(|r| r.display_name.clone())
+    }
+
+    /// Async counterpart to [`Self::get`] for callers on a Tokio runtime.
+    ///
+    /// The blob read is a `fs::read` of up to 4 MiB; running it on a
+    /// current-thread runtime would stall the playlist command loop. The sync
+    /// operation is moved to Tokio's blocking pool, while panics are re-raised
+    /// and graceful cancellation degrades to a cache miss.
+    #[must_use]
+    pub async fn get_async(self: Arc<Self>, url: impl AsRef<str>) -> Option<StationIdentity> {
+        let url: Box<str> = url.as_ref().into();
+        match tokio::task::spawn_blocking(move || self.get(&url)).await {
+            Ok(found) => found,
+            Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+            Err(err) => {
+                tracing::debug!(error = %err, "station cache get cancelled");
+                None
+            }
+        }
+    }
+
     /// Reads one art blob; a missing/unreadable blob degrades to `None`.
     fn read_blob(&self, file: &str) -> Option<Vec<u8>> {
         let dir = self.dir.as_ref()?;
@@ -265,6 +301,36 @@ impl StationCache {
             }
         }
         Ok(())
+    }
+
+    /// Async counterpart to [`Self::put`] for callers on a Tokio runtime.
+    ///
+    /// Blob and index writes are `fs::write`/`fs::rename` traffic that can
+    /// stall a current-thread runtime for tens of milliseconds on Pi flash.
+    /// The sync operation is moved to Tokio's blocking pool. Panics are
+    /// re-raised; graceful cancellation becomes an `Interrupted` I/O error so
+    /// the existing best-effort caller warning still fires.
+    ///
+    /// # Errors
+    /// Returns the underlying [`io::Error`] from [`Self::put`], or
+    /// `ErrorKind::Interrupted` if the blocking task was cancelled at shutdown.
+    pub async fn put_async(
+        self: Arc<Self>,
+        url: impl AsRef<str>,
+        identity: StationIdentity,
+    ) -> io::Result<()> {
+        let url: Box<str> = url.as_ref().into();
+        match tokio::task::spawn_blocking(move || self.put(&url, identity)).await {
+            Ok(result) => result,
+            Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+            Err(err) => {
+                tracing::debug!(error = %err, "station cache put cancelled");
+                Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "station cache put cancelled during shutdown",
+                ))
+            }
+        }
     }
 
     /// Loads `index.json`, degrading to an empty cache when missing/corrupt.

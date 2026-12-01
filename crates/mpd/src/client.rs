@@ -897,7 +897,17 @@ struct MockState {
     playlist_entries: HashMap<Box<str>, Vec<PlaylistEntry>>,
     commands: Vec<MpdMockCommand>,
     injected_fault: Option<Box<str>>,
+    /// Optional one-shot gate used by tests to hold a batched count probe
+    /// while the worker publishes its already-known rows (M-MOCKABLE-SYSCALLS).
+    count_probe_gate: Option<CountProbeGate>,
     events: broadcast::Sender<MpdEvent>,
+}
+
+/// Test-controlled pause around a batched playlist-count probe.
+#[derive(Debug)]
+struct CountProbeGate {
+    entered: std::sync::mpsc::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
 }
 
 impl MockState {
@@ -940,6 +950,7 @@ impl MpdDeviceMock {
                 playlist_entries: HashMap::new(),
                 commands: Vec::new(),
                 injected_fault: None,
+                count_probe_gate: None,
                 events: tx,
             })),
         }
@@ -1009,6 +1020,22 @@ impl MpdDeviceMock {
         self.lock()
             .playlist_entries
             .insert(name.as_str().into(), entries);
+    }
+
+    /// Gates the next batched playlist-count probe: `entered` fires when the
+    /// worker reaches the probe, and the probe blocks until `release` receives.
+    /// Used to prove level-0 rows are published before counts are known.
+    pub fn gate_list_playlist_counts(
+        &self,
+        entered: std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    ) {
+        self.lock().count_probe_gate = Some(CountProbeGate { entered, release });
+    }
+
+    /// Removes a previously installed count-probe gate.
+    pub fn clear_list_playlist_counts_gate(&self) {
+        self.lock().count_probe_gate = None;
     }
 
     /// Injects a fault message returned by subsequent [`MpdDevice`] operations.
@@ -1530,12 +1557,6 @@ impl MpdDevice {
         .await
     }
 
-    /// Lists the entries (stations) of one saved playlist (`listplaylistinfo`).
-    ///
-    /// # Errors
-    /// Returns [`MpdError`] if the playlist does not exist (mirroring MPD's
-    /// `ACK ... No such playlist`), connecting to MPD fails, the command times
-    /// out, or the response is malformed.
     /// Returns station counts for `names` using **one** MPD command list.
     ///
     /// The playlist browser's level-0 subtitles need a count per playlist;
@@ -1557,6 +1578,10 @@ impl MpdDevice {
             move |g| {
                 g.commands
                     .push(MpdMockCommand::ListPlaylistCounts(mock_names.clone()));
+                if let Some(gate) = g.count_probe_gate.take() {
+                    let _ = gate.entered.send(());
+                    let _ = gate.release.recv();
+                }
                 Ok(mock_names
                     .iter()
                     .map(|name| g.playlist_entries.get(name.as_ref()).map_or(0, Vec::len))

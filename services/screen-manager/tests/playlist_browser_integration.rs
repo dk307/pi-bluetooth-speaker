@@ -7,6 +7,7 @@
 //! Slint `MainWindow` through an offscreen mocked framebuffer.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1174,6 +1175,91 @@ fn worker_reports_station_counts_as_the_playlist_subtitle() {
     join_worker(Ok(handle), "playlist-browser");
 }
 
+struct ReleaseOnDrop(mpsc::Sender<()>);
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+#[test]
+fn worker_publishes_playlist_rows_before_count_probe_completes() {
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        mock,
+        resolver,
+        cache,
+        ..
+    } = mocked_worker("playlist-worker-early-rows");
+
+    mock.set_playlists(vec![
+        PlaylistSummary::new(BOLLYWOOD, None::<&str>).expect("summary"),
+        PlaylistSummary::new("stream_art_test.m3u", None::<&str>).expect("summary"),
+    ]);
+    mock.set_playlist_entries(
+        &PlaylistName::new(BOLLYWOOD).expect("name"),
+        vec![PlaylistEntry::new(STREAM_URL, Some("A"), None, 0)],
+    );
+    mock.set_playlist_entries(
+        &PlaylistName::new("stream_art_test.m3u").expect("name"),
+        vec![PlaylistEntry::new(STREAM_URL, Some("B"), None, 0)],
+    );
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    mock.gate_list_playlist_counts(entered_tx, release_rx);
+    let release_guard = ReleaseOnDrop(release_tx);
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::ListPlaylists { generation: 5 });
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("worker reached the batched count probe");
+
+    let early = {
+        let guard = shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.playlist.clone().expect("early playlist publish")
+    };
+    assert_eq!(early.generation, 5);
+    assert_eq!(early.status, BrowseStatus::Ready);
+    let rows = early.playlists.expect("rows are already known");
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter().all(|row| row.subtitle.is_empty()),
+        "counts are not known yet, so subtitles must stay blank"
+    );
+
+    drop(release_guard);
+    let counted = await_publish(&shared, |u| {
+        u.generation == 5
+            && u.playlists.as_ref().is_some_and(|rows| {
+                rows.len() == 2 && rows.iter().any(|row| !row.subtitle.is_empty())
+            })
+    })
+    .expect("counted publish after the batch returns");
+    let rows = counted.playlists.expect("counted rows");
+    assert_eq!(rows[0].subtitle.as_str(), "1 station");
+    assert_eq!(rows[1].subtitle.as_str(), "1 station");
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}
+
 #[test]
 fn worker_splits_station_technical_info_into_the_subtitle() {
     let playlist = "stream_art_test.m3u";
@@ -1515,6 +1601,162 @@ fn worker_resolves_thumbnails_from_the_station_cache_hit_path() {
         "the cached PNG decodes into a pixel buffer"
     );
     running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+}
+
+#[test]
+fn worker_retries_and_replaces_undecodable_cached_art() {
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        mock,
+        resolver,
+        resolver_mock,
+        cache,
+        _dir: dir,
+    } = mocked_worker("playlist-worker-bad-cache-art");
+    let cache_dir = dir.path().to_path_buf();
+    let good_png = minimal_png_bytes();
+
+    // A payload can pass the fetch guards but fail decoding. Committing it to
+    // the cache would strand the station; the worker must retry the waterfall
+    // and replace the blob on success (M-ART-RETRY).
+    cache
+        .put(
+            STREAM_URL,
+            StationIdentity {
+                display_name: "Hits Of Bollywood".into(),
+                image_bytes: Some(b"not a png".to_vec()),
+                name_source: StationNameSource::RadioBrowser,
+            },
+        )
+        .expect("bad cache blob seeded");
+    resolver_mock.set_station_lookup("Hits Of Bollywood", good_png.clone());
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    mock.set_playlist_entries(
+        &PlaylistName::new(BOLLYWOOD).expect("name"),
+        vec![PlaylistEntry::new(
+            STREAM_URL,
+            Some("Hits Of Bollywood"),
+            None,
+            0,
+        )],
+    );
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 9,
+        name: BOLLYWOOD.into(),
+        display_name: "Bollywood".into(),
+    });
+
+    let published = await_publish(&shared, |u| !u.images.is_empty())
+        .expect("waterfall art after undecodable cache hit");
+    let size = published.images[0].1.size();
+    assert!(size.width > 0 && size.height > 0, "recovered art decoded");
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+
+    let reopened = StationCache::at(cache_dir).expect("reopen cache after worker");
+    let cached = reopened.get(STREAM_URL).expect("cache entry survives");
+    assert_eq!(
+        cached.image_bytes,
+        Some(good_png),
+        "successful re-resolution replaces the undecodable blob"
+    );
+}
+
+#[test]
+fn worker_aborts_a_superseded_thumbnail_batch_instead_of_waiting() {
+    const FIRST: &str = "first.m3u";
+    const SECOND: &str = "second.m3u";
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        mock,
+        resolver,
+        resolver_mock,
+        cache,
+        ..
+    } = mocked_worker("playlist-worker-abort-batch");
+
+    mock.set_playlist_entries(
+        &PlaylistName::new(FIRST).expect("name"),
+        vec![PlaylistEntry::new(
+            STREAM_URL,
+            Some("First Station"),
+            None,
+            0,
+        )],
+    );
+    mock.set_playlist_entries(
+        &PlaylistName::new(SECOND).expect("name"),
+        vec![PlaylistEntry::new(
+            STREAM_URL,
+            Some("Second Station"),
+            None,
+            0,
+        )],
+    );
+    resolver_mock.set_station_lookup("First Station", minimal_png_bytes());
+    resolver_mock.set_station_lookup("Second Station", minimal_png_bytes());
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    resolver_mock.gate_station_lookup(entered_tx, release_rx);
+    let release_guard = ReleaseOnDrop(release_tx);
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 1,
+        name: FIRST.into(),
+        display_name: "First".into(),
+    });
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("first batch reached the gated art lookup");
+
+    // The first batch is now parked in a slow lookup. The second browse must
+    // publish immediately; awaiting the old batch would stall until release.
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 2,
+        name: SECOND.into(),
+        display_name: "Second".into(),
+    });
+    let second = await_publish(&shared, |u| {
+        u.generation == 2
+            && u.stations
+                .as_ref()
+                .is_some_and(|(name, _)| name.as_str() == SECOND)
+    })
+    .expect("second browse published while the first art lookup was still blocked");
+    assert_eq!(second.status, BrowseStatus::Ready);
+
+    resolver_mock.clear_station_lookup_gate();
+    running.store(false, Ordering::Relaxed);
+    drop(release_guard);
     join_worker(Ok(handle), "playlist-browser");
 }
 

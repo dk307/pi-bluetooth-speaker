@@ -805,8 +805,8 @@ pub fn join_worker(res: std::io::Result<std::thread::JoinHandle<()>>, label: &st
 /// Spawns the playlist browser worker thread.
 ///
 /// # Errors
-/// Returns an [`std::io::Error`] if the station cache cannot be opened or
-/// spawning the OS thread fails.
+/// Returns an [`std::io::Error`] only if spawning the OS thread fails. A
+/// cache-open failure is logged and falls back to in-memory mode.
 pub fn spawn_playlist_worker(
     shared: Arc<Mutex<BtSharedUpdate>>,
     running: Arc<AtomicBool>,
@@ -900,9 +900,10 @@ async fn run_playlist_worker(
 ) {
     tracing::info!("Playlist browser worker started");
 
-    // Supervised thumbnail batch: the handle is awaited (and any worker panic
-    // re-raised) before a new batch starts and on shutdown. Dropping it would
-    // silently swallow a bug panic in identity/art resolution (M-PANIC-ON-BUG).
+    // Supervised thumbnail batch: a superseded batch is aborted (not awaited)
+    // so a slow art waterfall cannot delay the next browse; the handle is still
+    // awaited to re-raise any panic already observed (M-PANIC-ON-BUG). The
+    // active batch is awaited on shutdown.
     let mut batch_handle: Option<tokio::task::JoinHandle<()>> = None;
 
     while running.load(Ordering::Relaxed) {
@@ -936,36 +937,59 @@ async fn run_playlist_worker(
                     );
                     match device.list_playlists().await {
                         Ok(lists) => {
-                            // Probe all `listplaylistinfo` names in ONE MPD
-                            // command list. Sequential per-playlist probes
-                            // would hold the worker command loop for
-                            // P × timeout on a degraded MPD, starving
-                            // OpenPlaylist/PlayStation commands (Tier 1 event
-                            // delivery). A failed batch leaves subtitles blank
-                            // rather than inventing a count.
-                            let names: Vec<_> = lists.iter().map(|p| p.name().clone()).collect();
-                            let counts = device.list_playlist_counts(&names).await.ok();
-                            let rows: Vec<crate::ui::PlaylistRow> = lists
-                                .iter()
-                                .enumerate()
-                                .map(|(idx, p)| {
-                                    let count = counts.as_ref().and_then(|c| c.get(idx).copied());
-                                    crate::ui::PlaylistRow {
-                                        name: slint::SharedString::from(p.name().as_str()),
-                                        display_name: slint::SharedString::from(p.display_name()),
-                                        subtitle: crate::ui::station_count_label(count),
-                                    }
-                                })
-                                .collect();
+                            // Names are already known: publish the rows at
+                            // once with blank subtitles. A slow/failing count
+                            // probe must never keep the whole level behind
+                            // `Loading`. Counts still arrive in ONE MPD
+                            // command list, so the bounded follow-up publish
+                            // cannot become P sequential timeouts.
+                            let make_rows =
+                                |counts: Option<&[usize]>| -> Vec<crate::ui::PlaylistRow> {
+                                    lists
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(idx, p)| {
+                                            let count = counts.and_then(|c| c.get(idx).copied());
+                                            crate::ui::PlaylistRow {
+                                                name: slint::SharedString::from(p.name().as_str()),
+                                                display_name: slint::SharedString::from(
+                                                    p.display_name(),
+                                                ),
+                                                subtitle: crate::ui::station_count_label(count),
+                                            }
+                                        })
+                                        .collect()
+                                };
                             publish_playlist(
                                 &shared,
                                 crate::ui::PlaylistSharedUpdate {
                                     generation,
-                                    playlists: Some(rows),
+                                    playlists: Some(make_rows(None)),
                                     status: crate::ui::BrowseStatus::Ready,
                                     ..Default::default()
                                 },
                             );
+
+                            let names: Vec<_> = lists.iter().map(|p| p.name().clone()).collect();
+                            match device.list_playlist_counts(&names).await {
+                                Ok(counts) => {
+                                    publish_playlist(
+                                        &shared,
+                                        crate::ui::PlaylistSharedUpdate {
+                                            generation,
+                                            playlists: Some(make_rows(Some(&counts))),
+                                            status: crate::ui::BrowseStatus::Ready,
+                                            ..Default::default()
+                                        },
+                                    );
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        error = %e.summary(),
+                                        "Failed to batch playlist station counts; keeping blank subtitles"
+                                    );
+                                }
+                            }
                         }
                         Err(e) => {
                             tracing::warn!(error = %e.summary(), "Failed to list playlists");
@@ -1026,8 +1050,12 @@ async fn run_playlist_worker(
                                     let title = e.title().filter(|t| !speaker_mpd::is_url_like(t));
                                     let resolved_name: String = title.map_or_else(
                                         || {
-                                            if let Some(cached) = cache.get(e.uri()) {
-                                                cached.display_name.to_string()
+                                            // Name-only lookup: the thumbnail
+                                            // task reads the blob later. Never
+                                            // pay a 4 MiB disk read just to
+                                            // discard the bytes (M-THROUGHPUT).
+                                            if let Some(name) = cache.get_name(e.uri()) {
+                                                name.to_string()
                                             } else {
                                                 // Never render the raw stream URL:
                                                 // the hostname is the first
@@ -1088,6 +1116,7 @@ async fn run_playlist_worker(
                             let gen_num = generation;
                             let entries = entries.clone();
                             if let Some(handle) = batch_handle.take() {
+                                handle.abort();
                                 await_thumbnail_task(handle).await;
                             }
                             batch_handle = Some(tokio::spawn(async move {
@@ -1196,11 +1225,11 @@ async fn resolve_station_thumbnails_batch(
         let cache = Arc::clone(&cache);
         let shared = Arc::clone(&shared);
         let handle = tokio::spawn(async move {
-            // Cache hit with art: publish the decoded logo immediately.
-            // Cache hit with a name only: retry art through the waterfall.
-            // A transient logo failure must not be permanent just because it
-            // was recorded as `image_bytes: None` on a previous browse.
-            if let Some(cached) = cache.get(&url) {
+            // Cache hit with decodable art: publish it at once. A hit with a
+            // name only, OR with a blob that fails to decode, must still run
+            // the art-retry waterfall so one bad fetch is not permanent
+            // (M-ART-RETRY). Blob I/O is offloaded by `get_async`/`put_async`.
+            if let Some(cached) = Arc::clone(&cache).get_async(&url).await {
                 if let Some(bytes) = cached.image_bytes.clone() {
                     if let Some((buf, _seed)) = decode_cover_image(bytes).await {
                         publish_playlist(
@@ -1211,8 +1240,13 @@ async fn resolve_station_thumbnails_batch(
                                 ..Default::default()
                             },
                         );
+                        return;
                     }
-                    return;
+                    tracing::warn!(
+                        url = %url,
+                        "Cached station art failed to decode; retrying waterfall"
+                    );
+                    // Fall through using `cached.display_name`, never return.
                 }
                 let art_name = entry_title
                     .as_deref()
@@ -1228,7 +1262,7 @@ async fn resolve_station_thumbnails_batch(
                     None
                 };
                 let art_bytes = favicon.clone().or_else(|| art.image_bytes.clone());
-                if let Some(bytes) = art_bytes.clone()
+                let decoded = if let Some(bytes) = art_bytes.clone()
                     && let Some((buf, _seed)) = decode_cover_image(bytes).await
                 {
                     publish_playlist(
@@ -1239,15 +1273,19 @@ async fn resolve_station_thumbnails_batch(
                             ..Default::default()
                         },
                     );
-                }
-                // Persist only station-specific art; otherwise keep the
-                // name-only entry so the waterfall is retried next browse.
-                if (favicon.is_some() || !generic)
+                    true
+                } else {
+                    false
+                };
+                // Persist only station-specific art that actually decodes;
+                // committing a bad blob would strand this station forever.
+                if decoded
+                    && (favicon.is_some() || !generic)
                     && let Some(bytes) = art_bytes
                 {
                     let mut refreshed = cached;
                     refreshed.image_bytes = Some(bytes);
-                    if let Err(e) = cache.put(&url, refreshed) {
+                    if let Err(e) = Arc::clone(&cache).put_async(&url, refreshed).await {
                         tracing::warn!(error = %e, url = %url, "Failed to cache retried station art");
                     }
                 }
@@ -1276,12 +1314,25 @@ async fn resolve_station_thumbnails_batch(
             };
             let art_bytes = station_art.clone().or_else(|| art.image_bytes.clone());
 
+            // Decode BEFORE persisting: a payload that passes fetch guards
+            // but fails decoding (truncated body, HTML with image MIME) must
+            // never be committed as station art (M-ART-RETRY).
+            let decoded = if let Some(bytes) = art_bytes {
+                decode_cover_image(bytes).await.map(|(buf, _seed)| buf)
+            } else {
+                None
+            };
+
             // Cache station-specific art only; a generic fallback leaves a
             // name-only entry so the next browse retries resolution.
-            let mut identity_to_cache = identity.clone();
-            identity_to_cache.image_bytes = station_art;
-            if let Err(e) = cache.put(&url, identity_to_cache) {
-                tracing::warn!(error = %e, url = %url, "Failed to cache station identity");
+            if decoded.is_some()
+                && let Some(bytes) = station_art
+            {
+                let mut identity_to_cache = identity.clone();
+                identity_to_cache.image_bytes = Some(bytes);
+                if let Err(e) = Arc::clone(&cache).put_async(&url, identity_to_cache).await {
+                    tracing::warn!(error = %e, url = %url, "Failed to cache station identity");
+                }
             }
 
             // A titleless row started with the hostname; replace it with the
@@ -1297,11 +1348,8 @@ async fn resolve_station_thumbnails_batch(
                 ));
             }
 
-            // Publish art if resolved (by-name logo or by-URL favicon)
-            if let Some(bytes) = art_bytes
-                && let Some(buf) = decode_cover_image(bytes).await
-            {
-                delta.images.push((idx, buf.0));
+            if let Some(buf) = decoded {
+                delta.images.push((idx, buf));
             }
             if !delta.names.is_empty() || !delta.images.is_empty() {
                 publish_playlist(&shared, delta);

@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 use speaker_common::diag::ScopedTempDir;
 use speaker_mpd::{
@@ -76,35 +77,51 @@ fn unescape_regex_literal_unescapes_and_trims() {
 
 #[test]
 fn parse_radio_browser_by_url_fixture_handles_valid_empty_and_invalid() {
-    // Valid: first station with a non-empty name wins; favicon kept.
+    const URL: &str = "https://rp.example/flac";
+    // Only a record whose URL matches the queried stream is accepted; a fuzzy
+    // `/search` result for an unrelated station must never supply the name.
     let json = br#"[
-        {"name": "", "favicon": "https://skip/me.png"},
-        {"name": "Radio Paradise", "favicon": "https://x/y.png"}
+        {"name": "Wrong Station", "url": "https://other.example/", "favicon": "https://wrong/x.png"},
+        {"name": "", "url": "https://rp.example/flac", "favicon": "https://skip/me.png"},
+        {"name": "Radio Paradise", "url": "https://rp.example/flac", "favicon": "https://x/y.png"}
     ]"#;
     assert_eq!(
-        parse_radio_browser_by_url(json),
+        parse_radio_browser_by_url(json, URL),
         Some((
             "Radio Paradise".to_string(),
             Some("https://x/y.png".to_string())
         ))
     );
-
-    // Missing favicon → `(name, None)`; invalid favicon scheme filtered.
-    let no_favicon = br#"[{"name": "Solo FM"}]"#;
     assert_eq!(
-        parse_radio_browser_by_url(no_favicon),
+        parse_radio_browser_by_url(json, "https://unregistered.example/"),
+        None,
+        "an unmatched fuzzy result must not supply a station name"
+    );
+
+    // `url_resolved` is also authoritative; missing favicon and invalid
+    // favicon scheme degrade to `(name, None)`.
+    let no_favicon = br#"[{"name": "Solo FM", "url_resolved": "https://rp.example/flac"}]"#;
+    assert_eq!(
+        parse_radio_browser_by_url(no_favicon, URL),
         Some(("Solo FM".to_string(), None))
     );
-    let bad_favicon = br#"[{"name": "Solo FM", "favicon": "ftp://x"}]"#;
+    let bad_favicon =
+        br#"[{"name": "Solo FM", "url": "https://rp.example/flac", "favicon": "ftp://x"}]"#;
     assert_eq!(
-        parse_radio_browser_by_url(bad_favicon),
+        parse_radio_browser_by_url(bad_favicon, URL),
         Some(("Solo FM".to_string(), None))
     );
 
     // No non-empty names, invalid JSON, empty array → None.
-    assert_eq!(parse_radio_browser_by_url(br#"[{"name": "  "}]"#), None);
-    assert_eq!(parse_radio_browser_by_url(b"not json"), None);
-    assert_eq!(parse_radio_browser_by_url(b"[]"), None);
+    assert_eq!(
+        parse_radio_browser_by_url(
+            br#"[{"name": "  ", "url": "https://rp.example/flac"}]"#,
+            URL
+        ),
+        None
+    );
+    assert_eq!(parse_radio_browser_by_url(b"not json", URL), None);
+    assert_eq!(parse_radio_browser_by_url(b"[]", URL), None);
 }
 
 /// Manifest fixture: rule 1 has an escaped `name_match` and a `url_match`;
@@ -335,6 +352,83 @@ fn station_cache_roundtrips_name_and_art_bytes() {
         .get("https://rp.example/stream")
         .expect("entry must survive reopen");
     assert_eq!(loaded.display_name.as_ref(), "Radio Paradise");
+}
+
+#[test]
+fn station_cache_get_name_never_reads_the_art_blob() {
+    let tmp = ScopedTempDir::new("name-only");
+    let cache = StationCache::at(tmp.path()).expect("cache dir must open");
+    let url = "https://name-only.example/stream";
+    cache
+        .put(
+            url,
+            StationIdentity {
+                display_name: Box::from("Name Only Radio"),
+                image_bytes: Some(vec![9, 9, 9]),
+                name_source: StationNameSource::RadioBrowser,
+            },
+        )
+        .expect("put must succeed");
+
+    // Simulate an unreadable/removed blob: the name stays available without
+    // touching disk, while `get` degrades to `image_bytes: None`.
+    for entry in fs::read_dir(tmp.path()).expect("read cache dir") {
+        let path = entry.expect("dir entry").path();
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("art-"))
+        {
+            fs::remove_file(path).expect("remove art blob");
+        }
+    }
+
+    assert_eq!(
+        cache.get_name(url).as_deref(),
+        Some("Name Only Radio"),
+        "row builders need only the cached label"
+    );
+    let full = cache.get(url).expect("index entry still readable");
+    assert_eq!(full.display_name.as_ref(), "Name Only Radio");
+    assert_eq!(full.image_bytes, None);
+}
+
+#[tokio::test]
+async fn station_cache_async_wrappers_roundtrip_art_and_names() {
+    let tmp = ScopedTempDir::new("async-cache");
+    let cache = Arc::new(StationCache::at(tmp.path()).expect("cache dir must open"));
+    let url: Box<str> = "https://async.example/stream".into();
+    let identity = StationIdentity {
+        display_name: Box::from("Async Radio"),
+        image_bytes: Some(vec![1, 2, 3, 4]),
+        name_source: StationNameSource::RadioBrowser,
+    };
+
+    Arc::clone(&cache)
+        .put_async(url.clone(), identity.clone())
+        .await
+        .expect("async put must succeed");
+    let loaded = Arc::clone(&cache)
+        .get_async(url.clone())
+        .await
+        .expect("async get must find the entry");
+    assert_eq!(loaded.display_name, identity.display_name);
+    assert_eq!(loaded.image_bytes, identity.image_bytes);
+    assert_eq!(loaded.name_source, identity.name_source);
+
+    // Replacing art with an undecodable payload is still persisted faithfully;
+    // the worker now validates decode before calling `put_async`.
+    let mut refreshed = loaded;
+    refreshed.image_bytes = Some(vec![5, 6]);
+    Arc::clone(&cache)
+        .put_async(url.clone(), refreshed)
+        .await
+        .expect("async refresh must succeed");
+    let name = cache.get_name(&url).expect("name-only lookup");
+    assert_eq!(name.as_ref(), "Async Radio");
+    assert_eq!(
+        Arc::clone(&cache).get_async(url).await.unwrap().image_bytes,
+        Some(vec![5, 6])
+    );
 }
 
 #[test]

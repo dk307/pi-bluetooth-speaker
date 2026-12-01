@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -45,6 +46,9 @@ const USER_AGENT: &str = concat!("pi-bluetooth-speaker/", env!("CARGO_PKG_VERSIO
 /// Verified-live Radio-Browser node. The generic `api.radio-browser.info`
 /// name currently resolves to a Netlify 404 page, so it must not be used.
 const RADIO_BROWSER_SEARCH_URL: &str = "https://de1.api.radio-browser.info/json/stations/search";
+/// Exact by-URL endpoint. `/json/stations/search?url=…` is a fuzzy match and
+/// can return an unrelated station for an unregistered stream URL.
+const RADIO_BROWSER_BY_URL: &str = "https://de1.api.radio-browser.info/json/stations/byurl";
 const ART_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
 const TRACK_LOOKUP_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 
@@ -488,6 +492,14 @@ struct MockArtState {
     station_lookup: HashMap<Box<str>, Vec<u8>>,
     station_by_url: HashMap<Box<str>, StationIdentity>,
     local_files: HashMap<Box<str>, Vec<u8>>,
+    /// One-shot gate to simulate a slow art lookup while a new browse arrives.
+    station_lookup_gate: Option<ArtLookupGate>,
+}
+
+#[derive(Debug)]
+struct ArtLookupGate {
+    entered: mpsc::Sender<()>,
+    release: mpsc::Receiver<()>,
 }
 
 impl StreamArtResolverMock {
@@ -541,6 +553,24 @@ impl StreamArtResolverMock {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .local_files
             .insert(Box::from(path), bytes);
+    }
+
+    /// Gates the next station-logo lookup: `entered` fires when the art task
+    /// reaches it and the lookup blocks until `release` receives. Used to prove
+    /// a superseded thumbnail batch is aborted rather than awaited.
+    pub fn gate_station_lookup(&self, entered: mpsc::Sender<()>, release: mpsc::Receiver<()>) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .station_lookup_gate = Some(ArtLookupGate { entered, release });
+    }
+
+    /// Removes a previously installed station-logo lookup gate.
+    pub fn clear_station_lookup_gate(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .station_lookup_gate = None;
     }
 }
 
@@ -886,12 +916,20 @@ impl StreamArtResolver {
             Box::from(cleaned.to_ascii_lowercase()),
         );
         match &*self.backend {
-            ResolverBackend::Mock(mock) => mock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .station_lookup
-                .get(key.1.as_ref())
-                .cloned(),
+            ResolverBackend::Mock(mock) => {
+                let (found, gate) = {
+                    let mut guard = mock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let found = guard.station_lookup.get(key.1.as_ref()).cloned();
+                    (found, guard.station_lookup_gate.take())
+                };
+                if let Some(gate) = gate {
+                    let _ = gate.entered.send(());
+                    let _ = gate.release.recv();
+                }
+                found
+            }
             ResolverBackend::Live {
                 agent, track_cache, ..
             } => {
@@ -1287,11 +1325,9 @@ fn clean_station_query(raw: &str) -> String {
 /// the first non-empty station name, with `favicon_url` filtered to `http(s)`.
 fn fetch_radio_browser_by_url(agent: &ureq::Agent, url: &str) -> Option<(String, Option<String>)> {
     let mut resp = agent
-        .get(RADIO_BROWSER_SEARCH_URL)
+        .get(RADIO_BROWSER_BY_URL)
         .header("User-Agent", USER_AGENT)
         .query("url", url)
-        .query("limit", "1")
-        .query("hidebroken", "true")
         .call()
         .ok()?;
     let mut bytes = Vec::new();
@@ -1300,7 +1336,7 @@ fn fetch_radio_browser_by_url(agent: &ureq::Agent, url: &str) -> Option<(String,
         .take(256 * 1024)
         .read_to_end(&mut bytes)
         .ok()?;
-    parse_radio_browser_by_url(&bytes)
+    parse_radio_browser_by_url(&bytes, url)
 }
 
 fn fetch_radio_browser_favicon(agent: &ureq::Agent, station_name: &str) -> Option<Vec<u8>> {
