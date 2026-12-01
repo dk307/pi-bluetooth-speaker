@@ -291,6 +291,11 @@ export component TopStatusBar inherits Rectangle {
         y: (root.height - self.height) / 2;
         width: root.name_width;
         height: 48px;
+        // With no paired device connected, the Bluetooth title is only the
+        // "Waiting for Connection..." placeholder: hide the whole hit box so
+        // the bar does not advertise a tappable device name. Other sources
+        // (e.g. the music player) always show their title.
+        visible: root.active_source_id != "bluetooth" || root.bt_connected;
 
         device_text := Text {
             width: parent.width;

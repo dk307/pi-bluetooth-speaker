@@ -7,6 +7,7 @@ import {
     TouchScale,
 } from "@material/material.slint";
 import { AmbientWaveSprites, MarqueeCompose } from "marquee_state.slint";
+import { SourceActionButton } from "source_action_button.slint";
 import "./fonts/InterTabular-Bold.ttf";
 
 // Scrolling marquee over pre-rendered strip or live text.
@@ -301,6 +302,7 @@ export component NowPlayingView inherits Rectangle {
     callback settings_clicked();
     callback visualizer_clicked();
     callback open_playlist_browser();
+    callback open_bluetooth_devices();
 
     // Pre-warm the glyph atlas on the first frame for tabular playback timer
     // digits so 1 Hz mm:ss updates never trigger cold glyph rasterization.
@@ -776,19 +778,26 @@ export component NowPlayingView inherits Rectangle {
     // `left_col` geometry, never a literal pixel offset) so it reads as the
     // media player's control sitting next to the artwork. Only the MPD media
     // player has playlists, so it is hidden for every other active source.
-    playlist_btn := OutlineIconButton {
+    playlist_btn := SourceActionButton {
         x: left_col.x + left_col.width + MaterialStyleMetrics.spacing_16;
         y: settings_btn.y;
         visible: root.active_source_id == "rmpd";
         icon: @image-url("../../../assets/icons/radio.svg");
         tooltip: "Playlists";
-        button_size: MaterialStyleMetrics.size_56;
-        icon_size: MaterialStyleMetrics.size_30;
-        icon_color: MaterialPalette.primary;
-        background_color: MaterialPalette.surface;
-        border_color: MaterialPalette.outline_variant;
-        cache-rendering-hint: true;
         clicked => { root.open_playlist_browser(); }
+    }
+
+    // Bluetooth counterpart of the playlist launch: same position and M3
+    // outline styling, but it opens the devices screen with the same effect
+    // as tapping the center device name in the top status bar. The two are
+    // mutually exclusive via the active source.
+    bt_devices_btn := SourceActionButton {
+        x: playlist_btn.x;
+        y: playlist_btn.y;
+        visible: root.active_source_id == "bluetooth";
+        icon: @image-url("../../../assets/icons/bluetooth-device.svg");
+        tooltip: "Bluetooth Devices";
+        clicked => { root.open_bluetooth_devices(); }
     }
 
     // Dedicated Visualizer launch button anchored just left of Settings.
