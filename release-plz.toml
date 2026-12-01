@@ -50,6 +50,7 @@ changelog_include = [
     "speaker-diagnostics",
     "speaker-dsp",
     "speaker-hardware",
+    "speaker-mpd",
     "speaker-title-breaker",
 ]
 
@@ -71,6 +72,10 @@ version_group = "appliance"
 
 [[package]]
 name = "speaker-hardware"
+version_group = "appliance"
+
+[[package]]
+name = "speaker-mpd"
 version_group = "appliance"
 
 [[package]]
