@@ -1189,7 +1189,15 @@ fn worker_reports_station_counts_as_the_playlist_subtitle() {
     .expect("spawn playlist worker");
 
     commands.push(PlaylistCommand::ListPlaylists { generation: 1 });
-    let listed = await_publish(&shared, |u| u.playlists.is_some()).expect("playlists publish");
+    // The worker publishes rows twice: immediately with blank subtitles, then
+    // after the batched probe with counts. Waiting only for `playlists.is_some()`
+    // can sample the first snapshot on another core and fail intermittently.
+    let listed = await_publish(&shared, |u| {
+        u.playlists
+            .as_ref()
+            .is_some_and(|rows| rows.len() == 2 && rows.iter().all(|row| !row.subtitle.is_empty()))
+    })
+    .expect("playlists publish with counted subtitles");
     let rows = listed.playlists.expect("playlists");
     assert_eq!(rows.len(), 2);
     assert_eq!(
