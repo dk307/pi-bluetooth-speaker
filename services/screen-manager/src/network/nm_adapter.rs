@@ -409,20 +409,23 @@ pub fn build_ipv4_patch(config: &Ipv4Config) -> Result<SettingsPatch, NetworkErr
 /// Maps an `nmrs` [`ConnectionError`] onto the domain [`NetworkError`].
 #[must_use]
 pub fn map_nm_error(err: ConnectionError) -> NetworkError {
+    let msg = err.to_string();
     match err {
         ConnectionError::AuthFailed
         | ConnectionError::MissingPassword
         | ConnectionError::SupplicantConfigFailed => {
-            NetworkError::invalid_credentials(err.to_string())
+            NetworkError::invalid_credentials(msg).with_source(err)
         }
         ConnectionError::Timeout | ConnectionError::SupplicantTimeout => {
-            NetworkError::timeout(err.to_string())
+            NetworkError::timeout(msg).with_source(err)
         }
         ConnectionError::NotFound
         | ConnectionError::NoWifiDevice
         | ConnectionError::NoWiredDevice
         | ConnectionError::NoSavedConnection
-        | ConnectionError::SavedConnectionNotFound(_) => NetworkError::not_found(err.to_string()),
-        other => NetworkError::dbus(other.to_string()),
+        | ConnectionError::SavedConnectionNotFound(_) => {
+            NetworkError::not_found(msg).with_source(err)
+        }
+        other => NetworkError::dbus(msg).with_source(other),
     }
 }

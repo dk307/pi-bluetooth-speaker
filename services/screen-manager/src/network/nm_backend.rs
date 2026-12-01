@@ -10,22 +10,8 @@ use super::mock::sort_wifi;
 use super::nm_api::{NmApi, NmProfileKind, NmSavedProfile, NmState, NmWifiNetwork, NmWiredDevice};
 use super::types::{
     CheckpointHandle, EthernetStatus, IpTarget, Ipv4Config, NetworkError, NetworkSnapshotView,
-    WifiNetworkInfo,
+    WifiNetworkInfo, join_dns,
 };
-
-fn join_dns(dns: &[std::net::Ipv4Addr]) -> Option<Box<str>> {
-    if dns.is_empty() {
-        None
-    } else {
-        Some(
-            dns.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-                .into(),
-        )
-    }
-}
 
 /// `NetworkManager` backend generic over the injected [`NmApi`].
 #[derive(Debug)]

@@ -270,9 +270,26 @@ enum NetworkErrorKind {
     Cancelled(Box<str>),
 }
 
+/// Formats a slice of IPv4 DNS servers as a comma-separated string, or `None` when empty.
+#[must_use]
+pub(crate) fn join_dns(dns: &[Ipv4Addr]) -> Option<Box<str>> {
+    if dns.is_empty() {
+        None
+    } else {
+        Some(
+            dns.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+                .into(),
+        )
+    }
+}
+
 /// Canonical error type for `NetworkManager` and mock networking operations.
 pub struct NetworkError {
     kind: NetworkErrorKind,
+    source: Option<Box<dyn Error + Send + Sync>>,
     backtrace: Backtrace,
 }
 
@@ -282,6 +299,7 @@ impl NetworkError {
     pub fn invalid_credentials(msg: impl Into<Box<str>>) -> Self {
         Self {
             kind: NetworkErrorKind::InvalidCredentials(msg.into()),
+            source: None,
             backtrace: Backtrace::capture(),
         }
     }
@@ -291,6 +309,7 @@ impl NetworkError {
     pub fn timeout(msg: impl Into<Box<str>>) -> Self {
         Self {
             kind: NetworkErrorKind::Timeout(msg.into()),
+            source: None,
             backtrace: Backtrace::capture(),
         }
     }
@@ -300,6 +319,7 @@ impl NetworkError {
     pub fn not_found(msg: impl Into<Box<str>>) -> Self {
         Self {
             kind: NetworkErrorKind::NotFound(msg.into()),
+            source: None,
             backtrace: Backtrace::capture(),
         }
     }
@@ -309,6 +329,7 @@ impl NetworkError {
     pub fn invalid_input(msg: impl Into<Box<str>>) -> Self {
         Self {
             kind: NetworkErrorKind::InvalidInput(msg.into()),
+            source: None,
             backtrace: Backtrace::capture(),
         }
     }
@@ -318,6 +339,7 @@ impl NetworkError {
     pub fn dbus(msg: impl Into<Box<str>>) -> Self {
         Self {
             kind: NetworkErrorKind::Dbus(msg.into()),
+            source: None,
             backtrace: Backtrace::capture(),
         }
     }
@@ -327,8 +349,16 @@ impl NetworkError {
     pub fn cancelled(msg: impl Into<Box<str>>) -> Self {
         Self {
             kind: NetworkErrorKind::Cancelled(msg.into()),
+            source: None,
             backtrace: Backtrace::capture(),
         }
+    }
+
+    /// Attaches an upstream cause for [`std::error::Error::source`].
+    #[must_use]
+    pub fn with_source(mut self, source: impl Error + Send + Sync + 'static) -> Self {
+        self.source = Some(Box::new(source));
+        self
     }
 
     /// Returns `true` when authentication / passphrase failed.
@@ -385,6 +415,7 @@ impl fmt::Debug for NetworkError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("NetworkError")
             .field("kind", &self.kind)
+            .field("source", &self.source)
             .field("backtrace", &self.backtrace)
             .finish()
     }
@@ -400,4 +431,8 @@ impl Display for NetworkError {
     }
 }
 
-impl Error for NetworkError {}
+impl Error for NetworkError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.source.as_deref().map(|e| e as &(dyn Error + 'static))
+    }
+}

@@ -6,7 +6,7 @@ use tokio::sync::Notify;
 
 use super::types::{
     CheckpointHandle, EthernetStatus, IpTarget, Ipv4Config, NetworkError, NetworkSnapshotView,
-    WifiNetworkInfo, WifiSecurityKind,
+    WifiNetworkInfo, WifiSecurityKind, join_dns,
 };
 
 /// In-memory state for [`MockBackend`].
@@ -478,20 +478,6 @@ pub(crate) fn sort_wifi(networks: &mut [WifiNetworkInfo]) {
     });
 }
 
-fn format_dns(dns: &[std::net::Ipv4Addr]) -> Option<Box<str>> {
-    if dns.is_empty() {
-        None
-    } else {
-        Some(
-            dns.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-                .into(),
-        )
-    }
-}
-
 fn apply_mock_eth_ipv4(
     snapshot: &mut NetworkSnapshotView,
     config: &Ipv4Config,
@@ -511,7 +497,7 @@ fn apply_mock_eth_ipv4(
             eth.is_static = true;
             eth.ip4_cidr = Some(st.address.to_string().into());
             eth.gateway = st.gateway.map(|g| g.to_string().into());
-            eth.dns = format_dns(&st.dns);
+            eth.dns = join_dns(&st.dns);
         }
     }
     Ok(())
@@ -557,7 +543,7 @@ fn apply_mock_wifi_ipv4(
             Ipv4Config::Static(st) => {
                 snapshot.wifi_ip4_cidr = Some(st.address.to_string().into());
                 snapshot.wifi_gateway = st.gateway.map(|g| g.to_string().into());
-                snapshot.wifi_dns = format_dns(&st.dns);
+                snapshot.wifi_dns = join_dns(&st.dns);
             }
         }
     }

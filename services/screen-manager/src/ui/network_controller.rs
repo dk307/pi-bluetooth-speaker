@@ -328,13 +328,33 @@ pub fn spawn_network_worker_with_timeout(
         .expect("spawn network-dbus-worker thread")
 }
 
+async fn refresh_snapshot(
+    client: &NetworkClient,
+    current_snap: &mut NetworkSnapshotView,
+    context: &str,
+) -> Option<Box<str>> {
+    match client.snapshot().await {
+        Ok(snap) => {
+            *current_snap = snap;
+            None
+        }
+        Err(err) => {
+            let summary = err.summary().into_boxed_str();
+            tracing::warn!(error = %summary, "{context}");
+            Some(summary)
+        }
+    }
+}
+
 async fn run_worker_loop(
     client: NetworkClient,
     mut cmd_rx: tokio_mpsc::UnboundedReceiver<NetworkCommand>,
     ui_tx: std_mpsc::Sender<NetworkUiUpdate>,
     checkpoint_timeout_secs: u32,
 ) {
-    let mut current_snap = client.snapshot().await.unwrap_or_default();
+    let mut current_snap = NetworkSnapshotView::default();
+    let initial_err =
+        refresh_snapshot(&client, &mut current_snap, "initial network snapshot").await;
     let mut active_checkpoint: Option<(CheckpointHandle, u32)> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -342,6 +362,7 @@ async fn run_worker_loop(
 
     let _ = ui_tx.send(NetworkUiUpdate {
         snapshot: current_snap.clone(),
+        error_banner: initial_err,
         ..NetworkUiUpdate::default()
     });
 
@@ -361,30 +382,45 @@ async fn run_worker_loop(
                 ).await;
             }
             () = client.wait_for_change() => {
-                if let Ok(snap) = client.snapshot().await {
-                    current_snap = snap;
-                    let _ = ui_tx.send(NetworkUiUpdate {
-                        snapshot: current_snap.clone(),
-                        checkpoint_secs: active_checkpoint.as_ref().map(|(_, s)| *s),
-                        ..NetworkUiUpdate::default()
-                    });
-                }
+                let err = refresh_snapshot(&client, &mut current_snap, "network change snapshot").await;
+                let _ = ui_tx.send(NetworkUiUpdate {
+                    snapshot: current_snap.clone(),
+                    error_banner: err,
+                    checkpoint_secs: active_checkpoint.as_ref().map(|(_, s)| *s),
+                    ..NetworkUiUpdate::default()
+                });
             }
             _ = tick.tick(), if active_checkpoint.is_some() => {
                 if let Some((handle, secs)) = active_checkpoint.as_mut() {
                     if *secs <= 1 {
                         let handle_owned = handle.clone();
-                        active_checkpoint = None;
-                        let _ = client.revert_checkpoint(&handle_owned).await;
-                        if let Ok(snap) = client.snapshot().await {
-                            current_snap = snap;
+                        match client.revert_checkpoint(&handle_owned).await {
+                            Ok(()) => {
+                                active_checkpoint = None;
+                                let _ = refresh_snapshot(&client, &mut current_snap, "post-expiry snapshot").await;
+                                let _ = ui_tx.send(NetworkUiUpdate {
+                                    snapshot: current_snap.clone(),
+                                    toast: Some(
+                                        format!(
+                                            "Static IPv4 reverted ({}s timer expired)",
+                                            handle_owned.timeout_secs
+                                        )
+                                        .into_boxed_str(),
+                                    ),
+                                    checkpoint_secs: None,
+                                    ..NetworkUiUpdate::default()
+                                });
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err.summary(), "checkpoint expiry revert failed");
+                                let _ = ui_tx.send(NetworkUiUpdate {
+                                    snapshot: current_snap.clone(),
+                                    error_banner: Some(err.summary().into_boxed_str()),
+                                    checkpoint_secs: Some(*secs),
+                                    ..NetworkUiUpdate::default()
+                                });
+                            }
                         }
-                        let _ = ui_tx.send(NetworkUiUpdate {
-                            snapshot: current_snap.clone(),
-                            toast: Some("Static IPv4 reverted (30s timer expired)".into()),
-                            checkpoint_secs: None,
-                            ..NetworkUiUpdate::default()
-                        });
                     } else {
                         *secs -= 1;
                         let _ = ui_tx.send(NetworkUiUpdate {
@@ -411,11 +447,10 @@ async fn handle_command(
 
     match cmd {
         NetworkCommand::Refresh => {
-            if let Ok(snap) = client.snapshot().await {
-                *current_snap = snap;
-            }
+            let err = refresh_snapshot(client, current_snap, "network refresh snapshot").await;
             let _ = ui_tx.send(NetworkUiUpdate {
                 snapshot: current_snap.clone(),
+                error_banner: err,
                 checkpoint_secs,
                 ..NetworkUiUpdate::default()
             });
@@ -428,13 +463,12 @@ async fn handle_command(
                 ..NetworkUiUpdate::default()
             });
             let res = client.scan_wifi().await;
-            if let Ok(snap) = client.snapshot().await {
-                *current_snap = snap;
-            }
+            let snap_err =
+                refresh_snapshot(client, current_snap, "post-scan network snapshot").await;
             let _ = ui_tx.send(NetworkUiUpdate {
                 snapshot: current_snap.clone(),
                 scanning: false,
-                error_banner: res.err().map(|e| e.summary().into_boxed_str()),
+                error_banner: res.err().map(|e| e.summary().into_boxed_str()).or(snap_err),
                 checkpoint_secs,
                 ..NetworkUiUpdate::default()
             });
@@ -579,11 +613,9 @@ async fn send_action_result(
     checkpoint_secs: Option<u32>,
     ui_tx: &std_mpsc::Sender<NetworkUiUpdate>,
 ) {
-    if let Ok(snap) = client.snapshot().await {
-        *current_snap = snap;
-    }
+    let snap_err = refresh_snapshot(client, current_snap, "post-action network snapshot").await;
     let (toast, error_banner) = match res {
-        Ok(()) => (Some(success_toast), None),
+        Ok(()) => (Some(success_toast), snap_err),
         Err(e) => (None, Some(e.summary().into_boxed_str())),
     };
     let _ = ui_tx.send(NetworkUiUpdate {
@@ -643,9 +675,7 @@ async fn handle_apply_ipv4(
     let res = client
         .apply_ipv4_config(target, config, checkpoint_timeout_secs)
         .await;
-    if let Ok(snap) = client.snapshot().await {
-        *current_snap = snap;
-    }
+    let snap_err = refresh_snapshot(client, current_snap, "post-apply-ipv4 snapshot").await;
     match res {
         Ok(Some(handle)) => {
             let secs = handle.timeout_secs;
@@ -653,6 +683,7 @@ async fn handle_apply_ipv4(
             let _ = ui_tx.send(NetworkUiUpdate {
                 snapshot: current_snap.clone(),
                 busy: false,
+                error_banner: snap_err,
                 checkpoint_secs: Some(secs),
                 ..NetworkUiUpdate::default()
             });
@@ -664,6 +695,7 @@ async fn handle_apply_ipv4(
             let _ = ui_tx.send(NetworkUiUpdate {
                 snapshot: current_snap.clone(),
                 busy: false,
+                error_banner: snap_err,
                 toast: Some("DHCP configuration applied".into()),
                 checkpoint_secs: None,
                 ..NetworkUiUpdate::default()

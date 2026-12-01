@@ -275,6 +275,15 @@ struct AppliedThemeColors {
     on_background: (u8, u8, u8),
 }
 
+fn send_network_cmd(
+    queue: &Rc<RefCell<Option<tokio::sync::mpsc::UnboundedSender<crate::ui::NetworkCommand>>>>,
+    cmd: crate::ui::NetworkCommand,
+) {
+    if let Some(tx) = queue.borrow().as_ref() {
+        let _ = tx.send(cmd);
+    }
+}
+
 /// Shared state and interactive controller for [`MainWindow`].
 pub struct AppShell {
     window: MainWindow,
@@ -2546,23 +2555,14 @@ impl AppShell {
     }
 
     fn setup_network_wifi_callbacks(&self) {
-        let send_cmd = |queue: &Rc<
-            RefCell<Option<tokio::sync::mpsc::UnboundedSender<crate::ui::NetworkCommand>>>,
-        >,
-                        cmd: crate::ui::NetworkCommand| {
-            if let Some(tx) = queue.borrow().as_ref() {
-                let _ = tx.send(cmd);
-            }
-        };
-
         let cmds = Rc::clone(&self.network_commands);
         self.window.on_network_opened(move || {
-            send_cmd(&cmds, crate::ui::NetworkCommand::Refresh);
+            send_network_cmd(&cmds, crate::ui::NetworkCommand::Refresh);
         });
 
         let cmds = Rc::clone(&self.network_commands);
         self.window.on_network_scan_clicked(move || {
-            send_cmd(&cmds, crate::ui::NetworkCommand::ScanWifi);
+            send_network_cmd(&cmds, crate::ui::NetworkCommand::ScanWifi);
         });
 
         let win = self.window.as_weak();
@@ -2575,9 +2575,9 @@ impl AppShell {
                 return;
             };
             if row.connected {
-                send_cmd(&cmds, crate::ui::NetworkCommand::DisconnectWifi);
+                send_network_cmd(&cmds, crate::ui::NetworkCommand::DisconnectWifi);
             } else if row.saved || !row.secured {
-                send_cmd(
+                send_network_cmd(
                     &cmds,
                     crate::ui::NetworkCommand::ConnectWifi {
                         ssid: row.ssid.as_str().into(),
@@ -2604,7 +2604,7 @@ impl AppShell {
             let Some(row) = crate::ui::wifi_row_at(&w, idx) else {
                 return;
             };
-            send_cmd(
+            send_network_cmd(
                 &cmds,
                 crate::ui::NetworkCommand::ForgetWifi {
                     ssid: row.ssid.as_str().into(),
@@ -2620,7 +2620,7 @@ impl AppShell {
                 } else {
                     Some(Box::<str>::from(password.as_str()))
                 };
-                send_cmd(
+                send_network_cmd(
                     &cmds,
                     crate::ui::NetworkCommand::ConnectWifi {
                         ssid: ssid.as_str().into(),
@@ -2632,15 +2632,6 @@ impl AppShell {
     }
 
     fn setup_network_ip_callbacks(&self) {
-        let send_cmd = |queue: &Rc<
-            RefCell<Option<tokio::sync::mpsc::UnboundedSender<crate::ui::NetworkCommand>>>,
-        >,
-                        cmd: crate::ui::NetworkCommand| {
-            if let Some(tx) = queue.borrow().as_ref() {
-                let _ = tx.send(cmd);
-            }
-        };
-
         let win = self.window.as_weak();
         self.window.on_network_wifi_ip_clicked(move |idx| {
             let Some(w) = win.upgrade() else {
@@ -2703,7 +2694,7 @@ impl AppShell {
                         connection_uuid: None,
                     }
                 };
-                send_cmd(
+                send_network_cmd(
                     &cmds,
                     crate::ui::NetworkCommand::ApplyIpv4 { target, config },
                 );
@@ -2711,18 +2702,18 @@ impl AppShell {
 
         let cmds = Rc::clone(&self.network_commands);
         self.window.on_network_checkpoint_keep_clicked(move || {
-            send_cmd(&cmds, crate::ui::NetworkCommand::KeepCheckpoint);
+            send_network_cmd(&cmds, crate::ui::NetworkCommand::KeepCheckpoint);
         });
 
         let cmds = Rc::clone(&self.network_commands);
         self.window.on_network_checkpoint_revert_clicked(move || {
-            send_cmd(&cmds, crate::ui::NetworkCommand::RevertCheckpoint);
+            send_network_cmd(&cmds, crate::ui::NetworkCommand::RevertCheckpoint);
         });
 
         let cmds = Rc::clone(&self.network_commands);
         self.window
             .on_network_factory_reset_confirm_clicked(move || {
-                send_cmd(&cmds, crate::ui::NetworkCommand::FactoryReset);
+                send_network_cmd(&cmds, crate::ui::NetworkCommand::FactoryReset);
             });
     }
 
