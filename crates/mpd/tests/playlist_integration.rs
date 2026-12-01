@@ -66,9 +66,16 @@ fn display_name_derivation_formats_playlist_labels() {
         assert_eq!(summary.display_name(), *expected, "raw name: {raw:?}");
     }
 
-    // An empty stem (only the extension) falls back to the raw name.
-    let dot = PlaylistSummary::new(".m3u", None::<String>).unwrap();
-    assert_eq!(dot.display_name(), ".m3u");
+    // An empty or separator-only stem falls back to the raw name so a valid
+    // playlist file never renders as a blank row label (M-NONEMPTY-LABELS).
+    for raw in [".m3u", "---.m3u", "___.m3u", "...m3u", " - .m3u"] {
+        let summary = PlaylistSummary::new(raw, None::<String>).unwrap();
+        assert_eq!(
+            summary.display_name(),
+            raw.trim(),
+            "separator-only stem must fall back to the trimmed raw name: {raw:?}"
+        );
+    }
 }
 
 #[test]

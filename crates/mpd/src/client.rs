@@ -693,7 +693,14 @@ fn display_playlist_name(raw: &str) -> Box<str> {
             out.push(c);
         }
     }
-    out.trim().into()
+    let labeled = out.trim();
+    if labeled.is_empty() {
+        // Separator-only stems (`---.m3u`, `___.m3u`) are valid playlist file
+        // names but the separator-to-space transform consumes every character.
+        // Keep the raw name rather than emitting a blank browser row label.
+        return trimmed_raw.into();
+    }
+    labeled.into()
 }
 
 /// Command recorded by [`MpdDeviceMock`] for test verification.
