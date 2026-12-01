@@ -1,0 +1,412 @@
+// Playlist Browser screen (plan: docs/mpd_playlist_browser_plan.md §7).
+//
+// Two-level browse: level 0 = playlists list, level 1 = stations inside a
+// playlist. Full-screen: `ScreenAppBar` on top of a scrollable list.
+//
+// Style contract: the list keeps the *source switcher's* geometry
+// (`ui/source_switcher.slint`) so selecting a playlist feels like selecting an
+// audio source: a `surface_container_high` card with a 16dp radius and outline
+// border, 64px rows that are `surface` (or `secondary_container` + primary
+// border + leading dot when active), a 16dp-inset leading icon and the same
+// `StateLayerArea` press feedback. Text itself follows the shared list
+// convention used by Settings and the Bluetooth device cards — `MaterialText`
+// bound to `MaterialTypography` tokens (`headline_small` / `body_large`) with
+// the standard `on_surface` / `on_surface_variant` roles — so it never looks
+// dimmer than the rest of the UI.
+//
+// Animation discipline (M-NO-PERPETUAL-ANIMATION-DRIVER): no perpetual animation
+// drivers; any live motion is driven by a frame counter from a single Timer that
+// only runs while the screen genuinely animates.
+
+import { MaterialText, MaterialTypography, MaterialPalette, MaterialStyleMetrics, TouchScale, StateLayerArea, CircularProgressIndicator } from "@material/material.slint";
+import { ScreenAppBar } from "screen_app_bar.slint";
+
+// One playlist row in the playlists list (level 0).
+export struct PlaylistRow {
+    name: string,          // raw MPD name (e.g., "bollywood.m3u")
+    display_name: string,  // human label (e.g., "Bollywood")
+    subtitle: string,      // station count (e.g., "12 stations")
+}
+
+// One station row in the stations list (level 1).
+export struct StationRow {
+    name: string,          // human station name (never raw URL)
+    subtitle: string,      // technical info from the label (e.g. "FLAC", "ICY - MP3")
+    art: image,            // thumbnail (cached logo or placeholder)
+    has_art: bool,         // false → render the radio glyph instead of a blank slot
+    is_playing: bool,      // highlight when actively playing
+    index: int,            // row index for activation
+}
+
+// Row/card geometry and typography mirrored from the source switcher, so both
+// screens render identical rows at any font/widget scale.
+global PlaylistMetrics {
+    // Source-switcher row: 64px (widget scale), 16dp radius, 16dp insets.
+    out property <length> row_height: 64px * TouchScale.widget_scale;
+    out property <length> row_radius: MaterialStyleMetrics.border_radius_16;
+    out property <length> card_padding: MaterialStyleMetrics.padding_24;
+    out property <length> row_gap: 10px;
+    out property <length> icon_size: 24px * TouchScale.widget_scale;
+    // "Now playing" marker, same as the switcher's active dot.
+    out property <length> active_dot: 10px;
+}
+
+export component PlaylistBrowserScreen inherits Rectangle {
+    in property <int> level: 0;
+    in property <string> playlist_name: "";
+    in property <string> playlist_display_name: "";
+    in property <[PlaylistRow]> playlist_rows: [];
+    in property <[StationRow]> station_rows: [];
+    in property <int> status: 0;
+    in property <string> error_text: "";
+
+    // Forward row activations to Rust.
+    callback playlist_activated(string);
+    callback station_activated(int);
+    callback back_pressed();
+    callback close_pressed();
+
+    // Mirror of the Rust `BrowseStatus` values bound to `status`:
+    // 0 = Idle, 1 = Loading, 2 = Ready, 3 = Error. Compile-time assertions in
+    // `playlist_browser_integration.rs` pin these discriminants to the Rust
+    // enum. The lists are only shown once the browse that produced them
+    // reported `Ready`; every other state (Idle before the first publish,
+    // Loading, Error) shows the loading/error panel instead of a half-populated
+    // or stale list.
+    out property <bool> browse_ready: root.status == 2 && root.error_text == "";
+    out property <bool> browse_pending: root.status == 0 || root.status == 1;
+
+    // Titles: the app bar shows the human label resolved when the row was
+    // tapped, falling back to the raw MPD name only if it is unknown.
+    out property <string> bar_title: root.level == 0
+        ? "Playlists"
+        : (root.playlist_display_name == "" ? root.playlist_name : root.playlist_display_name);
+
+    width: 100%;
+    height: 100%;
+    background: MaterialPalette.surface;
+
+    VerticalLayout {
+        // Standard screen app bar: full-width, pinned to the top edge, exactly
+        // like every other screen (`ScreenAppBar` is sized by its layout).
+        ScreenAppBar {
+            title: root.bar_title;
+            trailing_icon: root.level == 1 ? @image-url("../../../assets/icons/back.svg") : @image-url("../../../assets/icons/close.svg");
+            trailing_tooltip: root.level == 1 ? "Back" : "Close";
+            trailing_clicked => {
+                if (root.level == 1) {
+                    root.back_pressed()
+                } else {
+                    root.close_pressed()
+                }
+            }
+        }
+
+        // Content area below the app bar: fills everything the bar does not use.
+        Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+
+            // Loading / error panel. Covers the list area only while the browse
+            // has not reported Ready, so the empty state can never be mistaken
+            // for "there are no playlists".
+            Rectangle {
+                visible: !root.browse_ready;
+                width: 100%;
+                height: 100%;
+                background: transparent;
+
+                // M3 modal scrim role at the M3 modal opacity.
+                Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: MaterialPalette.scrim;
+                    opacity: 0.32;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: MaterialStyleMetrics.spacing_16;
+                    width: 100%;
+                    height: 100%;
+
+                    if root.browse_pending : CircularProgressIndicator {
+                        indeterminate: true;
+                        width: MaterialStyleMetrics.size_48;
+                        height: MaterialStyleMetrics.size_48;
+                    }
+
+                    if root.browse_pending : MaterialText {
+                        text: "Loading...";
+                        style: MaterialTypography.title_large;
+                        color: MaterialPalette.on_surface;
+                        horizontal-alignment: center;
+                    }
+
+                    if root.error_text != "" : MaterialText {
+                        text: root.error_text;
+                        style: MaterialTypography.title_large;
+                        color: MaterialPalette.error;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+
+            // Source-switcher style card: elevated surface, 16dp radius, 1px
+            // outline — the same container the "Audio Source" dialog uses.
+            if root.browse_ready : Rectangle {
+                width: parent.width - 2 * PlaylistMetrics.card_padding;
+                height: parent.height - 2 * PlaylistMetrics.card_padding;
+                x: PlaylistMetrics.card_padding;
+                y: PlaylistMetrics.card_padding;
+                background: MaterialPalette.surface_container_high;
+                border-radius: MaterialStyleMetrics.border_radius_16;
+                border-width: 1px;
+                border-color: MaterialPalette.outline_variant;
+
+                // Playlists list (level 0).
+                Flickable {
+                    visible: root.level == 0;
+                    width: 100%;
+                    height: 100%;
+                    mouse-drag-pan-enabled: true;
+                    content-width: self.width;
+                    content-height: root.playlist_content_height();
+
+                    playlist_flick_content := Rectangle {
+                        width: parent.width;
+                        height: root.playlist_content_height();
+
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: PlaylistMetrics.row_gap;
+                            padding-top: PlaylistMetrics.card_padding;
+                            padding-bottom: PlaylistMetrics.card_padding;
+                            padding-left: PlaylistMetrics.card_padding;
+                            padding-right: PlaylistMetrics.card_padding;
+
+                            for row in root.playlist_rows : Rectangle {
+                                height: PlaylistMetrics.row_height;
+                                border-radius: PlaylistMetrics.row_radius;
+                                background: MaterialPalette.surface;
+                                border-width: 1px;
+                                border-color: MaterialPalette.outline_variant;
+
+                                HorizontalLayout {
+                                    padding-left: MaterialStyleMetrics.padding_16;
+                                    padding-right: MaterialStyleMetrics.padding_16;
+                                    spacing: 12px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        alignment: start;
+                                        horizontal-stretch: 1;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Image {
+                                                source: @image-url("../../../assets/icons/radio.svg");
+                                                width: PlaylistMetrics.icon_size;
+                                                height: PlaylistMetrics.icon_size;
+                                                colorize: MaterialPalette.on_surface_variant;
+                                                image-fit: contain;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            horizontal-stretch: 1;
+                                            spacing: 2px;
+
+                                            MaterialText {
+                                                text: row.display_name;
+                                                style: MaterialTypography.headline_small;
+                                                color: MaterialPalette.on_surface;
+                                                wrap: no-wrap;
+                                            }
+
+                                            MaterialText {
+                                                text: row.subtitle;
+                                                style: MaterialTypography.body_large;
+                                                color: MaterialPalette.on_surface_variant;
+                                                wrap: no-wrap;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                StateLayerArea {
+                                    color: MaterialPalette.primary;
+                                    border_radius: PlaylistMetrics.row_radius;
+                                    clicked => { root.playlist_activated(row.name) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Stations list (level 1). The playing station is rendered as
+                // the switcher's *active* row: secondary container, primary
+                // border, and the leading dot.
+                Flickable {
+                    visible: root.level == 1;
+                    width: 100%;
+                    height: 100%;
+                    mouse-drag-pan-enabled: true;
+                    content-width: self.width;
+                    content-height: root.station_content_height();
+
+                    station_flick_content := Rectangle {
+                        width: parent.width;
+                        height: root.station_content_height();
+
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: PlaylistMetrics.row_gap;
+                            padding-top: PlaylistMetrics.card_padding;
+                            padding-bottom: PlaylistMetrics.card_padding;
+                            padding-left: PlaylistMetrics.card_padding;
+                            padding-right: PlaylistMetrics.card_padding;
+
+                            for row in root.station_rows : Rectangle {
+                                height: PlaylistMetrics.row_height;
+                                border-radius: PlaylistMetrics.row_radius;
+                                background: row.is_playing ? MaterialPalette.secondary_container : MaterialPalette.surface;
+                                border-width: 1px;
+                                border-color: row.is_playing ? MaterialPalette.primary : MaterialPalette.outline_variant;
+
+                                HorizontalLayout {
+                                    padding-left: MaterialStyleMetrics.padding_16;
+                                    padding-right: MaterialStyleMetrics.padding_16;
+                                    spacing: 12px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        alignment: start;
+                                        horizontal-stretch: 1;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            // Most streams have no logo; without
+                                            // this fallback the row's leading slot
+                                            // renders as an empty gap.
+                                            if row.has_art : Image {
+                                                source: row.art;
+                                                width: PlaylistMetrics.icon_size;
+                                                height: PlaylistMetrics.icon_size;
+                                                image-fit: contain;
+                                            }
+
+                                            if !row.has_art : Image {
+                                                source: @image-url("../../../assets/icons/radio.svg");
+                                                width: PlaylistMetrics.icon_size;
+                                                height: PlaylistMetrics.icon_size;
+                                                colorize: MaterialPalette.on_surface_variant;
+                                                image-fit: contain;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            horizontal-stretch: 1;
+                                            spacing: 2px;
+
+                                            MaterialText {
+                                                text: row.name;
+                                                style: MaterialTypography.headline_small;
+                                                color: row.is_playing ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
+                                                wrap: no-wrap;
+                                            }
+
+                                            MaterialText {
+                                                text: row.subtitle;
+                                                style: MaterialTypography.body_large;
+                                                color: row.is_playing ? MaterialPalette.primary : MaterialPalette.on_surface_variant;
+                                                wrap: no-wrap;
+                                            }
+                                        }
+                                    }
+
+                                    if row.is_playing : VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: PlaylistMetrics.active_dot;
+                                            height: PlaylistMetrics.active_dot;
+                                            border-radius: PlaylistMetrics.active_dot / 2;
+                                            background: MaterialPalette.primary;
+                                        }
+                                    }
+                                }
+
+                                StateLayerArea {
+                                    color: MaterialPalette.primary;
+                                    border_radius: PlaylistMetrics.row_radius;
+                                    clicked => { root.station_activated(row.index) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Empty states — only reachable once the browse reported Ready,
+                // so they can never mask an in-flight or failed load.
+                if root.level == 0 && root.playlist_rows.length == 0 : VerticalLayout {
+                    alignment: center;
+                    spacing: MaterialStyleMetrics.spacing_16;
+
+                    Image {
+                        source: @image-url("../../../assets/icons/radio.svg");
+                        width: PlaylistMetrics.icon_size * 2;
+                        height: PlaylistMetrics.icon_size * 2;
+                        colorize: MaterialPalette.on_surface_variant;
+                        image-fit: contain;
+                        horizontal-alignment: center;
+                    }
+
+                    MaterialText {
+                        text: "No playlists saved";
+                        style: MaterialTypography.headline_small;
+                        color: MaterialPalette.on_surface_variant;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                if root.level == 1 && root.station_rows.length == 0 : VerticalLayout {
+                    alignment: center;
+                    spacing: MaterialStyleMetrics.spacing_16;
+
+                    MaterialText {
+                        text: "No stations in this playlist";
+                        style: MaterialTypography.headline_small;
+                        color: MaterialPalette.on_surface_variant;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    // Explicit viewport heights: `for` children do not auto-size their
+    // container, so the Flickable needs a real content height to scroll.
+    // Rows sit flush inside the card padding with the switcher's 10px gap.
+    function playlist_content_height() -> length {
+        PlaylistMetrics.card_padding * 2
+            + PlaylistMetrics.row_height * root.playlist_rows.length
+            + (root.playlist_rows.length > 1
+                ? PlaylistMetrics.row_gap * (root.playlist_rows.length - 1)
+                : 0px)
+    }
+
+    function station_content_height() -> length {
+        PlaylistMetrics.card_padding * 2
+            + PlaylistMetrics.row_height * root.station_rows.length
+            + (root.station_rows.length > 1
+                ? PlaylistMetrics.row_gap * (root.station_rows.length - 1)
+                : 0px)
+    }
+}
+
+// Re-export so slint-build generates Rust accessors.
+export { PlaylistMetrics }

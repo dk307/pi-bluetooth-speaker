@@ -9,10 +9,11 @@
 //! 4. Station fallback manifest (`/etc/speaker/stations.toml`).
 //! 5. Optional configured `default_logo`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Cursor, Read};
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,6 +26,10 @@ use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{MpdDevice, MpdError, MpdTrack, codec_from_mime};
+use crate::station_resolve::{
+    StationIdentity, StationNameSource, host_display, parse_radio_browser_by_url,
+    unescape_regex_literal,
+};
 
 /// Default path for the station logo manifest.
 pub const DEFAULT_STATIONS_MANIFEST_PATH: &str = "/etc/speaker/stations.toml";
@@ -33,8 +38,17 @@ const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PLAYLIST_BYTES: usize = 512 * 1024;
 const MAX_SEGMENT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_STREAM_PROBE_BYTES: usize = 512 * 1024;
-const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ICY_METADATA_BLOCKS: usize = 3;
+/// Single source of truth for the HTTP `User-Agent`; the version tracks the
+/// crate version so it cannot drift when the appliance is bumped.
+const USER_AGENT: &str = concat!("pi-bluetooth-speaker/", env!("CARGO_PKG_VERSION"));
+/// Verified-live Radio-Browser node. The generic `api.radio-browser.info`
+/// name currently resolves to a Netlify 404 page, so it must not be used.
+const RADIO_BROWSER_SEARCH_URL: &str = "https://de1.api.radio-browser.info/json/stations/search";
+/// Exact by-URL endpoint. `/json/stations/search?url=…` is a fuzzy match and
+/// can return an unrelated station for an unregistered stream URL.
+const RADIO_BROWSER_BY_URL: &str = "https://de1.api.radio-browser.info/json/stations/byurl";
 const ART_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
 const TRACK_LOOKUP_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 
@@ -156,6 +170,9 @@ const fn default_true() -> bool {
 struct CompiledStationRule {
     name_regex: Option<Regex>,
     url_regex: Option<Regex>,
+    /// Raw (regex-escaped) `name_match` pattern, kept for human-readable
+    /// station-name resolution via [`StationManifest::station_name_for_url`].
+    name_match: Option<Box<str>>,
     logo: Box<str>,
 }
 
@@ -189,10 +206,9 @@ impl StationManifest {
             .map_err(|e| MpdError::invalid_state(format!("invalid stations.toml: {e}")))?;
         let mut rules = Vec::with_capacity(cfg.station.len());
         for rule in cfg.station {
-            let name_regex = rule
-                .name_match
+            let name_match = rule.name_match.filter(|s| !s.trim().is_empty());
+            let name_regex = name_match
                 .as_deref()
-                .filter(|s| !s.trim().is_empty())
                 .map(compile_case_insensitive_regex)
                 .transpose()?;
             let url_regex = rule
@@ -204,6 +220,7 @@ impl StationManifest {
             rules.push(CompiledStationRule {
                 name_regex,
                 url_regex,
+                name_match,
                 logo: rule.logo,
             });
         }
@@ -263,6 +280,23 @@ impl StationManifest {
             }
         }
         None
+    }
+
+    /// Returns the raw `name_match` pattern of the first rule whose `url_match`
+    /// regex matches `url` (rules without a `name_match` are skipped).
+    ///
+    /// The returned pattern is regex-escaped (e.g. `1\.FM\ -\ Blues`); callers
+    /// wanting a display label should run it through
+    /// [`crate::station_resolve::unescape_regex_literal`].
+    #[must_use]
+    pub fn station_name_for_url(&self, url: &str) -> Option<&str> {
+        self.rules
+            .iter()
+            .find(|rule| {
+                rule.name_match.is_some()
+                    && rule.url_regex.as_ref().is_some_and(|re| re.is_match(url))
+            })
+            .and_then(|rule| rule.name_match.as_deref())
     }
 }
 
@@ -456,7 +490,17 @@ struct MockArtState {
     stream_probes: HashMap<Box<str>, StreamArtResult>,
     track_lookup: HashMap<(Box<str>, Box<str>), Vec<u8>>,
     station_lookup: HashMap<Box<str>, Vec<u8>>,
+    station_by_url: HashMap<Box<str>, StationIdentity>,
     local_files: HashMap<Box<str>, Vec<u8>>,
+    /// Queued gates to simulate slow art lookups; one gate is consumed per
+    /// lookup so a shutdown test can block successive entries independently.
+    station_lookup_gates: VecDeque<ArtLookupGate>,
+}
+
+#[derive(Debug)]
+struct ArtLookupGate {
+    entered: mpsc::Sender<()>,
+    release: mpsc::Receiver<()>,
 }
 
 impl StreamArtResolverMock {
@@ -494,6 +538,15 @@ impl StreamArtResolverMock {
             .insert(Box::from(cleaned), bytes);
     }
 
+    /// Registers a simulated Radio-Browser by-URL identity lookup for `url`.
+    pub fn set_station_by_url(&self, url: &str, identity: StationIdentity) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .station_by_url
+            .insert(Box::from(url), identity);
+    }
+
     /// Registers simulated local logo file bytes for a manifest path.
     pub fn set_local_file(&self, path: &str, bytes: Vec<u8>) {
         self.state
@@ -501,6 +554,27 @@ impl StreamArtResolverMock {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .local_files
             .insert(Box::from(path), bytes);
+    }
+
+    /// Queues a gate for the next station-logo lookup: `entered` fires when an
+    /// art task reaches it and the lookup blocks until `release` receives.
+    /// Gates are consumed FIFO, so tests can block several in-flight entries
+    /// and prove a superseded or shutting-down batch does not continue.
+    pub fn gate_station_lookup(&self, entered: mpsc::Sender<()>, release: mpsc::Receiver<()>) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .station_lookup_gates
+            .push_back(ArtLookupGate { entered, release });
+    }
+
+    /// Removes all previously installed station-logo lookup gates.
+    pub fn clear_station_lookup_gate(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .station_lookup_gates
+            .clear();
     }
 }
 
@@ -598,6 +672,170 @@ impl StreamArtResolver {
         }
     }
 
+    /// Resolves a human-readable [`StationIdentity`] (display name plus
+    /// optional artwork) for a bare stream `url`.
+    ///
+    /// Waterfall tiers, first hit wins for the **name** (art may still arrive
+    /// from a later tier within the same pass):
+    /// 1. `stations.toml` rule whose `url_match` matches (offline).
+    /// 2. Radio-Browser lookup **by URL** (one call yields name + favicon).
+    /// 3. Hostname fallback, so the caller never sees a raw URL.
+    ///
+    /// The manifest's `enable_station_art_lookup = false` skips tier 2
+    /// (both name and favicon) to honor the network opt-out.
+    pub async fn resolve_station_identity(&self, url: &str) -> StationIdentity {
+        let this = self.clone();
+        let owned: Box<str> = Box::from(url);
+        let fallback_url = owned.clone();
+        match tokio::task::spawn_blocking(move || {
+            this.resolve_station_identity_blocking(owned.as_ref())
+        })
+        .await
+        {
+            Ok(identity) => identity,
+            Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+            Err(_) => StationIdentity {
+                display_name: host_display(fallback_url.as_ref()),
+                image_bytes: None,
+                name_source: StationNameSource::FallbackHost,
+            },
+        }
+    }
+
+    /// Fetches only the favicon from a Radio-Browser by-URL record, leaving a
+    /// stronger name source (e.g. the offline manifest) untouched.
+    fn radio_browser_favicon(&self, url: &str) -> Option<Vec<u8>> {
+        match &*self.backend {
+            ResolverBackend::Live { agent, .. } => fetch_radio_browser_by_url(agent, url)
+                .and_then(|(_, favicon)| favicon)
+                .and_then(|favicon| fetch_image_bytes(agent, favicon.as_ref())),
+            ResolverBackend::Mock(mock) => mock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .station_by_url
+                .get(url)
+                .and_then(|identity| identity.image_bytes.clone()),
+        }
+    }
+
+    fn resolve_station_identity_blocking(&self, url: &str) -> StationIdentity {
+        let (manifest_name, station_lookup_enabled) = {
+            let manifest = self
+                .manifest
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                manifest
+                    .station_name_for_url(url)
+                    .map(unescape_regex_literal),
+                manifest.station_art_lookup_enabled(),
+            )
+        };
+        // Tier 1: offline manifest rule match. The manifest owns the name,
+        // but a by-URL favicon is still useful when the local logo and the
+        // by-name logo lookup both miss — do not lose it by returning early.
+        if let Some(name) = manifest_name.filter(|s| !s.trim().is_empty()) {
+            let image_bytes = station_lookup_enabled
+                .then(|| self.radio_browser_favicon(url))
+                .flatten();
+            return StationIdentity {
+                display_name: name,
+                image_bytes,
+                name_source: StationNameSource::Manifest,
+            };
+        }
+        // Tier 2: Radio-Browser by-URL lookup (name + favicon in one call).
+        if station_lookup_enabled {
+            match &*self.backend {
+                ResolverBackend::Live { agent, .. } => {
+                    if let Some((name, favicon)) = fetch_radio_browser_by_url(agent, url) {
+                        let image_bytes = favicon
+                            .as_deref()
+                            .and_then(|favicon_url| fetch_image_bytes(agent, favicon_url));
+                        return StationIdentity {
+                            display_name: Box::from(name),
+                            image_bytes,
+                            name_source: StationNameSource::RadioBrowser,
+                        };
+                    }
+                }
+                ResolverBackend::Mock(mock) => {
+                    if let Some(identity) = mock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .station_by_url
+                        .get(url)
+                        .cloned()
+                    {
+                        return identity;
+                    }
+                }
+            }
+        }
+        // Tier 3: hostname fallback — always yields a label.
+        StationIdentity {
+            display_name: host_display(url),
+            image_bytes: None,
+            name_source: StationNameSource::FallbackHost,
+        }
+    }
+
+    /// Resolves cover art for a bare stream `url` **without** opening an MPD
+    /// connection or probing the live stream (browse-time fast path that
+    /// avoids one HTTP connection per playlist row):
+    /// manifest rule → Radio-Browser logo by name → configured default logo.
+    ///
+    /// Sources are restricted to [`ArtSource::StationManifest`],
+    /// [`ArtSource::RadioBrowser`], and [`ArtSource::DefaultLogo`].
+    pub async fn resolve_art_for_url(
+        &self,
+        url: &str,
+        station_name: Option<&str>,
+    ) -> StreamArtResult {
+        let this = self.clone();
+        let owned_url: Box<str> = Box::from(url);
+        let owned_name: Option<Box<str>> = station_name.map(Box::from);
+        match tokio::task::spawn_blocking(move || {
+            this.resolve_art_for_url_blocking(owned_url.as_ref(), owned_name.as_deref())
+        })
+        .await
+        {
+            Ok(res) => res,
+            Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+            Err(_) => StreamArtResult::default(),
+        }
+    }
+
+    fn resolve_art_for_url_blocking(
+        &self,
+        url: &str,
+        station_name: Option<&str>,
+    ) -> StreamArtResult {
+        // Tier 1: station manifest rule match (local file read).
+        if let Some(res) = self.resolve_manifest_logo(url, station_name) {
+            return res;
+        }
+        // Tier 2: Radio-Browser station logo by resolved name.
+        let station_lookup_enabled = self
+            .manifest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .station_art_lookup_enabled();
+        if station_lookup_enabled
+            && let Some(station) = station_name.filter(|s| !s.trim().is_empty())
+            && let Some(bytes) = self.lookup_station_artwork(station)
+        {
+            return StreamArtResult {
+                image_bytes: Some(bytes),
+                probed_codec: None,
+                source: ArtSource::RadioBrowser,
+                transient_error: false,
+            };
+        }
+        // Tier 3: configured default logo.
+        self.resolve_default_logo()
+    }
+
     fn resolve_stream_blocking(&self, track: &MpdTrack) -> StreamArtResult {
         let mut probed_codec: Option<&'static str> = None;
 
@@ -682,12 +920,20 @@ impl StreamArtResolver {
             Box::from(cleaned.to_ascii_lowercase()),
         );
         match &*self.backend {
-            ResolverBackend::Mock(mock) => mock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .station_lookup
-                .get(key.1.as_ref())
-                .cloned(),
+            ResolverBackend::Mock(mock) => {
+                let (found, gate) = {
+                    let mut guard = mock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let found = guard.station_lookup.get(key.1.as_ref()).cloned();
+                    (found, guard.station_lookup_gates.pop_front())
+                };
+                if let Some(gate) = gate {
+                    let _ = gate.entered.send(());
+                    let _ = gate.release.recv();
+                }
+                found
+            }
             ResolverBackend::Live {
                 agent, track_cache, ..
             } => {
@@ -746,13 +992,21 @@ impl StreamArtResolver {
     }
 
     fn resolve_station_manifest(&self, track: &MpdTrack) -> Option<StreamArtResult> {
+        self.resolve_manifest_logo(track.file.as_ref(), track.station_name.as_deref())
+    }
+
+    fn resolve_manifest_logo(
+        &self,
+        url: &str,
+        station_name: Option<&str>,
+    ) -> Option<StreamArtResult> {
         let matched_logo = {
             let manifest = self
                 .manifest
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             manifest
-                .match_station_logo(track.file.as_ref(), track.station_name.as_deref())
+                .match_station_logo(url, station_name)
                 .map(Box::<str>::from)
         };
         if let Some(path) = matched_logo
@@ -823,7 +1077,7 @@ fn probe_live_stream(
     let mut resp = match agent
         .get(stream_url)
         .header("Icy-MetaData", "1")
-        .header("User-Agent", "pi-bluetooth-speaker/2.3")
+        .header("User-Agent", USER_AGENT)
         .call()
     {
         Ok(r) => r,
@@ -1070,10 +1324,29 @@ fn clean_station_query(raw: &str) -> String {
         .to_string()
 }
 
+/// Fetches a station's name and favicon URL from Radio-Browser **by stream
+/// URL** (`/json/stations/search?url=…`). Returns `(name, favicon_url)` for
+/// the first non-empty station name, with `favicon_url` filtered to `http(s)`.
+fn fetch_radio_browser_by_url(agent: &ureq::Agent, url: &str) -> Option<(String, Option<String>)> {
+    let mut resp = agent
+        .get(RADIO_BROWSER_BY_URL)
+        .header("User-Agent", USER_AGENT)
+        .query("url", url)
+        .call()
+        .ok()?;
+    let mut bytes = Vec::new();
+    resp.body_mut()
+        .as_reader()
+        .take(256 * 1024)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    parse_radio_browser_by_url(&bytes, url)
+}
+
 fn fetch_radio_browser_favicon(agent: &ureq::Agent, station_name: &str) -> Option<Vec<u8>> {
     let mut resp = agent
-        .get("https://de1.api.radio-browser.info/json/stations/search")
-        .header("User-Agent", "pi-bluetooth-speaker/2.3")
+        .get(RADIO_BROWSER_SEARCH_URL)
+        .header("User-Agent", USER_AGENT)
         .query("name", station_name)
         .query("limit", "3")
         .query("hidebroken", "true")
@@ -1104,4 +1377,5 @@ const _: () = {
     assert_send_sync::<StreamArtResolverMock>();
     assert_send_sync::<MpdArtKey>();
     assert_send_sync::<StationManifest>();
+    assert_send_sync::<StationIdentity>();
 };

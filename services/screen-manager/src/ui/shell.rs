@@ -303,6 +303,7 @@ pub struct AppShell {
     last_brightness_command: BrightnessSettle,
     device_commands: Rc<RefCell<Option<speaker_bluetooth::DeviceCommandQueue>>>,
     bt_devices: Rc<RefCell<crate::ui::BtDevicesController>>,
+    playlist_commands: Rc<RefCell<Option<crate::ui::PlaylistCommandQueue>>>,
     last_toggle: Rc<Cell<std::time::Instant>>,
     visualizer: Rc<VisualizerUiState>,
     visualizer_ctrl: Rc<RefCell<Option<VisualizerController>>>,
@@ -338,6 +339,24 @@ fn push_device_command(
             );
         }
     }
+}
+
+/// Advances the playlist browse generation, stamps it on `window`, and returns
+/// it.
+///
+/// [`AppShell::apply_playlist`] drops any publish whose generation does not
+/// match the window, so the generation must be stamped *before* the matching
+/// [`crate::ui::PlaylistCommand`] is enqueued — otherwise the worker's first
+/// (and only) publish for that browse would be discarded as stale.
+fn bump_playlist_generation(window: &MainWindow) -> u64 {
+    let next = u64::try_from(window.get_playlist_generation())
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    // Slint `int` is `i32`; saturate rather than wrap so the stamp can never
+    // go negative and silently re-open generation 0.
+    let stamped = i32::try_from(next).unwrap_or(i32::MAX);
+    window.set_playlist_generation(stamped);
+    u64::try_from(stamped).expect("stamped playlist generation is non-negative")
 }
 
 impl AppShell {
@@ -389,6 +408,7 @@ impl AppShell {
             last_brightness_command: Rc::new(Cell::new(None)),
             device_commands: Rc::new(RefCell::new(None)),
             bt_devices: Rc::new(RefCell::new(crate::ui::BtDevicesController::default())),
+            playlist_commands: Rc::new(RefCell::new(None)),
             last_toggle: Rc::new(Cell::new(
                 std::time::Instant::now()
                     .checked_sub(std::time::Duration::from_secs(1))
@@ -2113,6 +2133,11 @@ impl AppShell {
         *self.source_commands.borrow_mut() = Some(commands.clone());
     }
 
+    /// Wires the playlist browser command queue.
+    pub fn wire_playlist_commands(&self, commands: &crate::ui::PlaylistCommandQueue) {
+        *self.playlist_commands.borrow_mut() = Some(commands.clone());
+    }
+
     fn setup_callbacks(&self) {
         self.setup_navigation_callbacks();
         self.setup_visualizer_callbacks();
@@ -2120,6 +2145,7 @@ impl AppShell {
         self.setup_bt_device_dialog_callbacks();
         self.setup_transport_callbacks();
         self.setup_overlay_backdrop_callback();
+        self.setup_playlist_callbacks();
     }
 
     fn setup_visualizer_callbacks(&self) {
@@ -2741,5 +2767,233 @@ impl AppShell {
                 tracing::debug!("Amp volume changed to {clamped}%");
             }
         });
+    }
+
+    /// Registers the Playlist browser callbacks: playlist/station row
+    /// actions, open/close/back, and play commands.
+    fn setup_playlist_callbacks(&self) {
+        // Open playlist browser from Now Playing (radio button). Every open is a
+        // fresh browse generation so the render thread drops any publish left
+        // over from a previous session.
+        let win = self.window.as_weak();
+        let playlist_cmds = Rc::clone(&self.playlist_commands);
+        self.window.on_open_playlist_browser(move || {
+            if let Some(w) = win.upgrade() {
+                w.set_playlist_browser_is_open(true);
+                w.set_playlist_browser_current_level(0);
+                w.set_playlist_display_name("".into());
+                // A prior session may have ended on a play Error; the new
+                // browse must not inherit its error_text (browse_ready keys
+                // on an empty string as well as the Ready status).
+                w.set_playlist_status(crate::ui::BrowseStatus::Idle as i32);
+                w.set_playlist_error_text("".into());
+                if let Some(cmds) = playlist_cmds.borrow().as_ref() {
+                    let generation = bump_playlist_generation(&w);
+                    cmds.push(crate::ui::PlaylistCommand::ListPlaylists { generation });
+                } else {
+                    tracing::warn!("Playlist command queue not wired; browser opened without data");
+                }
+            }
+        });
+
+        // Close playlist browser. Advancing the generation first drops any
+        // in-flight `list_playlist`/thumbnail publish, which would otherwise
+        // write station rows and force level 1 on an already-closed overlay.
+        let win = self.window.as_weak();
+        self.window.on_close_playlist_browser(move || {
+            if let Some(w) = win.upgrade() {
+                bump_playlist_generation(&w);
+                w.set_playlist_browser_is_open(false);
+            }
+        });
+
+        // Back button at level 1 (stations) -> level 0 (playlists). Advancing
+        // the generation here invalidates any in-flight `list_playlist`
+        // response, which would otherwise re-open level 1 after the user left.
+        let win = self.window.as_weak();
+        self.window.on_playlist_back_pressed(move || {
+            if let Some(w) = win.upgrade() {
+                bump_playlist_generation(&w);
+                if w.get_playlist_browser_current_level() == 1 {
+                    w.set_playlist_browser_current_level(0);
+                    // The level-0 list is already loaded and stays in the
+                    // model; clear a level-1 play error so the list remains
+                    // visible instead of showing a stale Error panel.
+                    w.set_playlist_status(crate::ui::BrowseStatus::Ready as i32);
+                    w.set_playlist_error_text("".into());
+                } else {
+                    w.set_playlist_browser_is_open(false);
+                }
+            }
+        });
+
+        // Playlist row action -> OpenPlaylist command.
+        let win = self.window.as_weak();
+        let playlist_cmds = Rc::clone(&self.playlist_commands);
+        self.window.on_playlist_row_action(move |name| {
+            if let Some(w) = win.upgrade() {
+                let name = name.to_string();
+                let display_name = w
+                    .get_playlist_browser_rows()
+                    .iter()
+                    .find(|r| r.name == name)
+                    .map_or_else(|| name.clone(), |r| r.display_name.to_string());
+                // The app bar titles level 1 with the human label of the row the
+                // user tapped — never the raw MPD name.
+                w.set_playlist_display_name(display_name.clone().into());
+                if let Some(cmds) = playlist_cmds.borrow().as_ref() {
+                    let generation = bump_playlist_generation(&w);
+                    cmds.push(crate::ui::PlaylistCommand::OpenPlaylist {
+                        generation,
+                        name,
+                        display_name,
+                    });
+                }
+            }
+        });
+
+        // Station row action -> PlayStation command.
+        let win = self.window.as_weak();
+        let playlist_cmds = Rc::clone(&self.playlist_commands);
+        self.window.on_station_row_action(move |idx| {
+            if let Some(w) = win.upgrade() {
+                let Ok(idx) = u32::try_from(idx) else {
+                    tracing::warn!(raw_index = idx, "Ignoring negative station row index");
+                    return;
+                };
+                let Ok(generation) = u64::try_from(w.get_playlist_generation()) else {
+                    tracing::warn!("Ignoring station action with a stale generation");
+                    return;
+                };
+                if let Some(cmds) = playlist_cmds.borrow().as_ref() {
+                    let name = w.get_playlist_current_name().to_string();
+                    cmds.push(crate::ui::PlaylistCommand::PlayStation {
+                        generation,
+                        name,
+                        index: idx,
+                    });
+                    // The browser stays open until the worker reports the
+                    // outcome: success closes it via `close_browser`, failure
+                    // publishes an Error status the user can actually see.
+                }
+            }
+        });
+    }
+
+    /// Applies a playlist browser state delta to the UI.
+    ///
+    /// Generation-based stale-result dropping mirrors the [`ArtTracker`] pattern:
+    /// only the latest browse's results are applied.
+    pub fn apply_playlist(&self, update: crate::ui::PlaylistSharedUpdate) {
+        let w = &self.window;
+        let Ok(current_generation) = u64::try_from(w.get_playlist_generation()) else {
+            tracing::warn!("Ignoring playlist publish with an invalid window generation");
+            return;
+        };
+        if update.generation != current_generation {
+            tracing::debug!(
+                expected = w.get_playlist_generation(),
+                received = update.generation,
+                "Dropping stale playlist publish (generation mismatch)"
+            );
+            return;
+        }
+
+        // Convert local PlaylistRow to generated PlaylistRow
+        if let Some(playlists) = update.playlists {
+            let generated_playlists: Vec<crate::ui::generated::PlaylistRow> = playlists
+                .into_iter()
+                .map(|p| crate::ui::generated::PlaylistRow {
+                    name: p.name,
+                    display_name: p.display_name,
+                    subtitle: p.subtitle,
+                })
+                .collect();
+            w.set_playlist_browser_rows(slint::ModelRc::new(slint::VecModel::from(
+                generated_playlists,
+            )));
+        }
+
+        // Convert local StationRow to generated StationRow
+        if let Some((name, stations)) = update.stations {
+            w.set_playlist_current_name(name.into());
+            let generated_stations: Vec<crate::ui::generated::StationRow> = stations
+                .into_iter()
+                .map(|s| {
+                    let has_art = s.art.is_some();
+                    crate::ui::generated::StationRow {
+                        name: s.name,
+                        subtitle: s.subtitle,
+                        art: s.art.map(slint::Image::from_rgba8).unwrap_or_default(),
+                        has_art,
+                        is_playing: s.is_playing,
+                        index: s.index,
+                    }
+                })
+                .collect();
+            w.set_playlist_browser_station_rows(slint::ModelRc::new(slint::VecModel::from(
+                generated_stations,
+            )));
+            w.set_playlist_browser_current_level(1);
+        }
+        // `Idle` is the "no status in this publish" sentinel carried by
+        // thumbnail and playing-only deltas; applying it would wipe the
+        // `Ready` state the list visibility keys on.
+        let status = update.status;
+        if status != crate::ui::BrowseStatus::Idle {
+            w.set_playlist_status(status as i32);
+            let text = update.error_text.unwrap_or_else(|| status.message().into());
+            w.set_playlist_error_text((&*text).into());
+        }
+        // Only a successful `play` closes the browser. On failure the Error
+        // status above stays on screen so the user sees why nothing played.
+        if update.close_browser && status != crate::ui::BrowseStatus::Error {
+            // Clear any error that was already applied before this delta so a
+            // later re-open cannot inherit it (the merge also clears deltas
+            // that were still pending in the shared slot).
+            w.set_playlist_status(crate::ui::BrowseStatus::Idle as i32);
+            w.set_playlist_error_text("".into());
+            w.set_playlist_browser_is_open(false);
+        }
+
+        // Apply incremental thumbnail updates
+        for (idx, buffer) in update.images {
+            let rows = w.get_playlist_browser_station_rows();
+            if let Some(mut row) = rows.row_data(idx) {
+                row.art = slint::Image::from_rgba8(buffer);
+                // A decoded thumbnail swaps the radio-glyph fallback for the art.
+                row.has_art = true;
+                rows.set_row_data(idx, row);
+            }
+        }
+
+        // Resolved identity names replace the hostname fallback on rows that
+        // had no EXTINF title (published only for those rows by the worker).
+        for (idx, name) in update.names {
+            let rows = w.get_playlist_browser_station_rows();
+            if let Some(mut row) = rows.row_data(idx) {
+                let (clean_name, info) = speaker_mpd::split_station_label(&name);
+                row.name = clean_name.as_ref().into();
+                row.subtitle = info.as_deref().unwrap_or("").into();
+                rows.set_row_data(idx, row);
+            }
+        }
+
+        if let Some((name, idx)) = update.playing {
+            let rows = w.get_playlist_browser_station_rows();
+            // Only decorate the list currently on screen: a playing publish for
+            // a playlist the user has already navigated away from must not
+            // re-mark rows by bare index.
+            if name == w.get_playlist_current_name().as_str()
+                && let Ok(idx) = usize::try_from(idx)
+            {
+                for i in 0..rows.row_count() {
+                    if let Some(mut row) = rows.row_data(i) {
+                        row.is_playing = i == idx;
+                        rows.set_row_data(i, row);
+                    }
+                }
+            }
+        }
     }
 }

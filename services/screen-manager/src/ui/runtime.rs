@@ -260,6 +260,7 @@ struct Session {
     brightness_worker: std::io::Result<std::thread::JoinHandle<()>>,
     audio_sources_worker: std::io::Result<std::thread::JoinHandle<()>>,
     mpd_worker: std::io::Result<std::thread::JoinHandle<()>>,
+    playlist_worker: std::io::Result<std::thread::JoinHandle<()>>,
     bt_worker: Option<std::io::Result<std::thread::JoinHandle<()>>>,
     shell: Rc<crate::ui::AppShell>,
     _sync_timer: Timer,
@@ -275,6 +276,10 @@ impl Session {
     /// the blocking `BlueZ` connect and the initial snapshot reads off the
     /// render thread and publishes the results through the shared update
     /// channel.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Session initialization handles all worker spawning and wiring"
+    )]
     fn start(init: ShellInit, mocked: bool) -> Self {
         let ShellInit {
             shell,
@@ -295,8 +300,10 @@ impl Session {
         shell.wire_visualizer(dsp);
         let mpd_commands = crate::ui::MpdCommandQueue::new();
         let source_commands = crate::ui::SourceCommandQueue::new();
+        let playlist_commands = crate::ui::PlaylistCommandQueue::new();
         shell.wire_mpd_transport(&mpd_commands);
         shell.wire_source_commands(&source_commands);
+        shell.wire_playlist_commands(&playlist_commands);
         let bg_running = Arc::new(AtomicBool::new(true));
         let shared = Arc::new(Mutex::new(BtSharedUpdate::default()));
 
@@ -320,6 +327,12 @@ impl Session {
             &shared,
             &bg_running,
             &mpd_commands,
+            mocked,
+        );
+        let playlist_worker = crate::ui::sources_worker::spawn_playlist_worker(
+            Arc::clone(&shared),
+            Arc::clone(&bg_running),
+            &playlist_commands,
             mocked,
         );
         // Raised by the bootstrap worker once the `BlueZ` connect succeeded.
@@ -378,6 +391,7 @@ impl Session {
             brightness_worker,
             audio_sources_worker,
             mpd_worker,
+            playlist_worker,
             bt_worker,
             shell,
             _sync_timer: sync_timer,
@@ -428,6 +442,7 @@ impl Session {
         daemon::join_brightness_worker(self.brightness_worker);
         crate::ui::sources_worker::join_worker(self.audio_sources_worker, "audio-sources");
         crate::ui::sources_worker::join_worker(self.mpd_worker, "mpd-monitor");
+        crate::ui::sources_worker::join_worker(self.playlist_worker, "playlist-browser");
         match self.bt_worker {
             Some(Ok(handle)) => {
                 if let Err(panic) = handle.join() {
