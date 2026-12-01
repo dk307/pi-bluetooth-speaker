@@ -10,6 +10,15 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
 #[test]
+fn invalid_playlist_name_error_summary_is_single_line_for_structured_logs() {
+    let err = PlaylistName::new("bad\nname").expect_err("newline in name is rejected");
+    assert!(
+        !err.summary().contains('\n'),
+        "summary() must stay single-line when used as a tracing field"
+    );
+}
+
+#[test]
 fn playlist_name_validation_enforces_domain_invariants() {
     PlaylistName::new("bollywood").unwrap();
     PlaylistName::new("stream_art_test.m3u").unwrap();
@@ -135,6 +144,54 @@ async fn mock_backend_lists_playlists_and_entries_with_command_recording() {
     let recorded = mock.commands();
     assert!(recorded.contains(&MpdMockCommand::ListPlaylists));
     assert!(recorded.contains(&MpdMockCommand::ListPlaylist("bollywood.m3u".into())));
+}
+
+#[tokio::test]
+async fn station_counts_are_probed_in_one_batched_command() {
+    let (mpd, mock) = MpdDevice::new_mocked();
+    let first = PlaylistName::new("bollywood.m3u").unwrap();
+    let second = PlaylistName::new("stream_art_test.m3u").unwrap();
+    mock.set_playlists(vec![
+        PlaylistSummary::new("bollywood.m3u", None::<String>).unwrap(),
+        PlaylistSummary::new("stream_art_test.m3u", None::<String>).unwrap(),
+    ]);
+    mock.set_playlist_entries(
+        &first,
+        vec![
+            PlaylistEntry::new("http://a.example/1", Option::<&str>::None, None, 0),
+            PlaylistEntry::new("http://a.example/2", Option::<&str>::None, None, 1),
+        ],
+    );
+    mock.set_playlist_entries(
+        &second,
+        vec![PlaylistEntry::new(
+            "http://b.example/1",
+            Option::<&str>::None,
+            None,
+            0,
+        )],
+    );
+
+    let counts = mpd
+        .list_playlist_counts(&[first, second])
+        .await
+        .expect("batched count probe");
+    assert_eq!(counts, vec![2, 1]);
+    let recorded = mock.commands();
+    assert_eq!(
+        recorded
+            .iter()
+            .filter(|c| matches!(c, MpdMockCommand::ListPlaylistCounts(_)))
+            .count(),
+        1,
+        "a single command list must replace P sequential probes"
+    );
+    assert!(
+        !recorded
+            .iter()
+            .any(|c| matches!(c, MpdMockCommand::ListPlaylist(_))),
+        "no per-playlist probe may remain"
+    );
 }
 
 #[tokio::test]

@@ -936,25 +936,27 @@ async fn run_playlist_worker(
                     );
                     match device.list_playlists().await {
                         Ok(lists) => {
-                            // The level-0 subtitle is the playlist's station
-                            // count, so probe each list with the same
-                            // `listplaylistinfo` the level-1 view uses. A failed
-                            // probe yields `None` → empty subtitle rather than
-                            // a count the playlist does not have.
-                            let mut rows: Vec<crate::ui::PlaylistRow> =
-                                Vec::with_capacity(lists.len());
-                            for p in lists {
-                                let count = device
-                                    .list_playlist(p.name())
-                                    .await
-                                    .ok()
-                                    .map(|entries| entries.len());
-                                rows.push(crate::ui::PlaylistRow {
-                                    name: slint::SharedString::from(p.name().as_str()),
-                                    display_name: slint::SharedString::from(p.display_name()),
-                                    subtitle: crate::ui::station_count_label(count),
-                                });
-                            }
+                            // Probe all `listplaylistinfo` names in ONE MPD
+                            // command list. Sequential per-playlist probes
+                            // would hold the worker command loop for
+                            // P × timeout on a degraded MPD, starving
+                            // OpenPlaylist/PlayStation commands (Tier 1 event
+                            // delivery). A failed batch leaves subtitles blank
+                            // rather than inventing a count.
+                            let names: Vec<_> = lists.iter().map(|p| p.name().clone()).collect();
+                            let counts = device.list_playlist_counts(&names).await.ok();
+                            let rows: Vec<crate::ui::PlaylistRow> = lists
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, p)| {
+                                    let count = counts.as_ref().and_then(|c| c.get(idx).copied());
+                                    crate::ui::PlaylistRow {
+                                        name: slint::SharedString::from(p.name().as_str()),
+                                        display_name: slint::SharedString::from(p.display_name()),
+                                        subtitle: crate::ui::station_count_label(count),
+                                    }
+                                })
+                                .collect();
                             publish_playlist(
                                 &shared,
                                 crate::ui::PlaylistSharedUpdate {

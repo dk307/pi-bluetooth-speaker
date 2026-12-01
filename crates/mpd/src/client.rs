@@ -723,6 +723,8 @@ pub enum MpdMockCommand {
     ListPlaylists,
     /// `listplaylistinfo <name>`
     ListPlaylist(Box<str>),
+    /// One batched command list probing several `listplaylistinfo` names.
+    ListPlaylistCounts(Vec<Box<str>>),
     /// `clear` + `load <name>` + `play <index>` (replace-mode playlist start).
     PlayPlaylistAt {
         /// Playlist name passed to `load`.
@@ -1513,7 +1515,10 @@ impl MpdDevice {
                             match PlaylistSummary::new(p.name, Some(modified)) {
                                 Ok(summary) => Some(summary),
                                 Err(e) => {
-                                    tracing::warn!(error = %e, "skipping invalid MPD playlist name");
+                                    // `Display` appends a multi-line backtrace when
+                                    // RUST_BACKTRACE=1; structured journal fields must
+                                    // stay single-line (M-BACKTRACE-FREE-TELEMETRY).
+                                    tracing::warn!(error = %e.summary(), "skipping invalid MPD playlist name");
                                     None
                                 }
                             }
@@ -1531,6 +1536,51 @@ impl MpdDevice {
     /// Returns [`MpdError`] if the playlist does not exist (mirroring MPD's
     /// `ACK ... No such playlist`), connecting to MPD fails, the command times
     /// out, or the response is malformed.
+    /// Returns station counts for `names` using **one** MPD command list.
+    ///
+    /// The playlist browser's level-0 subtitles need a count per playlist;
+    /// probing them one at a time would hold the worker command loop hostage
+    /// to `P × timeout` on a degraded MPD connection. One command list keeps
+    /// that latency bounded to a single round trip.
+    ///
+    /// # Errors
+    /// Returns [`MpdError`] on TCP/timeout/protocol failure.
+    pub async fn list_playlist_counts(
+        &self,
+        names: &[PlaylistName],
+    ) -> Result<Vec<usize>, MpdError> {
+        tracing::debug!(playlists = names.len(), "mpd listplaylistinfo batch");
+        let owned: Vec<Box<str>> = names.iter().map(|n| Box::from(n.as_str())).collect();
+        let mock_names = owned.clone();
+        self.exec_query(
+            "listplaylistinfo-batch",
+            move |g| {
+                g.commands
+                    .push(MpdMockCommand::ListPlaylistCounts(mock_names.clone()));
+                Ok(mock_names
+                    .iter()
+                    .map(|name| g.playlist_entries.get(name.as_ref()).map_or(0, Vec::len))
+                    .collect())
+            },
+            |client| {
+                let owned = owned.clone();
+                Box::pin(async move {
+                    let commands = owned
+                        .iter()
+                        .map(|name| GetPlaylist(name.as_ref()))
+                        .collect::<Vec<_>>();
+                    let lists = client.command_list(commands).await?;
+                    Ok(lists.into_iter().map(|songs| songs.len()).collect())
+                })
+            },
+        )
+        .await
+    }
+
+    /// Lists the entries of one saved playlist.
+    ///
+    /// # Errors
+    /// Returns [`MpdError`] on TCP/timeout/protocol failure or an unknown name.
     pub async fn list_playlist(&self, name: &PlaylistName) -> Result<Vec<PlaylistEntry>, MpdError> {
         tracing::debug!(playlist = %name, "mpd listplaylistinfo");
         let query = name.as_str().to_owned();

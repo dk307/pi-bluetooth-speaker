@@ -36,7 +36,8 @@ const INDEX_TMP_FILE: &str = "index.json.tmp";
 const BLOB_TMP_SUFFIX: &str = ".tmp";
 
 /// Compile-time-proven non-zero cache capacity (see [`DEFAULT_STATION_CACHE_CAPACITY`]).
-const CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(DEFAULT_STATION_CACHE_CAPACITY).unwrap();
+const CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(DEFAULT_STATION_CACHE_CAPACITY)
+    .expect("DEFAULT_STATION_CACHE_CAPACITY must be non-zero");
 
 /// One cached station as persisted in `index.json` (art bytes live in the
 /// referenced blob file, never inline in the index).
@@ -176,6 +177,9 @@ impl StationCache {
     /// # Errors
     /// Returns an [`io::Error`] if the blob or index cannot be written; the
     /// in-memory index is only updated after the index write succeeds.
+    /// Best-effort persistence: returns the underlying `io::Error` so callers
+    /// can log it, but a failure must never fail the surrounding browse. See
+    /// `M-BEST-EFFORT-PERSISTENCE` in `AGENTS.md`.
     pub fn put(&self, url: &str, identity: StationIdentity) -> io::Result<()> {
         // Serialize writers, but never hold the state mutex during disk I/O:
         // a 4 MiB logo write must not block concurrent `get` callers.
@@ -326,8 +330,9 @@ impl StationCache {
 }
 
 /// FNV-1a 64-bit hash — a tiny, dependency-free, deterministic blob name.
-/// Collisions across ≤1024 URLs are astronomically unlikely (~2^-14 per put)
-/// and only ever affect art bytes, never names (keyed by URL in the index).
+/// Birthday-bound collision probability for ≤1024 items in a 64-bit space is
+/// about `1024^2 / 2^65` ≈ `2^-45` per put, and only ever affects art bytes —
+/// names are keyed by URL in the index.
 fn fnv1a64(data: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in data {
