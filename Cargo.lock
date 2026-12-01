@@ -4971,6 +4971,7 @@ name = "screen-manager"
 version = "2.4.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "config",
  "futures-util",
  "i-slint-core",

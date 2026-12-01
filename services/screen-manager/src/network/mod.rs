@@ -4,6 +4,8 @@
 //! for deterministic host and CI testing without D-Bus or `NetworkManager`.
 
 pub(crate) mod mock;
+pub mod nm_adapter;
+pub mod nm_api;
 pub(crate) mod nm_backend;
 pub mod types;
 
@@ -18,6 +20,7 @@ pub use types::{
 };
 
 use mock::MockBackend;
+use nm_api::NmApi;
 use nm_backend::NmBackend;
 
 /// Default rollback window (in seconds) for static IPv4 checkpoints.
@@ -41,10 +44,17 @@ impl NetworkClient {
     /// # Errors
     /// Returns [`NetworkError`] if the system D-Bus or `NetworkManager` is unavailable.
     pub async fn connect_nm() -> Result<Self, NetworkError> {
-        let nm = NmBackend::connect().await?;
-        Ok(Self {
-            backend: Arc::new(Backend::Nm(nm)),
-        })
+        Ok(Self::with_api(Arc::new(
+            nm_adapter::NmrsApi::connect().await?,
+        )))
+    }
+
+    /// Creates a client over an injected [`NmApi`] (live adapter or test fake).
+    #[must_use]
+    pub fn with_api(api: Arc<dyn NmApi>) -> Self {
+        Self {
+            backend: Arc::new(Backend::Nm(NmBackend::new(api))),
+        }
     }
 
     /// Creates an in-memory mocked client paired with its [`NetworkMockCtrl`].

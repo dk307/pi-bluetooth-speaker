@@ -10,7 +10,8 @@ use screen_manager::network::{
 };
 use screen_manager::ui::{
     AppShell, Framebuffer, MainWindow, NetworkCommand, NetworkUiController, VirtualKeyboard,
-    apply_network_update, parse_ipv4_modal_input, spawn_network_worker, wifi_network_row,
+    apply_network_update, parse_ipv4_modal_input, spawn_network_worker,
+    spawn_network_worker_with_timeout, wifi_network_row,
 };
 use slint::{ComponentHandle, Model};
 
@@ -490,4 +491,134 @@ fn wifi_security_kind_badges() {
     assert!(WifiSecurityKind::WpaPsk.requires_auth());
     assert_eq!(WifiSecurityKind::Wpa3Sae.badge(), "WPA3");
     assert_eq!(WifiSecurityKind::Enterprise.badge(), "802.1X");
+
+    let cmd = NetworkCommand::ConnectWifi {
+        ssid: "Home".into(),
+        password: Some("my-secret-psk".into()),
+        hidden: false,
+    };
+    let dbg = format!("{cmd:?}");
+    assert!(!dbg.contains("my-secret-psk"));
+    assert!(dbg.contains("[redacted]"));
+}
+
+fn recv(
+    rx: &std::sync::mpsc::Receiver<screen_manager::ui::NetworkUiUpdate>,
+) -> screen_manager::ui::NetworkUiUpdate {
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("worker update")
+}
+
+#[test]
+fn worker_checkpoint_counts_down_then_reverts_on_expiry() {
+    let (client, ctrl) = NetworkClient::new_mocked();
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (ui_tx, ui_rx) = std::sync::mpsc::channel();
+    let worker = spawn_network_worker_with_timeout(client, cmd_rx, ui_tx, 2);
+    let _initial = recv(&ui_rx);
+
+    let cfg = parse_ipv4_modal_input(true, "192.168.1.77/24", "192.168.1.1", "").expect("cfg");
+    cmd_tx
+        .send(NetworkCommand::ApplyIpv4 {
+            target: IpTarget::Ethernet {
+                interface: "eth0".into(),
+                connection_uuid: None,
+            },
+            config: cfg,
+        })
+        .expect("send");
+    let _busy = recv(&ui_rx);
+    assert_eq!(recv(&ui_rx).checkpoint_secs, Some(2));
+    assert!(ctrl.has_active_checkpoint());
+
+    // Tick 1: 2 -> 1; tick 2: expiry reverts with a toast.
+    assert_eq!(recv(&ui_rx).checkpoint_secs, Some(1));
+    let expired = recv(&ui_rx);
+    assert_eq!(expired.checkpoint_secs, None);
+    assert!(
+        expired
+            .toast
+            .as_deref()
+            .is_some_and(|t| t.contains("reverted"))
+    );
+    assert!(!ctrl.has_active_checkpoint());
+    let eth_ip = expired.snapshot.ethernet.and_then(|e| e.ip4_cidr);
+    assert_eq!(eth_ip.as_deref(), Some("192.168.1.42/24"));
+
+    drop(cmd_tx);
+    worker.join().expect("worker exit");
+}
+
+#[test]
+fn worker_reports_errors_revert_and_external_changes() {
+    let (client, ctrl) = NetworkClient::new_mocked();
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (ui_tx, ui_rx) = std::sync::mpsc::channel();
+    let worker = spawn_network_worker(client, cmd_rx, ui_tx);
+    let initial = recv(&ui_rx);
+
+    // Failed apply surfaces an error banner and no checkpoint.
+    ctrl.fail_next_apply_ip(NetworkError::timeout("slow"));
+    let cfg = parse_ipv4_modal_input(true, "10.1.1.2/24", "", "").expect("cfg");
+    cmd_tx
+        .send(NetworkCommand::ApplyIpv4 {
+            target: IpTarget::Ethernet {
+                interface: "eth0".into(),
+                connection_uuid: None,
+            },
+            config: cfg.clone(),
+        })
+        .expect("send");
+    let _busy = recv(&ui_rx);
+    let failed = recv(&ui_rx);
+    assert!(
+        failed
+            .error_banner
+            .as_deref()
+            .is_some_and(|e| e.contains("slow"))
+    );
+    assert_eq!(failed.checkpoint_secs, None);
+
+    // Apply again, then Revert via the UI command.
+    cmd_tx
+        .send(NetworkCommand::ApplyIpv4 {
+            target: IpTarget::Ethernet {
+                interface: "eth0".into(),
+                connection_uuid: None,
+            },
+            config: cfg,
+        })
+        .expect("send");
+    let _busy = recv(&ui_rx);
+    assert!(recv(&ui_rx).checkpoint_secs.is_some());
+    cmd_tx.send(NetworkCommand::RevertCheckpoint).expect("send");
+    let reverted = recv(&ui_rx);
+    assert_eq!(
+        reverted.toast.as_deref(),
+        Some("Reverted to previous IPv4 settings")
+    );
+
+    // Failed scan / forget produce banners.
+    ctrl.fail_next_scan(NetworkError::dbus("no radio"));
+    cmd_tx.send(NetworkCommand::ScanWifi).expect("send");
+    let _scanning = recv(&ui_rx);
+    assert!(recv(&ui_rx).error_banner.is_some());
+    ctrl.fail_next_forget(NetworkError::not_found("gone"));
+    cmd_tx
+        .send(NetworkCommand::ForgetWifi {
+            ssid: "Nope".into(),
+        })
+        .expect("send");
+    assert!(recv(&ui_rx).error_banner.is_some());
+
+    // External snapshot change is pushed without any command.
+    std::thread::sleep(Duration::from_millis(200));
+    let mut changed = initial.snapshot;
+    changed.wifi_enabled = false;
+    ctrl.set_snapshot(changed);
+    let pushed = recv(&ui_rx);
+    assert!(!pushed.snapshot.wifi_enabled);
+
+    drop(cmd_tx);
+    worker.join().expect("worker exit");
 }

@@ -59,8 +59,8 @@ pub use generated::{
 #[doc(inline)]
 pub use network_controller::{
     NetworkCommand, NetworkUiController, NetworkUiUpdate, apply_network_update,
-    parse_ipv4_modal_input, spawn_live_network_worker, spawn_network_worker, wifi_network_row,
-    wifi_row_at,
+    parse_ipv4_modal_input, spawn_live_network_worker, spawn_network_worker,
+    spawn_network_worker_with_timeout, wifi_network_row, wifi_row_at,
 };
 #[doc(inline)]
 pub use now_playing::{

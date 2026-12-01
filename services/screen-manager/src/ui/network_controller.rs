@@ -4,6 +4,7 @@
 //! `current_thread` Tokio runtime (`M-NO-DBUS-ON-RENDER-THREAD`). The Slint UI
 //! thread only sends [`NetworkCommand`]s and applies [`NetworkUiUpdate`]s.
 
+use std::fmt;
 use std::rc::Rc;
 use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
@@ -19,7 +20,7 @@ use crate::network::{
 use super::generated::{MainWindow, WifiNetworkRow};
 
 /// Commands sent from Slint UI callbacks to the network worker thread.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum NetworkCommand {
     /// Re-query the current `NetworkManager` snapshot.
     Refresh,
@@ -54,6 +55,35 @@ pub enum NetworkCommand {
     RevertCheckpoint,
     /// Delete all saved Wi-Fi profiles and reset Ethernet to DHCP.
     FactoryReset,
+}
+
+impl fmt::Debug for NetworkCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refresh => f.write_str("Refresh"),
+            Self::ScanWifi => f.write_str("ScanWifi"),
+            Self::ConnectWifi {
+                ssid,
+                password,
+                hidden,
+            } => f
+                .debug_struct("ConnectWifi")
+                .field("ssid", ssid)
+                .field("password", &password.as_ref().map(|_pw| "[redacted]"))
+                .field("hidden", hidden)
+                .finish(),
+            Self::DisconnectWifi => f.write_str("DisconnectWifi"),
+            Self::ForgetWifi { ssid } => f.debug_struct("ForgetWifi").field("ssid", ssid).finish(),
+            Self::ApplyIpv4 { target, config } => f
+                .debug_struct("ApplyIpv4")
+                .field("target", target)
+                .field("config", config)
+                .finish(),
+            Self::KeepCheckpoint => f.write_str("KeepCheckpoint"),
+            Self::RevertCheckpoint => f.write_str("RevertCheckpoint"),
+            Self::FactoryReset => f.write_str("FactoryReset"),
+        }
+    }
 }
 
 /// Incremental state update pushed from the network worker to the Slint UI thread.
@@ -210,7 +240,7 @@ pub fn wifi_row_at(window: &MainWindow, idx: i32) -> Option<WifiNetworkRow> {
 /// `current_thread` runtime fails to initialize.
 #[must_use]
 pub fn spawn_live_network_worker(
-    cmd_rx: tokio_mpsc::UnboundedReceiver<NetworkCommand>,
+    mut cmd_rx: tokio_mpsc::UnboundedReceiver<NetworkCommand>,
     ui_tx: std_mpsc::Sender<NetworkUiUpdate>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
@@ -222,14 +252,31 @@ pub fn spawn_live_network_worker(
                 .expect("network worker tokio runtime");
 
             rt.block_on(async move {
-                match NetworkClient::connect_nm().await {
-                    Ok(client) => run_worker_loop(client, cmd_rx, ui_tx).await,
-                    Err(err) => {
-                        tracing::warn!(error = %err.summary(), "NetworkManager D-Bus unavailable");
-                        let _ = ui_tx.send(NetworkUiUpdate {
-                            error_banner: Some(err.summary().into_boxed_str()),
-                            ..NetworkUiUpdate::default()
-                        });
+                loop {
+                    match NetworkClient::connect_nm().await {
+                        Ok(client) => {
+                            run_worker_loop(client, cmd_rx, ui_tx, DEFAULT_CHECKPOINT_TIMEOUT_SECS)
+                                .await;
+                            break;
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                error = %err.summary(),
+                                "NetworkManager D-Bus unavailable; retrying in 5s"
+                            );
+                            let _ = ui_tx.send(NetworkUiUpdate {
+                                error_banner: Some(err.summary().into_boxed_str()),
+                                ..NetworkUiUpdate::default()
+                            });
+                            tokio::select! {
+                                () = tokio::time::sleep(Duration::from_secs(5)) => {}
+                                maybe_cmd = cmd_rx.recv() => {
+                                    if maybe_cmd.is_none() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             });
@@ -248,6 +295,21 @@ pub fn spawn_network_worker(
     cmd_rx: tokio_mpsc::UnboundedReceiver<NetworkCommand>,
     ui_tx: std_mpsc::Sender<NetworkUiUpdate>,
 ) -> std::thread::JoinHandle<()> {
+    spawn_network_worker_with_timeout(client, cmd_rx, ui_tx, DEFAULT_CHECKPOINT_TIMEOUT_SECS)
+}
+
+/// Like [`spawn_network_worker`] with an explicit static-IPv4 rollback window.
+///
+/// # Panics
+/// Panics if the OS refuses to spawn the worker thread or the Tokio
+/// `current_thread` runtime fails to initialize.
+#[must_use]
+pub fn spawn_network_worker_with_timeout(
+    client: NetworkClient,
+    cmd_rx: tokio_mpsc::UnboundedReceiver<NetworkCommand>,
+    ui_tx: std_mpsc::Sender<NetworkUiUpdate>,
+    checkpoint_timeout_secs: u32,
+) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("network-dbus-worker".to_owned())
         .spawn(move || {
@@ -256,7 +318,12 @@ pub fn spawn_network_worker(
                 .build()
                 .expect("network worker tokio runtime");
 
-            rt.block_on(run_worker_loop(client, cmd_rx, ui_tx));
+            rt.block_on(run_worker_loop(
+                client,
+                cmd_rx,
+                ui_tx,
+                checkpoint_timeout_secs,
+            ));
         })
         .expect("spawn network-dbus-worker thread")
 }
@@ -265,11 +332,13 @@ async fn run_worker_loop(
     client: NetworkClient,
     mut cmd_rx: tokio_mpsc::UnboundedReceiver<NetworkCommand>,
     ui_tx: std_mpsc::Sender<NetworkUiUpdate>,
+    checkpoint_timeout_secs: u32,
 ) {
     let mut current_snap = client.snapshot().await.unwrap_or_default();
     let mut active_checkpoint: Option<(CheckpointHandle, u32)> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    tick.tick().await; // consume the immediate first tick before checkpoints start
 
     let _ = ui_tx.send(NetworkUiUpdate {
         snapshot: current_snap.clone(),
@@ -288,6 +357,7 @@ async fn run_worker_loop(
                     &mut current_snap,
                     &mut active_checkpoint,
                     &ui_tx,
+                    checkpoint_timeout_secs,
                 ).await;
             }
             () = client.wait_for_change() => {
@@ -335,6 +405,7 @@ async fn handle_command(
     current_snap: &mut NetworkSnapshotView,
     active_checkpoint: &mut Option<(CheckpointHandle, u32)>,
     ui_tx: &std_mpsc::Sender<NetworkUiUpdate>,
+    checkpoint_timeout_secs: u32,
 ) {
     let checkpoint_secs = active_checkpoint.as_ref().map(|(_, s)| *s);
 
@@ -416,6 +487,7 @@ async fn handle_command(
                 current_snap,
                 active_checkpoint,
                 ui_tx,
+                checkpoint_timeout_secs,
             )
             .await;
         }
@@ -436,28 +508,40 @@ async fn handle_checkpoint_or_reset(
 ) {
     match cmd {
         NetworkCommand::KeepCheckpoint => {
-            if let Some((handle, _)) = active_checkpoint.take() {
+            if let Some((handle, secs)) = active_checkpoint.clone() {
                 let res = client.keep_checkpoint(&handle).await;
+                let remaining = if res.is_ok() {
+                    *active_checkpoint = None;
+                    None
+                } else {
+                    Some(secs)
+                };
                 send_action_result(
                     client,
                     res,
                     "Static IPv4 settings saved".into(),
                     current_snap,
-                    None,
+                    remaining,
                     ui_tx,
                 )
                 .await;
             }
         }
         NetworkCommand::RevertCheckpoint => {
-            if let Some((handle, _)) = active_checkpoint.take() {
+            if let Some((handle, secs)) = active_checkpoint.clone() {
                 let res = client.revert_checkpoint(&handle).await;
+                let remaining = if res.is_ok() {
+                    *active_checkpoint = None;
+                    None
+                } else {
+                    Some(secs)
+                };
                 send_action_result(
                     client,
                     res,
                     "Reverted to previous IPv4 settings".into(),
                     current_snap,
-                    None,
+                    remaining,
                     ui_tx,
                 )
                 .await;
@@ -547,6 +631,7 @@ async fn handle_apply_ipv4(
     current_snap: &mut NetworkSnapshotView,
     active_checkpoint: &mut Option<(CheckpointHandle, u32)>,
     ui_tx: &std_mpsc::Sender<NetworkUiUpdate>,
+    checkpoint_timeout_secs: u32,
 ) {
     let _ = ui_tx.send(NetworkUiUpdate {
         snapshot: current_snap.clone(),
@@ -556,7 +641,7 @@ async fn handle_apply_ipv4(
         ..NetworkUiUpdate::default()
     });
     let res = client
-        .apply_ipv4_config(target, config, DEFAULT_CHECKPOINT_TIMEOUT_SECS)
+        .apply_ipv4_config(target, config, checkpoint_timeout_secs)
         .await;
     if let Ok(snap) = client.snapshot().await {
         *current_snap = snap;
@@ -573,7 +658,9 @@ async fn handle_apply_ipv4(
             });
         }
         Ok(None) => {
-            *active_checkpoint = None;
+            if let Some((handle, _)) = active_checkpoint.take() {
+                let _ = client.keep_checkpoint(&handle).await;
+            }
             let _ = ui_tx.send(NetworkUiUpdate {
                 snapshot: current_snap.clone(),
                 busy: false,
