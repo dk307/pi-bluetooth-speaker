@@ -42,9 +42,9 @@ const MAX_ICY_METADATA_BLOCKS: usize = 3;
 /// Single source of truth for the HTTP `User-Agent`; the version tracks the
 /// crate version so it cannot drift when the appliance is bumped.
 const USER_AGENT: &str = concat!("pi-bluetooth-speaker/", env!("CARGO_PKG_VERSION"));
-/// `de1` is a live Radio-Browser node (verified). The generic
-/// `api.radio-browser.info` name currently resolves to a Netlify 404 page,
-/// so it must NOT be substituted here.
+/// Verified-live Radio-Browser node. The generic `api.radio-browser.info`
+/// name currently resolves to a Netlify 404 page, so it must not be used.
+const RADIO_BROWSER_SEARCH_URL: &str = "https://de1.api.radio-browser.info/json/stations/search";
 const ART_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
 const TRACK_LOOKUP_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 
@@ -1287,7 +1287,7 @@ fn clean_station_query(raw: &str) -> String {
 /// the first non-empty station name, with `favicon_url` filtered to `http(s)`.
 fn fetch_radio_browser_by_url(agent: &ureq::Agent, url: &str) -> Option<(String, Option<String>)> {
     let mut resp = agent
-        .get("https://de1.api.radio-browser.info/json/stations/search")
+        .get(RADIO_BROWSER_SEARCH_URL)
         .header("User-Agent", USER_AGENT)
         .query("url", url)
         .query("limit", "1")
@@ -1305,7 +1305,7 @@ fn fetch_radio_browser_by_url(agent: &ureq::Agent, url: &str) -> Option<(String,
 
 fn fetch_radio_browser_favicon(agent: &ureq::Agent, station_name: &str) -> Option<Vec<u8>> {
     let mut resp = agent
-        .get("https://de1.api.radio-browser.info/json/stations/search")
+        .get(RADIO_BROWSER_SEARCH_URL)
         .header("User-Agent", USER_AGENT)
         .query("name", station_name)
         .query("limit", "3")

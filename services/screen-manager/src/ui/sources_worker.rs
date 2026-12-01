@@ -823,7 +823,13 @@ pub fn spawn_playlist_worker(
         (device, resolver, cache)
     } else {
         let manifest = StationManifest::load_or_default(Path::new(DEFAULT_STATIONS_MANIFEST_PATH));
-        let cache = StationCache::at(DEFAULT_STATION_CACHE_DIR).unwrap_or_else(|e| {
+        let cache_result = StationCache::at(DEFAULT_STATION_CACHE_DIR);
+        let cache_mode = if cache_result.is_ok() {
+            "disk"
+        } else {
+            "memory"
+        };
+        let cache = cache_result.unwrap_or_else(|e| {
             tracing::warn!(
                 error = %e,
                 path = DEFAULT_STATION_CACHE_DIR,
@@ -831,6 +837,12 @@ pub fn spawn_playlist_worker(
             );
             StationCache::in_memory(CACHE_CAPACITY)
         });
+        tracing::info!(
+            manifest = DEFAULT_STATIONS_MANIFEST_PATH,
+            cache_dir = DEFAULT_STATION_CACHE_DIR,
+            cache_mode,
+            "Playlist browser configured"
+        );
         (MpdDevice::new(), StreamArtResolver::new(manifest), cache)
     };
     spawn_playlist_worker_with_resources(shared, running, commands, device, resolver, cache)
@@ -1171,7 +1183,7 @@ async fn resolve_station_thumbnails_batch(
     let mut handles = Vec::new();
     for (idx, entry) in entries.into_iter().enumerate() {
         // Extract owned URL before spawning task to avoid lifetime issues
-        let url: String = entry.uri().to_string();
+        let url = entry.uri().to_string();
         // A URL masquerading as an EXTINF title is not a human label: treat
         // it as absent so the resolved identity is published to the row.
         let entry_title = entry

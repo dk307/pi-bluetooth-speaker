@@ -324,7 +324,11 @@ fn non_close_deltas_never_close_the_browser_in_one_drain() {
     shell.wire_playlist_commands(&PlaylistCommandQueue::new());
     let w = shell.window();
     w.invoke_open_playlist_browser();
+    // `invoke_open_playlist_browser` stamps generation 1; align the window so
+    // the merged delta is actually applied instead of dropped as stale.
+    w.set_playlist_generation(i32::try_from(generation).expect("test generation"));
     shell.apply_playlist(pending);
+    assert_eq!(w.get_playlist_status(), BrowseStatus::Ready as i32);
     assert!(
         w.get_playlist_browser_is_open(),
         "browsing must not be closed by a merged Loading/Ready/art delta"
