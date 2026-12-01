@@ -1,0 +1,595 @@
+//! Network settings UI controller, row mapping, and dedicated Tokio D-Bus worker.
+//!
+//! All D-Bus / `NetworkManager` I/O runs on a dedicated worker thread hosting a
+//! `current_thread` Tokio runtime (`M-NO-DBUS-ON-RENDER-THREAD`). The Slint UI
+//! thread only sends [`NetworkCommand`]s and applies [`NetworkUiUpdate`]s.
+
+use std::rc::Rc;
+use std::sync::mpsc as std_mpsc;
+use std::time::Duration;
+
+use slint::{Model, ModelRc, SharedString, VecModel};
+use tokio::sync::mpsc as tokio_mpsc;
+
+use crate::network::{
+    CheckpointHandle, DEFAULT_CHECKPOINT_TIMEOUT_SECS, IpTarget, Ipv4Config, NetworkClient,
+    NetworkSnapshotView, StaticIpv4Config, WifiNetworkInfo,
+};
+
+use super::generated::{MainWindow, WifiNetworkRow};
+
+/// Commands sent from Slint UI callbacks to the network worker thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetworkCommand {
+    /// Re-query the current `NetworkManager` snapshot.
+    Refresh,
+    /// Trigger a Wi-Fi access-point scan.
+    ScanWifi,
+    /// Connect to a Wi-Fi network (or hidden SSID).
+    ConnectWifi {
+        /// Target SSID.
+        ssid: Box<str>,
+        /// Optional passphrase (`None` or empty for Open).
+        password: Option<Box<str>>,
+        /// `true` when joining a hidden SSID.
+        hidden: bool,
+    },
+    /// Disconnect the active Wi-Fi connection.
+    DisconnectWifi,
+    /// Forget a saved Wi-Fi profile.
+    ForgetWifi {
+        /// Profile SSID to remove.
+        ssid: Box<str>,
+    },
+    /// Apply DHCP or static IPv4 settings to Ethernet or Wi-Fi.
+    ApplyIpv4 {
+        /// Target interface/profile.
+        target: IpTarget,
+        /// Desired IPv4 configuration.
+        config: Ipv4Config,
+    },
+    /// Confirm the active static IPv4 checkpoint (`CheckpointDestroy`).
+    KeepCheckpoint,
+    /// Revert the active static IPv4 checkpoint (`CheckpointRollback`).
+    RevertCheckpoint,
+    /// Delete all saved Wi-Fi profiles and reset Ethernet to DHCP.
+    FactoryReset,
+}
+
+/// Incremental state update pushed from the network worker to the Slint UI thread.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NetworkUiUpdate {
+    /// Latest `NetworkManager` snapshot.
+    pub snapshot: NetworkSnapshotView,
+    /// `true` while a Wi-Fi scan is in progress.
+    pub scanning: bool,
+    /// `true` while a mutating operation (connect, apply IP, reset) is in flight.
+    pub busy: bool,
+    /// Optional inline error banner text (`Some("")` clears, `None` leaves unchanged).
+    pub error_banner: Option<Box<str>>,
+    /// One-shot bottom toast notification.
+    pub toast: Option<Box<str>>,
+    /// Remaining seconds for an active static IPv4 rollback checkpoint.
+    pub checkpoint_secs: Option<u32>,
+}
+
+/// Shell-side dedup gate so unchanged snapshots do not churn Slint models.
+#[derive(Debug, Default)]
+pub struct NetworkUiController {
+    last: Option<NetworkUiUpdate>,
+}
+
+impl NetworkUiController {
+    /// Returns `true` when `update` should be applied to the Slint window.
+    pub fn accepts(&mut self, update: &NetworkUiUpdate) -> bool {
+        let one_shot = update.toast.is_some() || update.error_banner.is_some();
+        if !one_shot && self.last.as_ref() == Some(update) {
+            return false;
+        }
+        self.last = Some(update.clone());
+        true
+    }
+}
+
+/// Maps a [`WifiNetworkInfo`] domain entry into a Slint [`WifiNetworkRow`].
+#[must_use]
+pub fn wifi_network_row(info: &WifiNetworkInfo) -> WifiNetworkRow {
+    WifiNetworkRow {
+        ssid: SharedString::from(info.ssid.as_ref()),
+        security_label: SharedString::from(info.security.badge()),
+        signal_strength: i32::from(info.strength),
+        connected: info.connected,
+        saved: info.saved,
+        secured: info.security.requires_auth(),
+        ip4_cidr: info
+            .ip4_cidr
+            .as_deref()
+            .map(SharedString::from)
+            .unwrap_or_default(),
+        is_static: info.is_static,
+    }
+}
+
+/// Applies a [`NetworkUiUpdate`] onto `window` on the Slint event loop thread.
+pub fn apply_network_update(window: &MainWindow, update: &NetworkUiUpdate) {
+    window.set_network_scanning(update.scanning);
+    window.set_network_busy(update.busy);
+
+    let snap = &update.snapshot;
+    if let Some(eth) = &snap.ethernet {
+        window.set_network_eth_present(true);
+        window.set_network_eth_interface(SharedString::from(eth.interface.as_ref()));
+        window.set_network_eth_connected(eth.connected);
+        window.set_network_eth_is_static(eth.is_static);
+        window.set_network_eth_ip4_cidr(
+            eth.ip4_cidr
+                .as_deref()
+                .map(SharedString::from)
+                .unwrap_or_default(),
+        );
+        window.set_network_eth_gateway(
+            eth.gateway
+                .as_deref()
+                .map(SharedString::from)
+                .unwrap_or_default(),
+        );
+        window.set_network_eth_dns(
+            eth.dns
+                .as_deref()
+                .map(SharedString::from)
+                .unwrap_or_default(),
+        );
+    } else {
+        window.set_network_eth_present(false);
+        window.set_network_eth_connected(false);
+        window.set_network_eth_is_static(false);
+        window.set_network_eth_ip4_cidr(SharedString::default());
+        window.set_network_eth_gateway(SharedString::default());
+        window.set_network_eth_dns(SharedString::default());
+    }
+
+    let rows: Vec<WifiNetworkRow> = snap.wifi_networks.iter().map(wifi_network_row).collect();
+    window.set_network_wifi_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+
+    if let Some(err) = &update.error_banner {
+        window.set_network_error_banner(SharedString::from(err.as_ref()));
+    }
+
+    match update.checkpoint_secs {
+        Some(secs) => {
+            window.set_network_checkpoint_active(true);
+            window.set_network_checkpoint_secs(i32::try_from(secs).unwrap_or(30));
+        }
+        None => {
+            window.set_network_checkpoint_active(false);
+        }
+    }
+
+    if let Some(toast) = &update.toast {
+        let seq = window.get_network_toast_seq().wrapping_add(1);
+        window.set_network_toast_seq(seq);
+        window.set_network_toast_text(SharedString::from(toast.as_ref()));
+        window.set_network_toast_visible(true);
+    }
+}
+
+/// Validates and parses user-entered IPv4 modal strings into an [`Ipv4Config`].
+///
+/// # Errors
+/// Returns a concise user-facing validation error string when `is_static` is
+/// `true` and any IPv4, CIDR, gateway, or DNS string is invalid.
+pub fn parse_ipv4_modal_input(
+    is_static: bool,
+    cidr: &str,
+    gateway: &str,
+    dns: &str,
+) -> Result<Ipv4Config, String> {
+    if !is_static {
+        return Ok(Ipv4Config::Dhcp);
+    }
+    StaticIpv4Config::parse_fields(cidr, gateway, dns).map(Ipv4Config::Static)
+}
+
+/// Resolves a Wi-Fi row index on `window` into its SSID and metadata.
+#[must_use]
+pub fn wifi_row_at(window: &MainWindow, idx: i32) -> Option<WifiNetworkRow> {
+    let Ok(index) = usize::try_from(idx) else {
+        return None;
+    };
+    window.get_network_wifi_rows().row_data(index)
+}
+
+/// Spawns the dedicated network worker thread, connecting to `NetworkManager` on
+/// the worker thread so the Slint render thread never blocks on D-Bus.
+///
+/// If `NetworkManager` is unavailable on the system bus, logs a warning and
+/// publishes an informative error banner without panicking.
+///
+/// # Panics
+/// Panics if the OS refuses to spawn the worker thread or the Tokio
+/// `current_thread` runtime fails to initialize.
+#[must_use]
+pub fn spawn_live_network_worker(
+    cmd_rx: tokio_mpsc::UnboundedReceiver<NetworkCommand>,
+    ui_tx: std_mpsc::Sender<NetworkUiUpdate>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("network-dbus-worker".to_owned())
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("network worker tokio runtime");
+
+            rt.block_on(async move {
+                match NetworkClient::connect_nm().await {
+                    Ok(client) => run_worker_loop(client, cmd_rx, ui_tx).await,
+                    Err(err) => {
+                        tracing::warn!(error = %err.summary(), "NetworkManager D-Bus unavailable");
+                        let _ = ui_tx.send(NetworkUiUpdate {
+                            error_banner: Some(err.summary().into_boxed_str()),
+                            ..NetworkUiUpdate::default()
+                        });
+                    }
+                }
+            });
+        })
+        .expect("spawn network-dbus-worker thread")
+}
+
+/// Spawns the dedicated network worker thread driving `client` over Tokio.
+///
+/// # Panics
+/// Panics if the OS refuses to spawn the worker thread or the Tokio
+/// `current_thread` runtime fails to initialize.
+#[must_use]
+pub fn spawn_network_worker(
+    client: NetworkClient,
+    cmd_rx: tokio_mpsc::UnboundedReceiver<NetworkCommand>,
+    ui_tx: std_mpsc::Sender<NetworkUiUpdate>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("network-dbus-worker".to_owned())
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("network worker tokio runtime");
+
+            rt.block_on(run_worker_loop(client, cmd_rx, ui_tx));
+        })
+        .expect("spawn network-dbus-worker thread")
+}
+
+async fn run_worker_loop(
+    client: NetworkClient,
+    mut cmd_rx: tokio_mpsc::UnboundedReceiver<NetworkCommand>,
+    ui_tx: std_mpsc::Sender<NetworkUiUpdate>,
+) {
+    let mut current_snap = client.snapshot().await.unwrap_or_default();
+    let mut active_checkpoint: Option<(CheckpointHandle, u32)> = None;
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    let _ = ui_tx.send(NetworkUiUpdate {
+        snapshot: current_snap.clone(),
+        ..NetworkUiUpdate::default()
+    });
+
+    loop {
+        tokio::select! {
+            maybe_cmd = cmd_rx.recv() => {
+                let Some(cmd) = maybe_cmd else {
+                    break;
+                };
+                handle_command(
+                    &client,
+                    cmd,
+                    &mut current_snap,
+                    &mut active_checkpoint,
+                    &ui_tx,
+                ).await;
+            }
+            () = client.wait_for_change() => {
+                if let Ok(snap) = client.snapshot().await {
+                    current_snap = snap;
+                    let _ = ui_tx.send(NetworkUiUpdate {
+                        snapshot: current_snap.clone(),
+                        checkpoint_secs: active_checkpoint.as_ref().map(|(_, s)| *s),
+                        ..NetworkUiUpdate::default()
+                    });
+                }
+            }
+            _ = tick.tick(), if active_checkpoint.is_some() => {
+                if let Some((handle, secs)) = active_checkpoint.as_mut() {
+                    if *secs <= 1 {
+                        let handle_owned = handle.clone();
+                        active_checkpoint = None;
+                        let _ = client.revert_checkpoint(&handle_owned).await;
+                        if let Ok(snap) = client.snapshot().await {
+                            current_snap = snap;
+                        }
+                        let _ = ui_tx.send(NetworkUiUpdate {
+                            snapshot: current_snap.clone(),
+                            toast: Some("Static IPv4 reverted (30s timer expired)".into()),
+                            checkpoint_secs: None,
+                            ..NetworkUiUpdate::default()
+                        });
+                    } else {
+                        *secs -= 1;
+                        let _ = ui_tx.send(NetworkUiUpdate {
+                            snapshot: current_snap.clone(),
+                            checkpoint_secs: Some(*secs),
+                            ..NetworkUiUpdate::default()
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn handle_command(
+    client: &NetworkClient,
+    cmd: NetworkCommand,
+    current_snap: &mut NetworkSnapshotView,
+    active_checkpoint: &mut Option<(CheckpointHandle, u32)>,
+    ui_tx: &std_mpsc::Sender<NetworkUiUpdate>,
+) {
+    let checkpoint_secs = active_checkpoint.as_ref().map(|(_, s)| *s);
+
+    match cmd {
+        NetworkCommand::Refresh => {
+            if let Ok(snap) = client.snapshot().await {
+                *current_snap = snap;
+            }
+            let _ = ui_tx.send(NetworkUiUpdate {
+                snapshot: current_snap.clone(),
+                checkpoint_secs,
+                ..NetworkUiUpdate::default()
+            });
+        }
+        NetworkCommand::ScanWifi => {
+            let _ = ui_tx.send(NetworkUiUpdate {
+                snapshot: current_snap.clone(),
+                scanning: true,
+                checkpoint_secs,
+                ..NetworkUiUpdate::default()
+            });
+            let res = client.scan_wifi().await;
+            if let Ok(snap) = client.snapshot().await {
+                *current_snap = snap;
+            }
+            let _ = ui_tx.send(NetworkUiUpdate {
+                snapshot: current_snap.clone(),
+                scanning: false,
+                error_banner: res.err().map(|e| e.summary().into_boxed_str()),
+                checkpoint_secs,
+                ..NetworkUiUpdate::default()
+            });
+        }
+        NetworkCommand::ConnectWifi {
+            ssid,
+            password,
+            hidden,
+        } => {
+            handle_connect_wifi(
+                client,
+                &ssid,
+                password.as_deref(),
+                hidden,
+                current_snap,
+                checkpoint_secs,
+                ui_tx,
+            )
+            .await;
+        }
+        NetworkCommand::DisconnectWifi => {
+            let res = client.disconnect_wifi().await;
+            send_action_result(
+                client,
+                res,
+                "Disconnected Wi-Fi".into(),
+                current_snap,
+                checkpoint_secs,
+                ui_tx,
+            )
+            .await;
+        }
+        NetworkCommand::ForgetWifi { ssid } => {
+            let res = client.forget_wifi(&ssid).await;
+            send_action_result(
+                client,
+                res,
+                format!("Forgot {ssid}").into_boxed_str(),
+                current_snap,
+                checkpoint_secs,
+                ui_tx,
+            )
+            .await;
+        }
+        NetworkCommand::ApplyIpv4 { target, config } => {
+            handle_apply_ipv4(
+                client,
+                &target,
+                &config,
+                current_snap,
+                active_checkpoint,
+                ui_tx,
+            )
+            .await;
+        }
+        NetworkCommand::KeepCheckpoint
+        | NetworkCommand::RevertCheckpoint
+        | NetworkCommand::FactoryReset => {
+            handle_checkpoint_or_reset(client, cmd, current_snap, active_checkpoint, ui_tx).await;
+        }
+    }
+}
+
+async fn handle_checkpoint_or_reset(
+    client: &NetworkClient,
+    cmd: NetworkCommand,
+    current_snap: &mut NetworkSnapshotView,
+    active_checkpoint: &mut Option<(CheckpointHandle, u32)>,
+    ui_tx: &std_mpsc::Sender<NetworkUiUpdate>,
+) {
+    match cmd {
+        NetworkCommand::KeepCheckpoint => {
+            if let Some((handle, _)) = active_checkpoint.take() {
+                let res = client.keep_checkpoint(&handle).await;
+                send_action_result(
+                    client,
+                    res,
+                    "Static IPv4 settings saved".into(),
+                    current_snap,
+                    None,
+                    ui_tx,
+                )
+                .await;
+            }
+        }
+        NetworkCommand::RevertCheckpoint => {
+            if let Some((handle, _)) = active_checkpoint.take() {
+                let res = client.revert_checkpoint(&handle).await;
+                send_action_result(
+                    client,
+                    res,
+                    "Reverted to previous IPv4 settings".into(),
+                    current_snap,
+                    None,
+                    ui_tx,
+                )
+                .await;
+            }
+        }
+        NetworkCommand::FactoryReset => {
+            *active_checkpoint = None;
+            let _ = ui_tx.send(NetworkUiUpdate {
+                snapshot: current_snap.clone(),
+                busy: true,
+                error_banner: Some("".into()),
+                checkpoint_secs: None,
+                ..NetworkUiUpdate::default()
+            });
+            let res = client.factory_reset().await;
+            send_action_result(
+                client,
+                res,
+                "Network settings reset to defaults".into(),
+                current_snap,
+                None,
+                ui_tx,
+            )
+            .await;
+        }
+        _ => {}
+    }
+}
+
+async fn send_action_result(
+    client: &NetworkClient,
+    res: Result<(), crate::network::NetworkError>,
+    success_toast: Box<str>,
+    current_snap: &mut NetworkSnapshotView,
+    checkpoint_secs: Option<u32>,
+    ui_tx: &std_mpsc::Sender<NetworkUiUpdate>,
+) {
+    if let Ok(snap) = client.snapshot().await {
+        *current_snap = snap;
+    }
+    let (toast, error_banner) = match res {
+        Ok(()) => (Some(success_toast), None),
+        Err(e) => (None, Some(e.summary().into_boxed_str())),
+    };
+    let _ = ui_tx.send(NetworkUiUpdate {
+        snapshot: current_snap.clone(),
+        busy: false,
+        error_banner,
+        toast,
+        checkpoint_secs,
+        ..NetworkUiUpdate::default()
+    });
+}
+
+async fn handle_connect_wifi(
+    client: &NetworkClient,
+    ssid: &str,
+    password: Option<&str>,
+    hidden: bool,
+    current_snap: &mut NetworkSnapshotView,
+    checkpoint_secs: Option<u32>,
+    ui_tx: &std_mpsc::Sender<NetworkUiUpdate>,
+) {
+    let _ = ui_tx.send(NetworkUiUpdate {
+        snapshot: current_snap.clone(),
+        busy: true,
+        error_banner: Some("".into()),
+        checkpoint_secs,
+        ..NetworkUiUpdate::default()
+    });
+    let res = client.connect_wifi(ssid, password, hidden).await;
+    send_action_result(
+        client,
+        res,
+        format!("Connected to {ssid}").into_boxed_str(),
+        current_snap,
+        checkpoint_secs,
+        ui_tx,
+    )
+    .await;
+}
+
+async fn handle_apply_ipv4(
+    client: &NetworkClient,
+    target: &IpTarget,
+    config: &Ipv4Config,
+    current_snap: &mut NetworkSnapshotView,
+    active_checkpoint: &mut Option<(CheckpointHandle, u32)>,
+    ui_tx: &std_mpsc::Sender<NetworkUiUpdate>,
+) {
+    let _ = ui_tx.send(NetworkUiUpdate {
+        snapshot: current_snap.clone(),
+        busy: true,
+        error_banner: Some("".into()),
+        checkpoint_secs: active_checkpoint.as_ref().map(|(_, s)| *s),
+        ..NetworkUiUpdate::default()
+    });
+    let res = client
+        .apply_ipv4_config(target, config, DEFAULT_CHECKPOINT_TIMEOUT_SECS)
+        .await;
+    if let Ok(snap) = client.snapshot().await {
+        *current_snap = snap;
+    }
+    match res {
+        Ok(Some(handle)) => {
+            let secs = handle.timeout_secs;
+            *active_checkpoint = Some((handle, secs));
+            let _ = ui_tx.send(NetworkUiUpdate {
+                snapshot: current_snap.clone(),
+                busy: false,
+                checkpoint_secs: Some(secs),
+                ..NetworkUiUpdate::default()
+            });
+        }
+        Ok(None) => {
+            *active_checkpoint = None;
+            let _ = ui_tx.send(NetworkUiUpdate {
+                snapshot: current_snap.clone(),
+                busy: false,
+                toast: Some("DHCP configuration applied".into()),
+                checkpoint_secs: None,
+                ..NetworkUiUpdate::default()
+            });
+        }
+        Err(e) => {
+            let _ = ui_tx.send(NetworkUiUpdate {
+                snapshot: current_snap.clone(),
+                busy: false,
+                error_banner: Some(e.summary().into_boxed_str()),
+                checkpoint_secs: active_checkpoint.as_ref().map(|(_, s)| *s),
+                ..NetworkUiUpdate::default()
+            });
+        }
+    }
+}

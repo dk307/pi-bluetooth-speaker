@@ -303,6 +303,10 @@ pub struct AppShell {
     last_brightness_command: BrightnessSettle,
     device_commands: Rc<RefCell<Option<speaker_bluetooth::DeviceCommandQueue>>>,
     bt_devices: Rc<RefCell<crate::ui::BtDevicesController>>,
+    network_commands:
+        Rc<RefCell<Option<tokio::sync::mpsc::UnboundedSender<crate::ui::NetworkCommand>>>>,
+    network_rx: Rc<RefCell<Option<std::sync::mpsc::Receiver<crate::ui::NetworkUiUpdate>>>>,
+    network_controller: Rc<RefCell<crate::ui::NetworkUiController>>,
     playlist_commands: Rc<RefCell<Option<crate::ui::PlaylistCommandQueue>>>,
     last_toggle: Rc<Cell<std::time::Instant>>,
     visualizer: Rc<VisualizerUiState>,
@@ -408,6 +412,9 @@ impl AppShell {
             last_brightness_command: Rc::new(Cell::new(None)),
             device_commands: Rc::new(RefCell::new(None)),
             bt_devices: Rc::new(RefCell::new(crate::ui::BtDevicesController::default())),
+            network_commands: Rc::new(RefCell::new(None)),
+            network_rx: Rc::new(RefCell::new(None)),
+            network_controller: Rc::new(RefCell::new(crate::ui::NetworkUiController::default())),
             playlist_commands: Rc::new(RefCell::new(None)),
             last_toggle: Rc::new(Cell::new(
                 std::time::Instant::now()
@@ -2123,6 +2130,34 @@ impl AppShell {
         *self.device_commands.borrow_mut() = Some(commands.clone());
     }
 
+    /// Wires the Network settings command sender and update receiver.
+    pub fn wire_network(
+        &self,
+        tx: tokio::sync::mpsc::UnboundedSender<crate::ui::NetworkCommand>,
+        rx: std::sync::mpsc::Receiver<crate::ui::NetworkUiUpdate>,
+    ) {
+        *self.network_commands.borrow_mut() = Some(tx);
+        *self.network_rx.borrow_mut() = Some(rx);
+    }
+
+    /// Applies a [`crate::ui::NetworkUiUpdate`] to the window if accepted by the dedup gate.
+    pub fn apply_network_update(&self, update: &crate::ui::NetworkUiUpdate) {
+        if self.network_controller.borrow_mut().accepts(update) {
+            crate::ui::apply_network_update(&self.window, update);
+        }
+    }
+
+    /// Drains all pending [`crate::ui::NetworkUiUpdate`] messages from the network worker.
+    pub fn drain_network_updates(&self) {
+        let mut rx_ref = self.network_rx.borrow_mut();
+        let Some(rx) = rx_ref.as_mut() else {
+            return;
+        };
+        while let Ok(update) = rx.try_recv() {
+            self.apply_network_update(&update);
+        }
+    }
+
     /// Wires the MPD transport command queue for Now Playing playback, seek, and mode controls.
     pub fn wire_mpd_transport(&self, commands: &crate::ui::MpdCommandQueue) {
         *self.mpd_commands.borrow_mut() = Some(commands.clone());
@@ -2142,6 +2177,7 @@ impl AppShell {
         self.setup_navigation_callbacks();
         self.setup_visualizer_callbacks();
         self.setup_bt_devices_callbacks();
+        self.setup_network_callbacks();
         self.setup_bt_device_dialog_callbacks();
         self.setup_transport_callbacks();
         self.setup_overlay_backdrop_callback();
@@ -2482,6 +2518,212 @@ impl AppShell {
                 tracing::debug!("Bluetooth delete dialog cancelled");
             }
         });
+    }
+
+    /// Registers `VirtualKeyboard` backspace and Network settings screen callbacks.
+    fn setup_network_callbacks(&self) {
+        self.setup_virtual_keyboard_callbacks();
+        self.setup_network_wifi_callbacks();
+        self.setup_network_ip_callbacks();
+    }
+
+    fn setup_virtual_keyboard_callbacks(&self) {
+        // VirtualKeyboard backspace handler (removes last Unicode scalar from current_text).
+        let win = self.window.as_weak();
+        self.window
+            .global::<super::generated::VirtualKeyboard>()
+            .on_backspace_requested(move || {
+                if let Some(w) = win.upgrade() {
+                    let vk = w.global::<super::generated::VirtualKeyboard>();
+                    let mut text = vk.get_current_text().to_string();
+                    if text.pop().is_some() {
+                        let shared: slint::SharedString = text.into();
+                        vk.set_current_text(shared.clone());
+                        vk.invoke_text_edited(shared);
+                    }
+                }
+            });
+    }
+
+    fn setup_network_wifi_callbacks(&self) {
+        let send_cmd = |queue: &Rc<
+            RefCell<Option<tokio::sync::mpsc::UnboundedSender<crate::ui::NetworkCommand>>>,
+        >,
+                        cmd: crate::ui::NetworkCommand| {
+            if let Some(tx) = queue.borrow().as_ref() {
+                let _ = tx.send(cmd);
+            }
+        };
+
+        let cmds = Rc::clone(&self.network_commands);
+        self.window.on_network_opened(move || {
+            send_cmd(&cmds, crate::ui::NetworkCommand::Refresh);
+        });
+
+        let cmds = Rc::clone(&self.network_commands);
+        self.window.on_network_scan_clicked(move || {
+            send_cmd(&cmds, crate::ui::NetworkCommand::ScanWifi);
+        });
+
+        let win = self.window.as_weak();
+        let cmds = Rc::clone(&self.network_commands);
+        self.window.on_network_wifi_row_clicked(move |idx| {
+            let Some(w) = win.upgrade() else {
+                return;
+            };
+            let Some(row) = crate::ui::wifi_row_at(&w, idx) else {
+                return;
+            };
+            if row.connected {
+                send_cmd(&cmds, crate::ui::NetworkCommand::DisconnectWifi);
+            } else if row.saved || !row.secured {
+                send_cmd(
+                    &cmds,
+                    crate::ui::NetworkCommand::ConnectWifi {
+                        ssid: row.ssid.as_str().into(),
+                        password: None,
+                        hidden: false,
+                    },
+                );
+            } else {
+                w.set_network_error_banner(slint::SharedString::default());
+                w.set_network_connect_hidden(false);
+                w.set_network_connect_ssid(row.ssid);
+                w.set_network_connect_password(slint::SharedString::default());
+                w.set_network_connect_secured(row.secured);
+                w.set_network_modal_mode(1);
+            }
+        });
+
+        let win = self.window.as_weak();
+        let cmds = Rc::clone(&self.network_commands);
+        self.window.on_network_wifi_forget_clicked(move |idx| {
+            let Some(w) = win.upgrade() else {
+                return;
+            };
+            let Some(row) = crate::ui::wifi_row_at(&w, idx) else {
+                return;
+            };
+            send_cmd(
+                &cmds,
+                crate::ui::NetworkCommand::ForgetWifi {
+                    ssid: row.ssid.as_str().into(),
+                },
+            );
+        });
+
+        let cmds = Rc::clone(&self.network_commands);
+        self.window
+            .on_network_wifi_connect_submit(move |ssid, password, hidden| {
+                let pw = if password.is_empty() {
+                    None
+                } else {
+                    Some(Box::<str>::from(password.as_str()))
+                };
+                send_cmd(
+                    &cmds,
+                    crate::ui::NetworkCommand::ConnectWifi {
+                        ssid: ssid.as_str().into(),
+                        password: pw,
+                        hidden,
+                    },
+                );
+            });
+    }
+
+    fn setup_network_ip_callbacks(&self) {
+        let send_cmd = |queue: &Rc<
+            RefCell<Option<tokio::sync::mpsc::UnboundedSender<crate::ui::NetworkCommand>>>,
+        >,
+                        cmd: crate::ui::NetworkCommand| {
+            if let Some(tx) = queue.borrow().as_ref() {
+                let _ = tx.send(cmd);
+            }
+        };
+
+        let win = self.window.as_weak();
+        self.window.on_network_wifi_ip_clicked(move |idx| {
+            let Some(w) = win.upgrade() else {
+                return;
+            };
+            let Some(row) = crate::ui::wifi_row_at(&w, idx) else {
+                return;
+            };
+            w.set_network_error_banner(slint::SharedString::default());
+            w.set_network_ip_target_kind("wifi".into());
+            w.set_network_ip_target_label(row.ssid);
+            w.set_network_ip_mode_index(i32::from(row.is_static));
+            w.set_network_ip_cidr_text(row.ip4_cidr);
+            w.set_network_ip_gateway_text(slint::SharedString::default());
+            w.set_network_ip_dns_text(slint::SharedString::default());
+            w.set_network_modal_mode(2);
+        });
+
+        let win = self.window.as_weak();
+        self.window.on_network_eth_ip_clicked(move || {
+            let Some(w) = win.upgrade() else {
+                return;
+            };
+            w.set_network_error_banner(slint::SharedString::default());
+            w.set_network_ip_target_kind("eth".into());
+            w.set_network_ip_target_label(w.get_network_eth_interface());
+            w.set_network_ip_mode_index(i32::from(w.get_network_eth_is_static()));
+            w.set_network_ip_cidr_text(w.get_network_eth_ip4_cidr());
+            w.set_network_ip_gateway_text(w.get_network_eth_gateway());
+            w.set_network_ip_dns_text(w.get_network_eth_dns());
+            w.set_network_modal_mode(2);
+        });
+
+        let win = self.window.as_weak();
+        let cmds = Rc::clone(&self.network_commands);
+        self.window
+            .on_network_ipv4_apply_clicked(move |kind, label, is_static, cidr, gw, dns| {
+                let config = match crate::ui::parse_ipv4_modal_input(
+                    is_static,
+                    cidr.as_str(),
+                    gw.as_str(),
+                    dns.as_str(),
+                ) {
+                    Ok(cfg) => cfg,
+                    Err(msg) => {
+                        if let Some(w) = win.upgrade() {
+                            w.set_network_error_banner(msg.into());
+                        }
+                        return;
+                    }
+                };
+                let target = if kind.as_str() == "eth" {
+                    crate::network::IpTarget::Ethernet {
+                        interface: label.as_str().into(),
+                        connection_uuid: None,
+                    }
+                } else {
+                    crate::network::IpTarget::Wifi {
+                        ssid: label.as_str().into(),
+                        connection_uuid: None,
+                    }
+                };
+                send_cmd(
+                    &cmds,
+                    crate::ui::NetworkCommand::ApplyIpv4 { target, config },
+                );
+            });
+
+        let cmds = Rc::clone(&self.network_commands);
+        self.window.on_network_checkpoint_keep_clicked(move || {
+            send_cmd(&cmds, crate::ui::NetworkCommand::KeepCheckpoint);
+        });
+
+        let cmds = Rc::clone(&self.network_commands);
+        self.window.on_network_checkpoint_revert_clicked(move || {
+            send_cmd(&cmds, crate::ui::NetworkCommand::RevertCheckpoint);
+        });
+
+        let cmds = Rc::clone(&self.network_commands);
+        self.window
+            .on_network_factory_reset_confirm_clicked(move || {
+                send_cmd(&cmds, crate::ui::NetworkCommand::FactoryReset);
+            });
     }
 
     fn setup_navigation_callbacks(&self) {

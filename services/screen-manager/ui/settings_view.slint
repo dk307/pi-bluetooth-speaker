@@ -457,6 +457,7 @@ export component SettingsView inherits VerticalLayout {
     in property <[SettingRowItem]> advanced_settings;
 
     callback bluetooth_clicked();
+    callback network_clicked();
     callback vu_meter_clicked();
     callback dsp_clicked();
     callback cd_clicked();
@@ -482,6 +483,12 @@ export component SettingsView inherits VerticalLayout {
                 icon: @image-url("../../../assets/icons/bluetooth.svg");
                 label: "Bluetooth";
                 clicked => { root.bluetooth_clicked(); }
+            }
+
+            SettingsIconButton {
+                icon: @image-url("../../../assets/icons/wifi.svg");
+                label: "Network";
+                clicked => { root.network_clicked(); }
             }
 
             SettingsIconButton {

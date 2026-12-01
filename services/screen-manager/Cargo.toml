@@ -30,6 +30,7 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }
 zbus = { workspace = true, features = ["tokio", "blocking-api"] }
+nmrs = { workspace = true }
 
 # Slint UI
 i-slint-core = { workspace = true, optional = true }

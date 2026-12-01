@@ -24,6 +24,7 @@ pub(crate) mod bt_devices;
 #[cfg(all(feature = "ui", feature = "test-util"))]
 pub(crate) mod framebuffer;
 pub mod marquee;
+pub(crate) mod network_controller;
 pub mod now_playing;
 pub mod playlists;
 pub mod runtime;
@@ -53,7 +54,13 @@ pub use framebuffer::{Bgrx8888Pixel, Framebuffer, FramebufferError, FramebufferM
 pub use generated::{
     AmbientWaveSprites, AppTheme, BootCheckLine, BtDeviceRow, MainWindow, MarqueeCompose,
     MaterialPalette, MaterialStyleMetrics, SettingControlKind, SettingRowItem, SourceRowItem,
-    SpectrumBandItem, SplashScreen, TouchScale, VirtualKeyboard,
+    SpectrumBandItem, SplashScreen, TouchScale, VirtualKeyboard, WifiNetworkRow,
+};
+#[doc(inline)]
+pub use network_controller::{
+    NetworkCommand, NetworkUiController, NetworkUiUpdate, apply_network_update,
+    parse_ipv4_modal_input, spawn_live_network_worker, spawn_network_worker, wifi_network_row,
+    wifi_row_at,
 };
 #[doc(inline)]
 pub use now_playing::{

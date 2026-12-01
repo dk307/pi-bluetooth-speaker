@@ -134,12 +134,20 @@ export component FontSizeControl inherits Rectangle {
 // Single key button inside the bottom-sheet virtual keyboard.
 component VirtualKeyButton inherits Rectangle {
     in property <string> label;
+    in property <bool> accented: false;
+    in property <bool> active: false;
     callback clicked();
 
     horizontal-stretch: 1;
-    min-height: 34px * TouchScale.widget_scale;
+    min-height: 36px * TouchScale.widget_scale;
     border-radius: MaterialStyleMetrics.border_radius_8;
-    background: key_touch.pressed ? MaterialPalette.primary : MaterialPalette.surface_container_high;
+    background: key_touch.pressed
+        ? MaterialPalette.primary
+        : root.active
+            ? MaterialPalette.primary_container
+            : root.accented
+                ? MaterialPalette.secondary_container
+                : MaterialPalette.surface_container_high;
     border-width: 1px;
     border-color: MaterialPalette.outline_variant;
 
@@ -148,7 +156,13 @@ component VirtualKeyButton inherits Rectangle {
         height: 100%;
         text: root.label;
         style: MaterialTypography.label_large;
-        color: key_touch.pressed ? MaterialPalette.on_primary : MaterialPalette.on_surface;
+        color: key_touch.pressed
+            ? MaterialPalette.on_primary
+            : root.active
+                ? MaterialPalette.on_primary_container
+                : root.accented
+                    ? MaterialPalette.on_secondary_container
+                    : MaterialPalette.on_surface;
         horizontal-alignment: center;
         vertical-alignment: center;
         wrap: no-wrap;
@@ -163,11 +177,17 @@ component VirtualKeyButton inherits Rectangle {
 
 // Bottom-sheet virtual keyboard triggered automatically whenever any
 // `TextField`'s `TextInput` gains focus (`VirtualKeyboard.visible == true`).
+// Supports full QWERTY (shift/lowercase/uppercase, digits, symbols), password
+// masking in the preview bar, and a dedicated numeric IP/CIDR keypad (`layout_mode == "ip"`).
 export component VirtualKeyboardSheet inherits Rectangle {
     visible: VirtualKeyboard.visible;
     width: 100%;
     height: 100%;
     background: transparent;
+
+    property <bool> shift_on: false;
+    // 0 = alpha (QWERTY), 1 = digits + common symbols, 2 = extended symbols
+    property <int> symbol_page: 0;
 
     // Scrim area above the bottom sheet: tapping outside dismisses the keyboard.
     TouchArea {
@@ -181,7 +201,7 @@ export component VirtualKeyboardSheet inherits Rectangle {
     sheet := Rectangle {
         y: parent.height - self.height;
         width: 100%;
-        height: max(188px * TouchScale.widget_scale, sheet_layout.min-height);
+        height: max(210px * TouchScale.widget_scale, sheet_layout.min-height);
         background: MaterialPalette.surface_container;
         border-width: 1px;
         border-color: MaterialPalette.outline_variant;
@@ -202,13 +222,44 @@ export component VirtualKeyboardSheet inherits Rectangle {
                 alignment: space-between;
 
                 MaterialText {
-                    text: (VirtualKeyboard.label != "" ? (VirtualKeyboard.label + ": ") : "") + VirtualKeyboard.current_text;
-                    style: MaterialTypography.title_medium;
-                    color: MaterialPalette.primary;
+                    visible: VirtualKeyboard.label != "";
+                    text: VirtualKeyboard.label + ":";
+                    style: MaterialTypography.title_small;
+                    color: MaterialPalette.on_surface_variant;
                     vertical-alignment: center;
-                    horizontal-stretch: 1;
-                    overflow: elide;
                     wrap: no-wrap;
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    min-height: MaterialStyleMetrics.size_36;
+                    border-radius: MaterialStyleMetrics.border_radius_8;
+                    background: MaterialPalette.surface;
+                    border-width: 1px;
+                    border-color: MaterialPalette.outline_variant;
+
+                    TextInput {
+                        x: MaterialStyleMetrics.padding_8;
+                        width: parent.width - 2 * MaterialStyleMetrics.padding_8;
+                        height: 100%;
+                        text: VirtualKeyboard.current_text;
+                        input-type: (VirtualKeyboard.is_password && VirtualKeyboard.masked_preview)
+                            ? InputType.password
+                            : InputType.text;
+                        read-only: true;
+                        single-line: true;
+                        vertical-alignment: center;
+                        font-size: MaterialTypography.title_medium.font_size;
+                        font-weight: MaterialTypography.title_medium.font_weight;
+                        color: MaterialPalette.primary;
+                    }
+                }
+
+                if VirtualKeyboard.is_password : TextButton {
+                    text: VirtualKeyboard.masked_preview ? "Show" : "Hide";
+                    clicked => {
+                        VirtualKeyboard.masked_preview = !VirtualKeyboard.masked_preview;
+                    }
                 }
 
                 TextButton {
@@ -226,35 +277,222 @@ export component VirtualKeyboardSheet inherits Rectangle {
                 }
             }
 
-            // Row 1: Q W E R T Y U I O P
-            HorizontalLayout {
-                spacing: MaterialStyleMetrics.spacing_4;
-                for k in ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"] : VirtualKeyButton {
-                    label: k;
-                    clicked => { VirtualKeyboard.push_key(k); }
+            // Numeric IPv4 / CIDR / Gateway / DNS keypad
+            if VirtualKeyboard.layout_mode == "ip" : VerticalLayout {
+                spacing: MaterialStyleMetrics.spacing_6;
+
+                HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_6;
+                    for k in ["1", "2", "3", "4", "5"] : VirtualKeyButton {
+                        label: k;
+                        min-height: 44px * TouchScale.widget_scale;
+                        clicked => { VirtualKeyboard.push_key(k); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_6;
+                    for k in ["6", "7", "8", "9", "0"] : VirtualKeyButton {
+                        label: k;
+                        min-height: 44px * TouchScale.widget_scale;
+                        clicked => { VirtualKeyboard.push_key(k); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_6;
+                    VirtualKeyButton {
+                        label: ".";
+                        accented: true;
+                        min-height: 44px * TouchScale.widget_scale;
+                        clicked => { VirtualKeyboard.push_key("."); }
+                    }
+                    VirtualKeyButton {
+                        label: "/";
+                        accented: true;
+                        min-height: 44px * TouchScale.widget_scale;
+                        clicked => { VirtualKeyboard.push_key("/"); }
+                    }
+                    VirtualKeyButton {
+                        label: ",";
+                        accented: true;
+                        min-height: 44px * TouchScale.widget_scale;
+                        clicked => { VirtualKeyboard.push_key(","); }
+                    }
+                    VirtualKeyButton {
+                        label: "⌫";
+                        accented: true;
+                        min-height: 44px * TouchScale.widget_scale;
+                        clicked => { VirtualKeyboard.backspace(); }
+                    }
+                    VirtualKeyButton {
+                        label: "Done";
+                        active: true;
+                        min-height: 44px * TouchScale.widget_scale;
+                        clicked => { VirtualKeyboard.submit(); }
+                    }
                 }
             }
 
-            // Row 2: A S D F G H J K L -
-            HorizontalLayout {
+            // Full QWERTY + Shift + Digits/Symbols layout
+            if VirtualKeyboard.layout_mode != "ip" : VerticalLayout {
                 spacing: MaterialStyleMetrics.spacing_4;
-                for k in ["A", "S", "D", "F", "G", "H", "J", "K", "L", "-"] : VirtualKeyButton {
-                    label: k;
-                    clicked => { VirtualKeyboard.push_key(k); }
-                }
-            }
 
-            // Row 3: Z X C V B N M + Space
-            HorizontalLayout {
-                spacing: MaterialStyleMetrics.spacing_4;
-                for k in ["Z", "X", "C", "V", "B", "N", "M"] : VirtualKeyButton {
-                    label: k;
-                    clicked => { VirtualKeyboard.push_key(k); }
+                // Row 1
+                if root.symbol_page == 0 && !root.shift_on : HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_4;
+                    for k in ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"] : VirtualKeyButton {
+                        label: k;
+                        clicked => { VirtualKeyboard.push_key(k); }
+                    }
                 }
-                VirtualKeyButton {
-                    label: "Space";
-                    horizontal-stretch: 2;
-                    clicked => { VirtualKeyboard.push_key(" "); }
+                if root.symbol_page == 0 && root.shift_on : HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_4;
+                    for k in ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"] : VirtualKeyButton {
+                        label: k;
+                        clicked => {
+                            VirtualKeyboard.push_key(k);
+                            root.shift_on = false;
+                        }
+                    }
+                }
+                if root.symbol_page == 1 : HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_4;
+                    for k in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] : VirtualKeyButton {
+                        label: k;
+                        clicked => { VirtualKeyboard.push_key(k); }
+                    }
+                }
+                if root.symbol_page == 2 : HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_4;
+                    for k in ["[", "]", "{", "}", "#", "%", "^", "*", "+", "="] : VirtualKeyButton {
+                        label: k;
+                        clicked => { VirtualKeyboard.push_key(k); }
+                    }
+                }
+
+                // Row 2
+                if root.symbol_page == 0 && !root.shift_on : HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_4;
+                    for k in ["a", "s", "d", "f", "g", "h", "j", "k", "l"] : VirtualKeyButton {
+                        label: k;
+                        clicked => { VirtualKeyboard.push_key(k); }
+                    }
+                }
+                if root.symbol_page == 0 && root.shift_on : HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_4;
+                    for k in ["A", "S", "D", "F", "G", "H", "J", "K", "L"] : VirtualKeyButton {
+                        label: k;
+                        clicked => {
+                            VirtualKeyboard.push_key(k);
+                            root.shift_on = false;
+                        }
+                    }
+                }
+                if root.symbol_page == 1 : HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_4;
+                    for k in ["-", "/", ":", ";", "(", ")", "$", "&", "@", "\""] : VirtualKeyButton {
+                        label: k;
+                        clicked => { VirtualKeyboard.push_key(k); }
+                    }
+                }
+                if root.symbol_page == 2 : HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_4;
+                    for k in ["_", "\\", "|", "~", "<", ">", "€", "£", "¥", "•"] : VirtualKeyButton {
+                        label: k;
+                        clicked => { VirtualKeyboard.push_key(k); }
+                    }
+                }
+
+                // Row 3
+                HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_4;
+
+                    VirtualKeyButton {
+                        label: root.symbol_page == 0 ? "⇧" : (root.symbol_page == 1 ? "#+=" : "123");
+                        accented: true;
+                        active: root.symbol_page == 0 && root.shift_on;
+                        horizontal-stretch: 1.4;
+                        clicked => {
+                            if root.symbol_page == 0 {
+                                root.shift_on = !root.shift_on;
+                            } else if root.symbol_page == 1 {
+                                root.symbol_page = 2;
+                            } else {
+                                root.symbol_page = 1;
+                            }
+                        }
+                    }
+
+                    if root.symbol_page == 0 && !root.shift_on : HorizontalLayout {
+                        horizontal-stretch: 7;
+                        spacing: MaterialStyleMetrics.spacing_4;
+                        for k in ["z", "x", "c", "v", "b", "n", "m"] : VirtualKeyButton {
+                            label: k;
+                            clicked => { VirtualKeyboard.push_key(k); }
+                        }
+                    }
+                    if root.symbol_page == 0 && root.shift_on : HorizontalLayout {
+                        horizontal-stretch: 7;
+                        spacing: MaterialStyleMetrics.spacing_4;
+                        for k in ["Z", "X", "C", "V", "B", "N", "M"] : VirtualKeyButton {
+                            label: k;
+                            clicked => {
+                                VirtualKeyboard.push_key(k);
+                                root.shift_on = false;
+                            }
+                        }
+                    }
+                    if root.symbol_page != 0 : HorizontalLayout {
+                        horizontal-stretch: 7;
+                        spacing: MaterialStyleMetrics.spacing_4;
+                        for k in [".", ",", "?", "!", "'", "-", "_"] : VirtualKeyButton {
+                            label: k;
+                            clicked => { VirtualKeyboard.push_key(k); }
+                        }
+                    }
+
+                    VirtualKeyButton {
+                        label: "⌫";
+                        accented: true;
+                        horizontal-stretch: 1.4;
+                        clicked => { VirtualKeyboard.backspace(); }
+                    }
+                }
+
+                // Row 4: Mode switch + punctuation + Space + Done
+                HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_4;
+
+                    VirtualKeyButton {
+                        label: root.symbol_page == 0 ? "123" : "ABC";
+                        accented: true;
+                        horizontal-stretch: 1.5;
+                        clicked => {
+                            root.symbol_page = root.symbol_page == 0 ? 1 : 0;
+                        }
+                    }
+                    VirtualKeyButton {
+                        label: "-";
+                        horizontal-stretch: 1;
+                        clicked => { VirtualKeyboard.push_key("-"); }
+                    }
+                    VirtualKeyButton {
+                        label: "Space";
+                        horizontal-stretch: 4.5;
+                        clicked => { VirtualKeyboard.push_key(" "); }
+                    }
+                    VirtualKeyButton {
+                        label: ".";
+                        horizontal-stretch: 1;
+                        clicked => { VirtualKeyboard.push_key("."); }
+                    }
+                    VirtualKeyButton {
+                        label: "Done";
+                        active: true;
+                        horizontal-stretch: 1.5;
+                        clicked => { VirtualKeyboard.submit(); }
+                    }
                 }
             }
         }

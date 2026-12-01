@@ -1,0 +1,811 @@
+// Material 3 Network Settings screens for 800x480 touchscreen.
+//
+// Follows the same overlay chrome, TouchScale tokens, and frame-driven
+// animation discipline (`M-NO-PERPETUAL-ANIMATION-DRIVER`) as
+// `bluetooth_devices.slint`.
+
+import {
+    FilledButton,
+    IconButton,
+    MaterialPalette,
+    MaterialStyleMetrics,
+    MaterialText,
+    MaterialTypography,
+    OutlineButton,
+    SegmentedButton,
+    TextButton,
+    TextField,
+    TonalButton,
+    TouchScale,
+} from "@material/material.slint";
+import { OverlayAppBar } from "screen_app_bar.slint";
+
+// One row in the Wi-Fi network list. `ssid` keys actions in Rust.
+export struct WifiNetworkRow {
+    ssid: string,
+    security_label: string,
+    signal_strength: int,
+    connected: bool,
+    saved: bool,
+    secured: bool,
+    ip4_cidr: string,
+    is_static: bool,
+}
+
+global NetMetrics {
+    out property <length> card_radius: 16px * TouchScale.widget_scale;
+    out property <length> row_height: 58px * TouchScale.clamped_font_scale;
+    out property <length> list_padding_h: MaterialStyleMetrics.padding_20;
+    out property <length> scrollbar_width: 4px;
+}
+
+component NetThinScrollBar inherits Rectangle {
+    in property <float> value: 0;
+    in property <float> maximum: 0;
+    in property <float> page: 0;
+
+    background: transparent;
+    visible: root.maximum > 0;
+
+    hide_timer := Timer {
+        interval: 1500ms;
+        triggered => {
+            hide_timer.running = false;
+        }
+    }
+
+    changed value => {
+        hide_timer.running = false;
+        hide_timer.running = true;
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: root.maximum > 0 && root.page > 0
+            ? Math.max(24px, parent.height * root.page / (root.maximum + root.page))
+            : parent.height;
+        y: (parent.height - self.height) * (root.maximum > 0
+            ? Math.min(1.0, Math.max(0.0, root.value / root.maximum))
+            : 0.0);
+        border-radius: self.width / 2;
+        background: MaterialPalette.on_surface_variant;
+        opacity: hide_timer.running ? 0.6 : 0.0;
+        animate opacity { duration: 150ms; }
+    }
+}
+
+component NetDestructivePill inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+
+    min-height: max(MaterialStyleMetrics.size_40, pill_layout.min-height);
+    background: MaterialPalette.error;
+    border-radius: self.height / 2;
+    opacity: touch.pressed ? 0.8 : 1.0;
+    animate opacity { duration: 80ms; easing: ease-out; }
+
+    pill_layout := HorizontalLayout {
+        padding-left: MaterialStyleMetrics.padding_20;
+        padding-right: MaterialStyleMetrics.padding_20;
+        padding-top: MaterialStyleMetrics.padding_8;
+        padding-bottom: MaterialStyleMetrics.padding_8;
+        alignment: center;
+
+        MaterialText {
+            text: root.text;
+            style: MaterialTypography.label_large;
+            color: MaterialPalette.on_error;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            wrap: no-wrap;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component WifiNetworkCard inherits Rectangle {
+    in property <WifiNetworkRow> item;
+    in property <bool> pending: false;
+    callback connect_clicked();
+    callback ip_clicked();
+    callback forget_clicked();
+
+    height: NetMetrics.row_height;
+    border-radius: NetMetrics.card_radius;
+    background: root.item.connected
+        ? MaterialPalette.secondary_container
+        : MaterialPalette.surface_container_high;
+    border-width: 1px;
+    border-color: root.item.connected ? MaterialPalette.primary : MaterialPalette.outline_variant;
+    opacity: card_touch.pressed ? 0.88 : 1.0;
+    animate opacity { duration: 80ms; easing: ease-out; }
+
+    card_touch := TouchArea {
+        enabled: !root.pending;
+        clicked => { root.connect_clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: MaterialStyleMetrics.padding_16;
+        padding-right: MaterialStyleMetrics.padding_12;
+        spacing: MaterialStyleMetrics.spacing_12;
+        alignment: start;
+
+        // Signal icon + percentage
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            width: 36px * TouchScale.widget_scale;
+
+            HorizontalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("../../../assets/icons/wifi.svg");
+                    colorize: root.item.connected ? MaterialPalette.primary : MaterialPalette.on_surface_variant;
+                    width: MaterialStyleMetrics.icon_size_24;
+                    height: self.width;
+                    image-fit: contain;
+                }
+            }
+
+            MaterialText {
+                text: root.item.signal_strength + "%";
+                style: MaterialTypography.label_small;
+                color: root.item.connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
+                horizontal-alignment: center;
+                wrap: no-wrap;
+            }
+        }
+
+        // SSID + security / IP subtitle
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            HorizontalLayout {
+                spacing: MaterialStyleMetrics.spacing_6;
+                alignment: start;
+
+                MaterialText {
+                    text: root.item.ssid;
+                    style: MaterialTypography.title_medium;
+                    color: root.item.connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
+                    overflow: elide;
+                    wrap: no-wrap;
+                }
+
+                if root.item.secured : Image {
+                    source: @image-url("../../../assets/icons/lock.svg");
+                    colorize: root.item.connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
+                    width: MaterialStyleMetrics.icon_size_18;
+                    height: self.width;
+                    y: (parent.height - self.height) / 2;
+                    image-fit: contain;
+                }
+            }
+
+            MaterialText {
+                text: root.item.connected
+                    ? (root.item.security_label + (root.item.is_static ? " · Static" : " · DHCP") + (root.item.ip4_cidr != "" ? (" · " + root.item.ip4_cidr) : ""))
+                    : (root.item.security_label + (root.item.saved ? " · Saved" : ""));
+                style: MaterialTypography.body_small;
+                color: root.item.connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
+                overflow: elide;
+                wrap: no-wrap;
+            }
+        }
+
+        // Status pill
+        if root.item.connected : Rectangle {
+            height: 28px * TouchScale.widget_scale;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.height / 2;
+            background: MaterialPalette.primary;
+
+            HorizontalLayout {
+                padding-left: MaterialStyleMetrics.padding_12;
+                padding-right: MaterialStyleMetrics.padding_12;
+                alignment: center;
+                MaterialText {
+                    text: "Connected";
+                    style: MaterialTypography.label_medium;
+                    color: MaterialPalette.on_primary;
+                    vertical-alignment: center;
+                    wrap: no-wrap;
+                }
+            }
+        }
+
+        // Configure IP button for saved/connected networks
+        if root.item.saved || root.item.connected : VerticalLayout {
+            alignment: center;
+            TonalButton {
+                text: "IP";
+                enabled: !root.pending;
+                clicked => { root.ip_clicked(); }
+            }
+        }
+
+        // Forget saved profile button
+        if root.item.saved : VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: @image-url("../../../assets/icons/delete.svg");
+                tooltip: "Forget network";
+                enabled: !root.pending;
+                clicked => { root.forget_clicked(); }
+            }
+        }
+    }
+}
+
+export component NetworkSettingsScreen inherits Rectangle {
+    in property <bool> network_open: false;
+    in property <string> header_subtitle: "Manage Wi-Fi & Ethernet";
+    in property <bool> scanning: false;
+    in property <bool> busy: false;
+
+    // Ethernet card properties
+    in property <bool> eth_present: false;
+    in property <string> eth_interface: "eth0";
+    in property <bool> eth_connected: false;
+    in property <bool> eth_is_static: false;
+    in property <string> eth_ip4_cidr: "";
+    in property <string> eth_gateway: "";
+    in property <string> eth_dns: "";
+
+    // Wi-Fi list
+    in property <[WifiNetworkRow]> wifi_rows: [];
+
+    // Inline error banner
+    in-out property <string> error_banner: "";
+
+    // Checkpoint rollback confirmation banner
+    in property <bool> checkpoint_active: false;
+    in property <int> checkpoint_secs: 30;
+
+    // Modal state: 0 = none, 1 = Wi-Fi connect / hidden SSID, 2 = IPv4 config, 3 = factory reset confirm
+    in-out property <int> modal_mode: 0;
+    in-out property <bool> connect_hidden: false;
+    in-out property <string> connect_ssid: "";
+    in-out property <string> connect_password: "";
+    in-out property <bool> connect_secured: true;
+
+    // IPv4 modal fields
+    in-out property <string> ip_target_kind: "eth"; // "eth" | "wifi"
+    in-out property <string> ip_target_label: "eth0";
+    in-out property <int> ip_mode_index: 0; // 0 = DHCP, 1 = Static
+    in-out property <string> ip_cidr_text: "";
+    in-out property <string> ip_gateway_text: "";
+    in-out property <string> ip_dns_text: "";
+
+    // Toast
+    in-out property <bool> toast_visible: false;
+    in property <string> toast_text: "";
+    in property <int> toast_seq: 0;
+
+    callback close_clicked();
+    callback scan_clicked();
+    callback wifi_row_clicked(int);
+    callback wifi_ip_clicked(int);
+    callback wifi_forget_clicked(int);
+    callback wifi_connect_submit(string, string, bool);
+    callback eth_ip_clicked();
+    callback ipv4_apply_clicked(string, string, bool, string, string, string);
+    callback checkpoint_keep_clicked();
+    callback checkpoint_revert_clicked();
+    callback factory_reset_confirm_clicked();
+
+    background: MaterialPalette.background;
+
+    // Absorb stray touches so nothing leaks to underlying tabs.
+    TouchArea {
+        width: 100%;
+        height: 100%;
+    }
+
+    toast_timer := Timer {
+        interval: 2600ms;
+        running: root.toast_visible;
+        triggered => {
+            root.toast_visible = false;
+        }
+    }
+
+    changed toast_seq => {
+        toast_timer.running = false;
+        toast_timer.running = root.toast_visible;
+    }
+
+    // Main column: app bar + optional banners + overview content
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+
+        app_bar := OverlayAppBar {
+            width: 100%;
+            title: "Network";
+            has_action: true;
+            action_icon: @image-url("../../../assets/icons/refresh.svg");
+            action_tooltip: "Scan Wi-Fi";
+            trailing_icon: @image-url("../../../assets/icons/back.svg");
+            trailing_tooltip: "Back";
+            action_clicked => { root.scan_clicked(); }
+            trailing_clicked => { root.close_clicked(); }
+        }
+
+        // 30-second static IPv4 checkpoint rollback confirmation bar
+        if root.checkpoint_active : Rectangle {
+            width: 100%;
+            height: 52px * TouchScale.widget_scale;
+            background: MaterialPalette.primary_container;
+
+            HorizontalLayout {
+                padding-left: NetMetrics.list_padding_h;
+                padding-right: NetMetrics.list_padding_h;
+                spacing: MaterialStyleMetrics.spacing_12;
+
+                MaterialText {
+                    horizontal-stretch: 1;
+                    text: "Keep static IPv4 settings? Reverting in " + root.checkpoint_secs + "s";
+                    style: MaterialTypography.title_small;
+                    color: MaterialPalette.on_primary_container;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    wrap: no-wrap;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    OutlineButton {
+                        text: "Revert";
+                        clicked => { root.checkpoint_revert_clicked(); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    FilledButton {
+                        text: "Keep";
+                        clicked => { root.checkpoint_keep_clicked(); }
+                    }
+                }
+            }
+        }
+
+        // Inline error banner
+        if root.error_banner != "" : Rectangle {
+            width: 100%;
+            height: 44px * TouchScale.widget_scale;
+            background: MaterialPalette.error_container;
+
+            HorizontalLayout {
+                padding-left: NetMetrics.list_padding_h;
+                padding-right: NetMetrics.list_padding_h;
+                spacing: MaterialStyleMetrics.spacing_8;
+
+                MaterialText {
+                    horizontal-stretch: 1;
+                    text: root.error_banner;
+                    style: MaterialTypography.body_medium;
+                    color: MaterialPalette.on_error_container;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    wrap: no-wrap;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    TextButton {
+                        text: "Dismiss";
+                        clicked => { root.error_banner = ""; }
+                    }
+                }
+            }
+        }
+
+        // Overview body
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding-left: NetMetrics.list_padding_h;
+            padding-right: NetMetrics.list_padding_h;
+            padding-top: MaterialStyleMetrics.padding_12;
+            padding-bottom: MaterialStyleMetrics.padding_12;
+            spacing: MaterialStyleMetrics.spacing_8;
+
+            // Ethernet Card
+            Rectangle {
+                height: 68px * TouchScale.clamped_font_scale;
+                border-radius: NetMetrics.card_radius;
+                background: MaterialPalette.surface_container_high;
+                border-width: 1px;
+                border-color: root.eth_connected ? MaterialPalette.primary : MaterialPalette.outline_variant;
+
+                HorizontalLayout {
+                    padding-left: MaterialStyleMetrics.padding_16;
+                    padding-right: MaterialStyleMetrics.padding_12;
+                    spacing: MaterialStyleMetrics.spacing_12;
+
+                    Image {
+                        source: @image-url("../../../assets/icons/ethernet.svg");
+                        colorize: root.eth_connected ? MaterialPalette.primary : MaterialPalette.on_surface_variant;
+                        width: MaterialStyleMetrics.icon_size_24;
+                        height: self.width;
+                        y: (parent.height - self.height) / 2;
+                        image-fit: contain;
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+
+                        MaterialText {
+                            text: root.eth_present
+                                ? ("Wired Ethernet (" + root.eth_interface + ")")
+                                : "Wired Ethernet (Not detected)";
+                            style: MaterialTypography.title_medium;
+                            color: MaterialPalette.on_surface;
+                            overflow: elide;
+                            wrap: no-wrap;
+                        }
+
+                        MaterialText {
+                            text: !root.eth_present
+                                ? "No Ethernet adapter"
+                                : root.eth_connected
+                                    ? ("Connected · " + (root.eth_is_static ? "Static" : "DHCP") + (root.eth_ip4_cidr != "" ? (" · " + root.eth_ip4_cidr) : ""))
+                                    : "Cable unplugged";
+                            style: MaterialTypography.body_small;
+                            color: MaterialPalette.on_surface_variant;
+                            overflow: elide;
+                            wrap: no-wrap;
+                        }
+                    }
+
+                    if root.eth_present : VerticalLayout {
+                        alignment: center;
+                        TonalButton {
+                            text: "Configure IP";
+                            enabled: !root.busy;
+                            clicked => { root.eth_ip_clicked(); }
+                        }
+                    }
+                }
+            }
+
+            // Wi-Fi section header
+            HorizontalLayout {
+                spacing: MaterialStyleMetrics.spacing_8;
+                height: MaterialStyleMetrics.size_36;
+
+                MaterialText {
+                    horizontal-stretch: 1;
+                    text: root.scanning ? "WI-FI NETWORKS · SCANNING..." : "WI-FI NETWORKS";
+                    style: MaterialTypography.label_large;
+                    color: MaterialPalette.on_surface_variant;
+                    vertical-alignment: center;
+                    wrap: no-wrap;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    OutlineButton {
+                        text: "+ Hidden";
+                        enabled: !root.busy;
+                        clicked => {
+                            root.error_banner = "";
+                            root.connect_hidden = true;
+                            root.connect_ssid = "";
+                            root.connect_password = "";
+                            root.connect_secured = true;
+                            root.modal_mode = 1;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    TextButton {
+                        text: "Reset";
+                        enabled: !root.busy;
+                        clicked => {
+                            root.modal_mode = 3;
+                        }
+                    }
+                }
+            }
+
+            // Wi-Fi list + scrollbar
+            Rectangle {
+                vertical-stretch: 1;
+
+                if root.wifi_rows.length == 0 : VerticalLayout {
+                    alignment: center;
+                    spacing: MaterialStyleMetrics.spacing_8;
+
+                    MaterialText {
+                        text: root.scanning ? "Scanning for Wi-Fi networks..." : "No Wi-Fi networks found";
+                        style: MaterialTypography.title_medium;
+                        color: MaterialPalette.on_surface_variant;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                wifi_flick := Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    content-width: self.width;
+                    content-height: wifi_list_col.min-height;
+                    interactive: self.content-height > self.height;
+
+                    wifi_list_col := VerticalLayout {
+                        width: parent.width - 10px;
+                        spacing: MaterialStyleMetrics.spacing_8;
+
+                        for entry[idx] in root.wifi_rows : WifiNetworkCard {
+                            item: entry;
+                            pending: root.busy;
+                            connect_clicked => { root.wifi_row_clicked(idx); }
+                            ip_clicked => { root.wifi_ip_clicked(idx); }
+                            forget_clicked => { root.wifi_forget_clicked(idx); }
+                        }
+                    }
+                }
+
+                NetThinScrollBar {
+                    x: parent.width - NetMetrics.scrollbar_width;
+                    width: NetMetrics.scrollbar_width;
+                    height: parent.height;
+                    value: -wifi_flick.content-y / 1px;
+                    maximum: max(0.0, (wifi_flick.content-height - wifi_flick.height) / 1px);
+                    page: wifi_flick.height / 1px;
+                }
+            }
+        }
+    }
+
+    // Modal Backdrop + Dialogs (modes 1, 2, 3)
+    if root.modal_mode > 0 : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000.with_alpha(0.55);
+
+        // Absorb touches behind dialog
+        TouchArea {
+            width: 100%;
+            height: 100%;
+        }
+
+        // Mode 1: Wi-Fi Password / Hidden SSID (top-aligned so bottom VirtualKeyboardSheet never covers it)
+        if root.modal_mode == 1 : Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: MaterialStyleMetrics.padding_16;
+            width: 540px;
+            height: connect_col.min-height;
+            border-radius: NetMetrics.card_radius;
+            background: MaterialPalette.surface_container_high;
+            border-width: 1px;
+            border-color: MaterialPalette.outline_variant;
+
+            connect_col := VerticalLayout {
+                padding: MaterialStyleMetrics.padding_20;
+                spacing: MaterialStyleMetrics.spacing_12;
+
+                MaterialText {
+                    text: root.connect_hidden
+                        ? "Join Hidden Wi-Fi Network"
+                        : ("Connect to " + root.connect_ssid);
+                    style: MaterialTypography.title_large;
+                    color: MaterialPalette.on_surface;
+                    overflow: elide;
+                    wrap: no-wrap;
+                }
+
+                if root.connect_hidden : TextField {
+                    label: "Network Name (SSID)";
+                    text <=> root.connect_ssid;
+                }
+
+                if root.connect_secured || root.connect_hidden : TextField {
+                    label: root.connect_hidden ? "Password (optional for Open)" : "Wi-Fi Password";
+                    input-type: InputType.password;
+                    text <=> root.connect_password;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: MaterialStyleMetrics.spacing_12;
+
+                    OutlineButton {
+                        text: "Cancel";
+                        clicked => {
+                            root.modal_mode = 0;
+                        }
+                    }
+
+                    FilledButton {
+                        text: "Connect";
+                        enabled: root.connect_ssid != "";
+                        clicked => {
+                            root.modal_mode = 0;
+                            root.wifi_connect_submit(
+                                root.connect_ssid,
+                                root.connect_password,
+                                root.connect_hidden,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Mode 2: Static IPv4 Configuration (top-aligned above NumericIpKeypad)
+        if root.modal_mode == 2 : Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: MaterialStyleMetrics.padding_12;
+            width: 680px;
+            height: ip_col.min-height;
+            border-radius: NetMetrics.card_radius;
+            background: MaterialPalette.surface_container_high;
+            border-width: 1px;
+            border-color: MaterialPalette.outline_variant;
+
+            ip_col := VerticalLayout {
+                padding: MaterialStyleMetrics.padding_16;
+                spacing: MaterialStyleMetrics.spacing_8;
+
+                HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_12;
+
+                    MaterialText {
+                        horizontal-stretch: 1;
+                        text: "IPv4 Settings · " + root.ip_target_label;
+                        style: MaterialTypography.title_large;
+                        color: MaterialPalette.on_surface;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        wrap: no-wrap;
+                    }
+
+                    SegmentedButton {
+                        current_index <=> root.ip_mode_index;
+                        items: [
+                            { text: "DHCP" },
+                            { text: "Static" },
+                        ];
+                    }
+                }
+
+                if root.ip_mode_index == 1 : HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_8;
+
+                    TextField {
+                        horizontal-stretch: 1.2;
+                        label: "IPv4 / CIDR";
+                        vk_mode: "ip";
+                        text <=> root.ip_cidr_text;
+                    }
+
+                    TextField {
+                        horizontal-stretch: 1;
+                        label: "Gateway";
+                        vk_mode: "ip";
+                        text <=> root.ip_gateway_text;
+                    }
+
+                    TextField {
+                        horizontal-stretch: 1;
+                        label: "DNS";
+                        vk_mode: "ip";
+                        text <=> root.ip_dns_text;
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: MaterialStyleMetrics.spacing_12;
+
+                    OutlineButton {
+                        text: "Cancel";
+                        clicked => {
+                            root.modal_mode = 0;
+                        }
+                    }
+
+                    FilledButton {
+                        text: root.ip_mode_index == 1 ? "Apply (30s Test)" : "Apply DHCP";
+                        clicked => {
+                            root.modal_mode = 0;
+                            root.ipv4_apply_clicked(
+                                root.ip_target_kind,
+                                root.ip_target_label,
+                                root.ip_mode_index == 1,
+                                root.ip_cidr_text,
+                                root.ip_gateway_text,
+                                root.ip_dns_text,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Mode 3: Factory Reset Network confirmation
+        if root.modal_mode == 3 : Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 480px;
+            height: reset_col.min-height;
+            border-radius: NetMetrics.card_radius;
+            background: MaterialPalette.surface_container_high;
+            border-width: 1px;
+            border-color: MaterialPalette.outline_variant;
+
+            reset_col := VerticalLayout {
+                padding: MaterialStyleMetrics.padding_24;
+                spacing: MaterialStyleMetrics.spacing_16;
+
+                MaterialText {
+                    text: "Factory Reset Network?";
+                    style: MaterialTypography.headline_small;
+                    color: MaterialPalette.on_surface;
+                }
+
+                MaterialText {
+                    text: "This will forget all saved Wi-Fi networks and reset Ethernet to DHCP.";
+                    style: MaterialTypography.body_medium;
+                    color: MaterialPalette.on_surface_variant;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: MaterialStyleMetrics.spacing_12;
+
+                    OutlineButton {
+                        text: "Cancel";
+                        clicked => { root.modal_mode = 0; }
+                    }
+
+                    NetDestructivePill {
+                        text: "Reset Network";
+                        clicked => {
+                            root.modal_mode = 0;
+                            root.factory_reset_confirm_clicked();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Bottom status toast
+    if root.toast_visible : Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - MaterialStyleMetrics.padding_16;
+        width: min(parent.width - 48px, toast_layout.min-width);
+        height: 44px * TouchScale.widget_scale;
+        border-radius: self.height / 2;
+        background: MaterialPalette.inverse_surface;
+
+        toast_layout := HorizontalLayout {
+            padding-left: MaterialStyleMetrics.padding_20;
+            padding-right: MaterialStyleMetrics.padding_20;
+            alignment: center;
+
+            MaterialText {
+                text: root.toast_text;
+                style: MaterialTypography.body_medium;
+                color: MaterialPalette.inverse_on_surface;
+                vertical-alignment: center;
+                overflow: elide;
+                wrap: no-wrap;
+            }
+        }
+    }
+}

@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod daemon;
+pub mod network;
 #[cfg(feature = "ui")]
 pub mod screen_brightness;
 pub mod settings_catalog;

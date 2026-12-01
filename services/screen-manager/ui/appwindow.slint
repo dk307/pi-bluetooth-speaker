@@ -15,6 +15,7 @@ import { CodecHudOverlay } from "codec_hud.slint";
 import { BrightnessHudOverlay } from "brightness_hud.slint";
 import { SourceRowItem, SourceSwitcherOverlay } from "source_switcher.slint";
 import { BluetoothDevicesScreen, BtDeviceRow } from "bluetooth_devices.slint";
+import { NetworkSettingsScreen, WifiNetworkRow } from "network_settings.slint";
 import { PlaylistBrowserScreen, PlaylistRow, StationRow } from "playlist_browser.slint";
 import { VirtualKeyboardSheet } from "touch_scale_widgets.slint";
 import { SettingControlKind, SettingRowItem } from "settings_view.slint";
@@ -32,7 +33,7 @@ import "../../../assets/fonts/Inter-SemiBold.ttf";
 import "../../../assets/fonts/Inter-Bold.ttf";
 import "../../../assets/fonts/Inter-ExtraBold.ttf";
 
-export { BootCheckLine, SplashScreen, MaterialPalette, MaterialStyleMetrics, AppTheme, BtDeviceRow, SettingControlKind, SettingRowItem, SpectrumBandItem, SourceRowItem, PlaylistRow, StationRow }
+export { BootCheckLine, SplashScreen, MaterialPalette, MaterialStyleMetrics, AppTheme, BtDeviceRow, WifiNetworkRow, SettingControlKind, SettingRowItem, SpectrumBandItem, SourceRowItem, PlaylistRow, StationRow }
 
 export component MainWindow inherits Window {
     title: "DietPi Audiophile Console";
@@ -170,6 +171,37 @@ export component MainWindow inherits Window {
     in-out property <string> playlist_error_text: "";
     in-out property <[PlaylistRow]> playlist_browser_rows: [];
     in-out property <[StationRow]> playlist_browser_station_rows: [];
+
+    // Network settings screen state
+    in-out property <bool> network_open: false;
+    in-out property <string> network_header_subtitle: "Manage Wi-Fi & Ethernet";
+    in-out property <bool> network_scanning: false;
+    in-out property <bool> network_busy: false;
+    in-out property <bool> network_eth_present: false;
+    in-out property <string> network_eth_interface: "eth0";
+    in-out property <bool> network_eth_connected: false;
+    in-out property <bool> network_eth_is_static: false;
+    in-out property <string> network_eth_ip4_cidr: "";
+    in-out property <string> network_eth_gateway: "";
+    in-out property <string> network_eth_dns: "";
+    in-out property <[WifiNetworkRow]> network_wifi_rows: [];
+    in-out property <string> network_error_banner: "";
+    in-out property <bool> network_checkpoint_active: false;
+    in-out property <int> network_checkpoint_secs: 30;
+    in-out property <int> network_modal_mode: 0;
+    in-out property <bool> network_connect_hidden: false;
+    in-out property <string> network_connect_ssid: "";
+    in-out property <string> network_connect_password: "";
+    in-out property <bool> network_connect_secured: true;
+    in-out property <string> network_ip_target_kind: "eth";
+    in-out property <string> network_ip_target_label: "eth0";
+    in-out property <int> network_ip_mode_index: 0;
+    in-out property <string> network_ip_cidr_text: "";
+    in-out property <string> network_ip_gateway_text: "";
+    in-out property <string> network_ip_dns_text: "";
+    in-out property <bool> network_toast_visible: false;
+    in-out property <string> network_toast_text: "";
+    in-out property <int> network_toast_seq: 0;
 
     // Single source of truth for status bar visibility (Now Playing tab only)
     out property <bool> show_status_bar: root.active_tab == 0;
@@ -391,6 +423,40 @@ export component MainWindow inherits Window {
     callback station_row_action(int);
     callback playlist_back_pressed();
 
+    // Network settings actions, handled in Rust (NetworkCommandQueue pushes).
+    callback network_opened();
+    callback network_scan_clicked();
+    callback network_wifi_row_clicked(int);
+    callback network_wifi_ip_clicked(int);
+    callback network_wifi_forget_clicked(int);
+    callback network_wifi_connect_submit(string, string, bool);
+    callback network_eth_ip_clicked();
+    callback network_ipv4_apply_clicked(string, string, bool, string, string, string);
+    callback network_checkpoint_keep_clicked();
+    callback network_checkpoint_revert_clicked();
+    callback network_factory_reset_confirm_clicked();
+
+    // Opens the Network settings screen from the Settings grid.
+    public function open_network_settings() {
+        if (root.visualizer_active) {
+            root.visualizer_active = false;
+            root.close_visualizer();
+        }
+        if (!root.network_open) {
+            root.previous_tab = root.active_tab;
+        }
+        root.network_open = true;
+        root.network_opened();
+    }
+
+    public function close_network_settings() {
+        root.network_open = false;
+        root.network_modal_mode = 0;
+        root.network_error_banner = "";
+        root.network_toast_visible = false;
+        root.network_toast_text = "";
+    }
+
     // Opens the Bluetooth devices screen from any entry point (status bar taps,
     // Settings tile, CLI); remembers the tab to return to.
     public function open_bt_devices() {
@@ -423,6 +489,10 @@ export component MainWindow inherits Window {
     public function app_bar_back() {
         if (VirtualKeyboard.visible) {
             VirtualKeyboard.close();
+        } else if (root.network_open && root.network_modal_mode > 0) {
+            root.network_modal_mode = 0;
+        } else if (root.network_open) {
+            root.close_network_settings();
         } else if (root.active_tab == 5 && root.show_widget_preview) {
             root.show_widget_preview = false;
         } else if (root.active_tab == 5 && root.show_advanced) {
@@ -564,6 +634,7 @@ export component MainWindow inherits Window {
                     root.active_tab = idx;
                 }
                 open_bluetooth_devices => { root.open_bt_devices(); }
+                open_network_settings => { root.open_network_settings(); }
                 volume_changed(val) => { root.volume_changed(val); }
                 select_theme(idx) => { root.select_theme(idx); }
                 cycle_theme => { root.cycle_theme(); }
@@ -593,6 +664,55 @@ export component MainWindow inherits Window {
             prev_visualizer => {
                 root.prev_visualizer();
             }
+        }
+
+        // Network settings screen: full-window overlay above the tab viewport
+        // and top bar, below the HUDs and VirtualKeyboardSheet.
+        if root.network_open: network_settings := NetworkSettingsScreen {
+            width: 100%;
+            height: 100%;
+            network_open: root.network_open;
+            header_subtitle: root.network_header_subtitle;
+            scanning: root.network_scanning;
+            busy: root.network_busy;
+            eth_present: root.network_eth_present;
+            eth_interface: root.network_eth_interface;
+            eth_connected: root.network_eth_connected;
+            eth_is_static: root.network_eth_is_static;
+            eth_ip4_cidr: root.network_eth_ip4_cidr;
+            eth_gateway: root.network_eth_gateway;
+            eth_dns: root.network_eth_dns;
+            wifi_rows: root.network_wifi_rows;
+            error_banner <=> root.network_error_banner;
+            checkpoint_active: root.network_checkpoint_active;
+            checkpoint_secs: root.network_checkpoint_secs;
+            modal_mode <=> root.network_modal_mode;
+            connect_hidden <=> root.network_connect_hidden;
+            connect_ssid <=> root.network_connect_ssid;
+            connect_password <=> root.network_connect_password;
+            connect_secured <=> root.network_connect_secured;
+            ip_target_kind <=> root.network_ip_target_kind;
+            ip_target_label <=> root.network_ip_target_label;
+            ip_mode_index <=> root.network_ip_mode_index;
+            ip_cidr_text <=> root.network_ip_cidr_text;
+            ip_gateway_text <=> root.network_ip_gateway_text;
+            ip_dns_text <=> root.network_ip_dns_text;
+            toast_visible <=> root.network_toast_visible;
+            toast_text: root.network_toast_text;
+            toast_seq: root.network_toast_seq;
+            close_clicked => { root.close_network_settings(); }
+            scan_clicked => { root.network_scan_clicked(); }
+            wifi_row_clicked(idx) => { root.network_wifi_row_clicked(idx); }
+            wifi_ip_clicked(idx) => { root.network_wifi_ip_clicked(idx); }
+            wifi_forget_clicked(idx) => { root.network_wifi_forget_clicked(idx); }
+            wifi_connect_submit(ssid, pw, hidden) => { root.network_wifi_connect_submit(ssid, pw, hidden); }
+            eth_ip_clicked => { root.network_eth_ip_clicked(); }
+            ipv4_apply_clicked(kind, label, is_static, cidr, gw, dns) => {
+                root.network_ipv4_apply_clicked(kind, label, is_static, cidr, gw, dns);
+            }
+            checkpoint_keep_clicked => { root.network_checkpoint_keep_clicked(); }
+            checkpoint_revert_clicked => { root.network_checkpoint_revert_clicked(); }
+            factory_reset_confirm_clicked => { root.network_factory_reset_confirm_clicked(); }
         }
 
         // Bluetooth devices screen: full-window overlay above the tab viewport
