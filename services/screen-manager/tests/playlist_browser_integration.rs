@@ -224,6 +224,38 @@ fn merging_playlist_publishes_accumulates_concurrent_deltas() {
 }
 
 #[test]
+fn a_new_generation_idle_publish_clears_an_older_generation_error() {
+    let mut pending = PlaylistSharedUpdate {
+        generation: 1,
+        playlists: Some(vec![playlist(BOLLYWOOD, "Bollywood")]),
+        status: BrowseStatus::Error,
+        error_text: Some("MPD connection lost".into()),
+        ..Default::default()
+    };
+
+    // A new browse publishes `Loading`, but even a bare Idle delta (e.g. the
+    // render-thread reset after navigation) must not inherit the old error.
+    merge_playlist_update(
+        &mut pending,
+        PlaylistSharedUpdate {
+            generation: 2,
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(
+        pending.generation, 2,
+        "the new generation replaces the slot"
+    );
+    assert_eq!(pending.status, BrowseStatus::Idle);
+    assert_eq!(pending.error_text, None);
+    assert!(
+        pending.playlists.is_none(),
+        "old-generation rows are dropped"
+    );
+}
+
+#[test]
 fn a_late_thumbnail_from_an_abandoned_browse_cannot_clobber_newer_rows() {
     let mut pending = PlaylistSharedUpdate {
         generation: 2,
