@@ -1678,6 +1678,73 @@ fn worker_retries_and_replaces_undecodable_cached_art() {
 }
 
 #[test]
+fn worker_persists_a_name_only_identity_when_no_art_resolves() {
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        mock,
+        resolver,
+        resolver_mock,
+        cache,
+        _dir: dir,
+    } = mocked_worker("playlist-worker-name-only");
+    let cache_dir = dir.path().to_path_buf();
+
+    resolver_mock.set_station_by_url(
+        STREAM_URL,
+        StationIdentity {
+            display_name: "Offline Radio".into(),
+            image_bytes: None,
+            name_source: StationNameSource::RadioBrowser,
+        },
+    );
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    mock.set_playlist_entries(
+        &PlaylistName::new(BOLLYWOOD).expect("name"),
+        vec![PlaylistEntry::new(
+            STREAM_URL,
+            Option::<&str>::None,
+            None,
+            0,
+        )],
+    );
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 3,
+        name: BOLLYWOOD.into(),
+        display_name: "Bollywood".into(),
+    });
+
+    let published = await_publish(&shared, |u| {
+        u.names
+            .iter()
+            .any(|(_, name)| name.as_str() == "Offline Radio")
+    })
+    .expect("resolved human name published");
+    assert_eq!(published.generation, 3);
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "playlist-browser");
+
+    let reopened = StationCache::at(cache_dir).expect("reopen cache after worker");
+    let cached = reopened.get(STREAM_URL).expect("name-only entry persisted");
+    assert_eq!(cached.display_name.as_ref(), "Offline Radio");
+    assert_eq!(cached.image_bytes, None);
+    assert_eq!(cached.name_source, StationNameSource::RadioBrowser);
+}
+
+#[test]
 fn worker_aborts_a_superseded_thumbnail_batch_instead_of_waiting() {
     const FIRST: &str = "first.m3u";
     const SECOND: &str = "second.m3u";

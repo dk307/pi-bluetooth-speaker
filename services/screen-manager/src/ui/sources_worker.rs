@@ -1323,16 +1323,24 @@ async fn resolve_station_thumbnails_batch(
                 None
             };
 
-            // Cache station-specific art only; a generic fallback leaves a
-            // name-only entry so the next browse retries resolution.
+            // Persist the resolved identity even when there is no usable art:
+            // the human name is the valuable offline result. A generic or
+            // undecodable logo is deliberately stored as `None` so the next
+            // browse serves the name from cache and retries only the art
+            // waterfall (M-ART-RETRY). Hostname fallbacks gain nothing from
+            // persistence and must stay retryable.
+            let mut identity_to_cache = identity.clone();
             if decoded.is_some()
                 && let Some(bytes) = station_art
             {
-                let mut identity_to_cache = identity.clone();
                 identity_to_cache.image_bytes = Some(bytes);
-                if let Err(e) = Arc::clone(&cache).put_async(&url, identity_to_cache).await {
-                    tracing::warn!(error = %e, url = %url, "Failed to cache station identity");
-                }
+            } else {
+                identity_to_cache.image_bytes = None;
+            }
+            if identity_to_cache.name_source != StationNameSource::FallbackHost
+                && let Err(e) = Arc::clone(&cache).put_async(&url, identity_to_cache).await
+            {
+                tracing::warn!(error = %e, url = %url, "Failed to cache station identity");
             }
 
             // A titleless row started with the hostname; replace it with the
