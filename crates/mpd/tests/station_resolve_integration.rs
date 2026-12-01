@@ -18,6 +18,8 @@ fn host_display_strips_scheme_path_userinfo_port_and_www() {
         ("https://stream.zeno.fm/abc", "stream.zeno.fm"),
         ("http://u@h.example:8000/x", "h.example"),
         ("http://[2001:db8::1]:8000/s", "[2001:db8::1]"),
+        ("http://[fe80::1%eth0]:8000/s", "[fe80::1]"),
+        ("http://user@[fe80::2%wlan0]/live", "[fe80::2]"),
         ("www.example.com", "example.com"),
         ("example.com:8080", "example.com"),
         ("example.com/path?x=1#f", "example.com"),

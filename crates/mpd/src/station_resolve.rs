@@ -112,6 +112,10 @@ pub const UNKNOWN_STATION_LABEL: &str = "Unknown station";
 /// assert_eq!(host_display("https://stream.zeno.fm/abc").as_ref(), "stream.zeno.fm");
 /// assert_eq!(host_display("http://u@h.example:8000/x").as_ref(), "h.example");
 /// assert_eq!(host_display("http://:8000/").as_ref(), "Unknown station");
+/// assert_eq!(
+///     host_display("http://[fe80::1%eth0]:8000/s").as_ref(),
+///     "[fe80::1]"
+/// );
 /// assert_eq!(host_display("").as_ref(), "Unknown station");
 /// ```
 #[must_use]
@@ -129,6 +133,23 @@ pub fn host_display(url: &str) -> Box<str> {
         None => authority,
     };
     let host = strip_port(host_port);
+    // IPv6 zone IDs are link-local interface names, not station branding.
+    // Keep the bracketed address without the `%iface` suffix so the label is
+    // neither a raw URL nor interface metadata.
+    if host.starts_with('[')
+        && let Some(percent) = host.find('%')
+    {
+        let mut label = String::from(&host[..percent]);
+        if host[percent..].contains(']') {
+            label.push(']');
+        }
+        let label = label.trim();
+        return Box::from(if label.is_empty() {
+            UNKNOWN_STATION_LABEL
+        } else {
+            label
+        });
+    }
     let host = host.strip_prefix("www.").unwrap_or(host).trim();
     if host.is_empty() {
         // `StationIdentity::display_name` is documented as always non-empty.

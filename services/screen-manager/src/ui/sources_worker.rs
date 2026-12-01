@@ -878,12 +878,23 @@ pub fn spawn_playlist_worker_with_resources(
                 return;
             };
             rt.block_on(run_playlist_worker(
-                &device, &resolver, cache, shared, &running, &commands,
+                &device, &resolver, cache, shared, running, &commands,
             ));
         })
 }
 
+/// Command-loop cadence for the playlist worker.
+///
+/// 50 ms matches `COMMAND_POLL_INTERVAL` used by the other source workers and
+/// the render-thread sync timer, so command drains and state publishes stay on
+/// the same cadence. Lower values wake the Pi 3 more often without user-visible
+/// benefit; higher values add browse-command latency.
 const PLAYLIST_CMD_POLL: Duration = Duration::from_millis(50);
+/// Maximum number of station thumbnails resolved concurrently.
+///
+/// 3 bounds simultaneous HTTP/disk art work on the Pi 3's single-core async
+/// runtime and flash-backed cache; a larger batch can saturate the network and
+/// starve the 50 ms command loop when a playlist has many stations.
 const THUMB_BATCH_SIZE: usize = 3;
 
 #[expect(
@@ -895,7 +906,7 @@ async fn run_playlist_worker(
     resolver: &StreamArtResolver,
     cache: Arc<StationCache>,
     shared: Arc<Mutex<BtSharedUpdate>>,
-    running: &AtomicBool,
+    running: Arc<AtomicBool>,
     commands: &crate::ui::PlaylistCommandQueue,
 ) {
     tracing::info!("Playlist browser worker started");
@@ -1119,9 +1130,10 @@ async fn run_playlist_worker(
                                 handle.abort();
                                 await_thumbnail_task(handle).await;
                             }
+                            let running = Arc::clone(&running);
                             batch_handle = Some(tokio::spawn(async move {
                                 resolve_station_thumbnails_batch(
-                                    &resolver, cache, shared, gen_num, entries,
+                                    &resolver, cache, shared, running, gen_num, entries,
                                 )
                                 .await;
                             }));
@@ -1207,12 +1219,19 @@ async fn resolve_station_thumbnails_batch(
     resolver: &StreamArtResolver,
     cache: Arc<StationCache>,
     shared: Arc<Mutex<BtSharedUpdate>>,
+    running: Arc<AtomicBool>,
     generation: u64,
     entries: Vec<speaker_mpd::PlaylistEntry>,
 ) {
     // Resolve identity + art for each entry with bounded concurrency
     let mut handles = Vec::new();
     for (idx, entry) in entries.into_iter().enumerate() {
+        // Shutdown must not walk a 100-station waterfall: stop spawning new
+        // entries and leave only the bounded in-flight tasks to be awaited.
+        if !running.load(Ordering::Relaxed) {
+            tracing::debug!(generation, "Stopping thumbnail batch during shutdown");
+            break;
+        }
         // Extract owned URL before spawning task to avoid lifetime issues
         let url = entry.uri().to_string();
         // A URL masquerading as an EXTINF title is not a human label: treat

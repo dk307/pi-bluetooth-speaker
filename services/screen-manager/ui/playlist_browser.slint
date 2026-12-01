@@ -67,10 +67,12 @@ export component PlaylistBrowserScreen inherits Rectangle {
     callback close_pressed();
 
     // Mirror of the Rust `BrowseStatus` values bound to `status`:
-    // 0 = Idle, 1 = Loading, 2 = Ready, 3 = Error. The lists are only shown
-    // once the browse that produced them reported `Ready`; every other state
-    // (Idle before the first publish, Loading, Error) shows the loading/error
-    // panel instead of a half-populated or stale list.
+    // 0 = Idle, 1 = Loading, 2 = Ready, 3 = Error. Compile-time assertions in
+    // `playlist_browser_integration.rs` pin these discriminants to the Rust
+    // enum. The lists are only shown once the browse that produced them
+    // reported `Ready`; every other state (Idle before the first publish,
+    // Loading, Error) shows the loading/error panel instead of a half-populated
+    // or stale list.
     out property <bool> browse_ready: root.status == 2 && root.error_text == "";
     out property <bool> browse_pending: root.status == 0 || root.status == 1;
 

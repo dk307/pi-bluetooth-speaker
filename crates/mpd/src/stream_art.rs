@@ -9,7 +9,7 @@
 //! 4. Station fallback manifest (`/etc/speaker/stations.toml`).
 //! 5. Optional configured `default_logo`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Cursor, Read};
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -492,8 +492,9 @@ struct MockArtState {
     station_lookup: HashMap<Box<str>, Vec<u8>>,
     station_by_url: HashMap<Box<str>, StationIdentity>,
     local_files: HashMap<Box<str>, Vec<u8>>,
-    /// One-shot gate to simulate a slow art lookup while a new browse arrives.
-    station_lookup_gate: Option<ArtLookupGate>,
+    /// Queued gates to simulate slow art lookups; one gate is consumed per
+    /// lookup so a shutdown test can block successive entries independently.
+    station_lookup_gates: VecDeque<ArtLookupGate>,
 }
 
 #[derive(Debug)]
@@ -555,22 +556,25 @@ impl StreamArtResolverMock {
             .insert(Box::from(path), bytes);
     }
 
-    /// Gates the next station-logo lookup: `entered` fires when the art task
-    /// reaches it and the lookup blocks until `release` receives. Used to prove
-    /// a superseded thumbnail batch is aborted rather than awaited.
+    /// Queues a gate for the next station-logo lookup: `entered` fires when an
+    /// art task reaches it and the lookup blocks until `release` receives.
+    /// Gates are consumed FIFO, so tests can block several in-flight entries
+    /// and prove a superseded or shutting-down batch does not continue.
     pub fn gate_station_lookup(&self, entered: mpsc::Sender<()>, release: mpsc::Receiver<()>) {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .station_lookup_gate = Some(ArtLookupGate { entered, release });
+            .station_lookup_gates
+            .push_back(ArtLookupGate { entered, release });
     }
 
-    /// Removes a previously installed station-logo lookup gate.
+    /// Removes all previously installed station-logo lookup gates.
     pub fn clear_station_lookup_gate(&self) {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .station_lookup_gate = None;
+            .station_lookup_gates
+            .clear();
     }
 }
 
@@ -922,7 +926,7 @@ impl StreamArtResolver {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let found = guard.station_lookup.get(key.1.as_ref()).cloned();
-                    (found, guard.station_lookup_gate.take())
+                    (found, guard.station_lookup_gates.pop_front())
                 };
                 if let Some(gate) = gate {
                     let _ = gate.entered.send(());

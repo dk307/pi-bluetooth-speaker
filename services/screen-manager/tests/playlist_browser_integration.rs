@@ -29,6 +29,13 @@ use speaker_mpd::{
 const BOLLYWOOD: &str = "bollywood.m3u";
 const STREAM_URL: &str = "http://stream.zeno.fm/8ty8szwpwfeuv";
 
+// Slint's status expressions key on these raw discriminants; pin them at
+// compile time so reordering the Rust enum cannot silently break the UI.
+const _: () = assert!(BrowseStatus::Idle as i32 == 0);
+const _: () = assert!(BrowseStatus::Loading as i32 == 1);
+const _: () = assert!(BrowseStatus::Ready as i32 == 2);
+const _: () = assert!(BrowseStatus::Error as i32 == 3);
+
 fn shell_with_window() -> AppShell {
     let fb = Framebuffer::new_mocked().0;
     let _window = fb.init_platform().expect("platform init");
@@ -168,6 +175,39 @@ fn level_and_status_enums_match_the_slint_contract() {
     assert_eq!(BrowseStatus::Error.message(), "Failed to load playlists");
     assert_eq!(BrowseStatus::Ready.message(), "");
     assert_eq!(BrowseStatus::Loading.message(), "");
+}
+
+#[test]
+fn playlist_loading_spinner_keeps_the_render_loop_animating() {
+    let shell = shell_with_window();
+    // Leave the Now Playing tab so `is_animating`'s base clause does not mask
+    // the playlist-specific contributions we are asserting here.
+    shell.set_tab(1);
+    let w = shell.window();
+
+    w.set_playlist_browser_is_open(true);
+    w.set_playlist_status(BrowseStatus::Idle as i32);
+    assert!(
+        !w.get_is_animating(),
+        "an idle playlist overlay has no live animation"
+    );
+
+    w.set_playlist_status(BrowseStatus::Loading as i32);
+    assert!(
+        w.get_is_animating(),
+        "the indeterminate loading spinner must keep frames coming during a slow browse"
+    );
+
+    w.set_playlist_status(BrowseStatus::Ready as i32);
+    assert!(
+        !w.get_is_animating(),
+        "a loaded list is static and must not pin the render loop"
+    );
+    w.set_playlist_status(BrowseStatus::Error as i32);
+    assert!(
+        !w.get_is_animating(),
+        "the error panel is static and must not pin the render loop"
+    );
 }
 
 #[test]
@@ -1782,6 +1822,82 @@ fn worker_persists_a_name_only_identity_when_no_art_resolves() {
     assert_eq!(cached.display_name.as_ref(), "Offline Radio");
     assert_eq!(cached.image_bytes, None);
     assert_eq!(cached.name_source, StationNameSource::RadioBrowser);
+}
+
+#[test]
+fn worker_stops_thumbnail_waterfall_promptly_on_shutdown() {
+    const STATION: &str = "Shutdown Radio";
+    let WorkerHarness {
+        shared,
+        running,
+        commands,
+        device,
+        mock,
+        resolver,
+        resolver_mock,
+        cache,
+        ..
+    } = mocked_worker("playlist-worker-shutdown");
+
+    let entries = (0..10)
+        .map(|i| PlaylistEntry::new(STREAM_URL, Some(STATION), None, i))
+        .collect();
+    mock.set_playlist_entries(&PlaylistName::new(BOLLYWOOD).expect("name"), entries);
+    resolver_mock.set_station_lookup(STATION, minimal_png_bytes());
+
+    // THUMB_BATCH_SIZE tasks are legitimately in flight. Block those three,
+    // then ask the worker to shut down: a fourth gate proves the waterfall
+    // did not continue past the bounded batch.
+    let mut entered_rx = Vec::new();
+    let mut release_tx = Vec::new();
+    for _ in 0..4 {
+        let (entered_tx, entered_rx_one) = mpsc::channel();
+        let (release_tx_one, release_rx) = mpsc::channel();
+        resolver_mock.gate_station_lookup(entered_tx, release_rx);
+        entered_rx.push(entered_rx_one);
+        release_tx.push(release_tx_one);
+    }
+
+    let handle = spawn_playlist_worker_with_resources(
+        Arc::clone(&shared),
+        Arc::clone(&running),
+        &commands,
+        device,
+        resolver,
+        cache,
+    )
+    .expect("spawn playlist worker");
+
+    commands.push(PlaylistCommand::OpenPlaylist {
+        generation: 6,
+        name: BOLLYWOOD.into(),
+        display_name: "Bollywood".into(),
+    });
+    for (idx, rx) in entered_rx.iter().take(3).enumerate() {
+        rx.recv_timeout(Duration::from_secs(2))
+            .unwrap_or_else(|_| panic!("in-flight lookup {idx} reached its gate"));
+    }
+
+    running.store(false, Ordering::Relaxed);
+    for tx in release_tx.iter().take(3) {
+        tx.send(()).expect("release in-flight lookup");
+    }
+
+    assert!(
+        entered_rx[3]
+            .recv_timeout(Duration::from_millis(500))
+            .is_err(),
+        "shutdown must not spawn the next waterfall entry"
+    );
+
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        join_worker(Ok(handle), "playlist-browser");
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("worker joins promptly instead of draining the playlist");
 }
 
 #[test]

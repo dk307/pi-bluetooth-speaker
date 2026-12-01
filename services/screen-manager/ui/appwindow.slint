@@ -144,7 +144,11 @@ export component MainWindow inherits Window {
         // visible toast (plan A9/A16).
             || (root.bt_devices_mode == 1 && root.bt_scanning)
             || root.bt_pending_address != ""
-            || root.bt_toast_visible)));
+            || root.bt_toast_visible)))
+            // The playlist browser's indeterminate loading spinner is a live
+            // animation source too (status 1 = BrowseStatus::Loading). Keep it
+            // outside the `bt_devices_open` group above.
+            || (root.playlist_browser_is_open && root.playlist_status == 1);
 
     // Lifted to MainWindow for title switching in ScreenAppBar
     in-out property <bool> show_themes: false;

@@ -367,6 +367,13 @@ async fn tcp_backend_sends_playlist_commands_and_parses_responses() {
                 "duration: 0.000\n",
             )
             .to_string(),
+            "listplaylistinfo stream_art_test" => concat!(
+                "file: http://stream.example/station\n",
+                "Name: Station A\n",
+                "Time: 0\n",
+                "duration: 0.000\n",
+            )
+            .to_string(),
             "listplaylistinfo nosuch" => {
                 "ACK [50@0] {listplaylistinfo} No such playlist\n".to_string()
             }
@@ -405,6 +412,18 @@ async fn tcp_backend_sends_playlist_commands_and_parses_responses() {
         .unwrap_err();
     assert!(missing_err.is_command_failed());
 
+    // Batched level-0 count probe: one `command_list_ok_begin` round trip with
+    // one `listplaylistinfo` per playlist and `list_OK` framing per reply.
+    let names = [
+        PlaylistName::new("bollywood").unwrap(),
+        PlaylistName::new("stream_art_test").unwrap(),
+    ];
+    assert_eq!(
+        mpd.list_playlist_counts(&names).await.unwrap(),
+        vec![2, 1],
+        "per-list lengths survive the TCP command-list framing"
+    );
+
     // Replace-mode start: `clear` + `load <name>` + `play <index>` in one command list.
     mpd.play_playlist_at(&PlaylistName::new("bollywood").unwrap(), 1)
         .await
@@ -413,6 +432,7 @@ async fn tcp_backend_sends_playlist_commands_and_parses_responses() {
     let recorded = seen.lock().unwrap().clone();
     assert!(recorded.contains(&"listplaylists".to_string()));
     assert!(recorded.contains(&"listplaylistinfo bollywood".to_string()));
+    assert!(recorded.contains(&"listplaylistinfo stream_art_test".to_string()));
     assert!(recorded.contains(&"listplaylistinfo nosuch".to_string()));
     assert!(recorded.contains(&"clear".to_string()));
     assert!(recorded.contains(&"load bollywood".to_string()));
