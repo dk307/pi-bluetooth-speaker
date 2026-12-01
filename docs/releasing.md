@@ -60,3 +60,14 @@ git diff -- Cargo.toml Cargo.lock CHANGELOG.md
 ```
 
 The first automated release is `v2.1.0`; earlier development commits did not have release tags.
+
+## Adding new workspace crates
+
+When adding a new member crate to the root `Cargo.toml` between releases:
+
+1. Add a `[[package]]` entry with `version_group = "appliance"` in `release-plz.toml`, and add the
+   crate name to `screen-manager`'s `changelog_include` list.
+2. Temporarily set `git_tag_name = "<crate>-v{{ version }}"` on the new `[[package]]` entry until
+   the next shared `vX.Y.Z` tag is published. Without this, `release-plz` matches the previous
+   `vX.Y.Z` tag (which predates the crate) and fails with `cannot find package "<crate>" in workspace`.
+3. Remove the temporary `git_tag_name` override once a `vX.Y.Z` tag containing the crate exists.
