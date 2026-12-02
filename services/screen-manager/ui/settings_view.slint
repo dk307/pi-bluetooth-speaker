@@ -470,10 +470,11 @@ export component SettingsView inherits VerticalLayout {
     padding: root.show_widget_preview ? 0px : MaterialStyleMetrics.padding_12;
     spacing: MaterialStyleMetrics.spacing_6;
 
-    // View 1: Android-style icon button grid
+    // View 1: Android-style icon button grid (2 rows so 5-6 tiles fit 800x420 at all TouchScales)
     if !root.show_themes : VerticalLayout {
         vertical-stretch: 1;
         alignment: center;
+        spacing: MaterialStyleMetrics.spacing_16;
 
         HorizontalLayout {
             alignment: center;
@@ -496,6 +497,11 @@ export component SettingsView inherits VerticalLayout {
                 label: "VU Meter";
                 clicked => { root.vu_meter_clicked(); }
             }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: MaterialStyleMetrics.spacing_16;
 
             SettingsIconButton {
                 icon: @image-url("../../../assets/icons/equalizer.svg");
