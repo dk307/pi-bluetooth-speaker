@@ -13,6 +13,7 @@ import {
     MaterialTypography,
     OutlineButton,
     SegmentedButton,
+    StateLayer,
     TextButton,
     TextField,
     TonalButton,
@@ -117,11 +118,18 @@ component WifiNetworkCard inherits Rectangle {
     border-radius: NetMetrics.card_radius;
     background: root.item.connected
         ? MaterialPalette.secondary_container
-        : MaterialPalette.surface_container_high;
+        : MaterialPalette.surface;
     border-width: 1px;
     border-color: root.item.connected ? MaterialPalette.primary : MaterialPalette.outline_variant;
-    opacity: card_touch.pressed ? 0.88 : 1.0;
-    animate opacity { duration: 80ms; easing: ease-out; }
+
+    StateLayer {
+        width: 100%;
+        height: 100%;
+        border_radius: parent.border-radius;
+        background: root.item.connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
+        pressed: card_touch.pressed;
+        has_hover: card_touch.has_hover;
+    }
 
     card_touch := TouchArea {
         enabled: !root.pending;
@@ -199,24 +207,13 @@ component WifiNetworkCard inherits Rectangle {
             }
         }
 
-        // Status pill
-        if root.item.connected : Rectangle {
-            height: 28px * TouchScale.widget_scale;
-            border-radius: self.height / 2;
-            background: MaterialPalette.primary;
-
-            HorizontalLayout {
-                padding-left: MaterialStyleMetrics.padding_12;
-                padding-right: MaterialStyleMetrics.padding_12;
-                alignment: center;
-                MaterialText {
-                    text: "Connected";
-                    style: MaterialTypography.label_medium;
-                    color: MaterialPalette.on_primary;
-                    vertical-alignment: center;
-                    wrap: no-wrap;
-                }
-            }
+        // Connected checkmark icon (M3 trailing status indicator)
+        if root.item.connected : Image {
+            source: @image-url("material/ui/icons/check.svg");
+            colorize: MaterialPalette.primary;
+            width: MaterialStyleMetrics.icon_size_24;
+            height: self.width;
+            image-fit: contain;
         }
 
         // Configure IP button for saved/connected networks
@@ -410,11 +407,11 @@ export component NetworkSettingsScreen inherits Rectangle {
             padding-bottom: MaterialStyleMetrics.padding_12;
             spacing: MaterialStyleMetrics.spacing_8;
 
-            // Ethernet Card
+            // Ethernet Outlined Card (M3)
             Rectangle {
                 height: 68px * TouchScale.clamped_font_scale;
                 border-radius: NetMetrics.card_radius;
-                background: MaterialPalette.surface_container_high;
+                background: root.eth_connected ? MaterialPalette.secondary_container : MaterialPalette.surface;
                 border-width: 1px;
                 border-color: root.eth_connected ? MaterialPalette.primary : MaterialPalette.outline_variant;
 
@@ -574,26 +571,24 @@ export component NetworkSettingsScreen inherits Rectangle {
             height: 100%;
         }
 
-        // Mode 1: Wi-Fi Password / Hidden SSID (top-aligned so bottom VirtualKeyboardSheet never covers it)
+        // Mode 1: Wi-Fi Password / Hidden SSID (M3 Dialog, top-aligned above VirtualKeyboardSheet)
         if root.modal_mode == 1 : Rectangle {
             x: (parent.width - self.width) / 2;
             y: MaterialStyleMetrics.padding_16;
             width: 540px;
             height: connect_col.min-height;
-            border-radius: NetMetrics.card_radius;
+            border-radius: 28px;
             background: MaterialPalette.surface_container_high;
-            border-width: 1px;
-            border-color: MaterialPalette.outline_variant;
 
             connect_col := VerticalLayout {
-                padding: MaterialStyleMetrics.padding_20;
+                padding: MaterialStyleMetrics.padding_24;
                 spacing: MaterialStyleMetrics.spacing_12;
 
                 MaterialText {
                     text: root.connect_hidden
                         ? "Join Hidden Wi-Fi Network"
                         : ("Connect to " + root.connect_ssid);
-                    style: MaterialTypography.title_large;
+                    style: MaterialTypography.headline_small;
                     color: MaterialPalette.on_surface;
                     overflow: elide;
                     wrap: no-wrap;
@@ -612,9 +607,9 @@ export component NetworkSettingsScreen inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: end;
-                    spacing: MaterialStyleMetrics.spacing_12;
+                    spacing: MaterialStyleMetrics.spacing_8;
 
-                    OutlineButton {
+                    TextButton {
                         text: "Cancel";
                         clicked => {
                             root.modal_mode = 0;
@@ -637,20 +632,18 @@ export component NetworkSettingsScreen inherits Rectangle {
             }
         }
 
-        // Mode 2: Static IPv4 Configuration (top-aligned above NumericIpKeypad)
+        // Mode 2: Static IPv4 Configuration (M3 Dialog, top-aligned above NumericIpKeypad)
         if root.modal_mode == 2 : Rectangle {
             x: (parent.width - self.width) / 2;
             y: MaterialStyleMetrics.padding_12;
             width: 680px;
             height: ip_col.min-height;
-            border-radius: NetMetrics.card_radius;
+            border-radius: 28px;
             background: MaterialPalette.surface_container_high;
-            border-width: 1px;
-            border-color: MaterialPalette.outline_variant;
 
             ip_col := VerticalLayout {
-                padding: MaterialStyleMetrics.padding_16;
-                spacing: MaterialStyleMetrics.spacing_8;
+                padding: MaterialStyleMetrics.padding_20;
+                spacing: MaterialStyleMetrics.spacing_12;
 
                 HorizontalLayout {
                     spacing: MaterialStyleMetrics.spacing_12;
@@ -658,7 +651,7 @@ export component NetworkSettingsScreen inherits Rectangle {
                     MaterialText {
                         horizontal-stretch: 1;
                         text: "IPv4 Settings · " + root.ip_target_label;
-                        style: MaterialTypography.title_large;
+                        style: MaterialTypography.headline_small;
                         color: MaterialPalette.on_surface;
                         vertical-alignment: center;
                         overflow: elide;
@@ -701,9 +694,9 @@ export component NetworkSettingsScreen inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: end;
-                    spacing: MaterialStyleMetrics.spacing_12;
+                    spacing: MaterialStyleMetrics.spacing_8;
 
-                    OutlineButton {
+                    TextButton {
                         text: "Cancel";
                         clicked => {
                             root.modal_mode = 0;
@@ -728,16 +721,14 @@ export component NetworkSettingsScreen inherits Rectangle {
             }
         }
 
-        // Mode 3: Factory Reset Network confirmation
+        // Mode 3: Factory Reset Network confirmation (M3 Dialog)
         if root.modal_mode == 3 : Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             width: 480px;
             height: reset_col.min-height;
-            border-radius: NetMetrics.card_radius;
+            border-radius: 28px;
             background: MaterialPalette.surface_container_high;
-            border-width: 1px;
-            border-color: MaterialPalette.outline_variant;
 
             reset_col := VerticalLayout {
                 padding: MaterialStyleMetrics.padding_24;
@@ -758,9 +749,9 @@ export component NetworkSettingsScreen inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: end;
-                    spacing: MaterialStyleMetrics.spacing_12;
+                    spacing: MaterialStyleMetrics.spacing_8;
 
-                    OutlineButton {
+                    TextButton {
                         text: "Cancel";
                         clicked => { root.modal_mode = 0; }
                     }
@@ -777,19 +768,19 @@ export component NetworkSettingsScreen inherits Rectangle {
         }
     }
 
-    // Bottom status toast
+    // M3 SnackBar notification (in-window to avoid secondary KMS windows)
     if root.toast_visible : Rectangle {
         x: (parent.width - self.width) / 2;
         y: parent.height - self.height - MaterialStyleMetrics.padding_16;
-        width: min(parent.width - 48px, toast_layout.min-width);
-        height: 44px * TouchScale.widget_scale;
-        border-radius: self.height / 2;
+        width: min(parent.width - 48px, max(MaterialStyleMetrics.size_344, toast_layout.min-width));
+        height: 48px * TouchScale.widget_scale;
+        border-radius: MaterialStyleMetrics.border_radius_4;
         background: MaterialPalette.inverse_surface;
 
         toast_layout := HorizontalLayout {
-            padding-left: MaterialStyleMetrics.padding_20;
-            padding-right: MaterialStyleMetrics.padding_20;
-            alignment: center;
+            padding-left: MaterialStyleMetrics.padding_16;
+            padding-right: MaterialStyleMetrics.padding_16;
+            alignment: start;
 
             MaterialText {
                 text: root.toast_text;
