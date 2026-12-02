@@ -420,11 +420,14 @@ impl Session {
                 shell_sync.wire_bluetooth_transport(&commands_sync);
             }
             daemon::apply_shared_bt_state(&shell_sync, &shared);
+            let network_modal_active = shell_sync.window().get_network_open()
+                && shell_sync.window().get_network_modal_mode() > 0;
             if shell_sync.window().get_overlay_backdrop_available()
                 && !shell_sync.is_volume_hud_active()
                 && !shell_sync.is_codec_hud_active()
                 && !shell_sync.is_brightness_hud_active()
                 && !shell_sync.is_source_switcher_active()
+                && !network_modal_active
             {
                 shell_sync.set_overlay_backdrop(slint::Image::default());
                 tracing::debug!("Cleared overlay backdrop");

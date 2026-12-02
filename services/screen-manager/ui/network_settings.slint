@@ -235,6 +235,8 @@ component WifiNetworkCard inherits Rectangle {
 
 export component NetworkSettingsScreen inherits Rectangle {
     in property <bool> network_open: false;
+    in property <image> overlay_backdrop;
+    in property <bool> overlay_backdrop_available: false;
     in property <string> header_subtitle: "Manage Wi-Fi & Ethernet";
     in property <bool> scanning: false;
     in property <bool> busy: false;
@@ -280,6 +282,7 @@ export component NetworkSettingsScreen inherits Rectangle {
 
     callback close_clicked();
     callback scan_clicked();
+    callback prepare_backdrop();
     callback wifi_row_clicked(int);
     callback wifi_ip_clicked(int);
     callback wifi_forget_clicked(int);
@@ -493,6 +496,7 @@ export component NetworkSettingsScreen inherits Rectangle {
                             root.connect_ssid = "";
                             root.connect_password = "";
                             root.connect_secured = true;
+                            root.prepare_backdrop();
                             root.modal_mode = 1;
                         }
                     }
@@ -504,6 +508,7 @@ export component NetworkSettingsScreen inherits Rectangle {
                         text: "Reset";
                         enabled: !root.busy;
                         clicked => {
+                            root.prepare_backdrop();
                             root.modal_mode = 3;
                         }
                     }
@@ -563,7 +568,22 @@ export component NetworkSettingsScreen inherits Rectangle {
     if root.modal_mode > 0 : Rectangle {
         width: 100%;
         height: 100%;
-        background: MaterialPalette.background_modal;
+        background: transparent;
+
+        // Blurred snapshot of the underlying network screen (when available).
+        if root.overlay_backdrop_available : Image {
+            width: 100%;
+            height: 100%;
+            source: root.overlay_backdrop;
+        }
+
+        // Adaptive scrim: 0.25 over blurred backdrop, 0.55 fallback when unavailable.
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000;
+            opacity: root.overlay_backdrop_available ? 0.25 : 0.55;
+        }
 
         // Absorb touches behind dialog
         TouchArea {

@@ -672,6 +672,9 @@ export component MainWindow inherits Window {
             width: 100%;
             height: 100%;
             network_open: root.network_open;
+            overlay_backdrop: root.overlay_backdrop;
+            overlay_backdrop_available: root.overlay_backdrop_available;
+            prepare_backdrop => { root.prepare_overlay_backdrop(); }
             header_subtitle: root.network_header_subtitle;
             scanning: root.network_scanning;
             busy: root.network_busy;
