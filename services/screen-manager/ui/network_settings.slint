@@ -118,7 +118,7 @@ component WifiNetworkCard inherits Rectangle {
     border-radius: NetMetrics.card_radius;
     background: root.item.connected
         ? MaterialPalette.secondary_container
-        : MaterialPalette.surface;
+        : MaterialPalette.surface_container;
     border-width: 1px;
     border-color: root.item.connected ? MaterialPalette.primary : MaterialPalette.outline_variant;
 
@@ -290,7 +290,7 @@ export component NetworkSettingsScreen inherits Rectangle {
     callback checkpoint_revert_clicked();
     callback factory_reset_confirm_clicked();
 
-    background: MaterialPalette.background;
+    background: MaterialPalette.surface;
 
     // Absorb stray touches so nothing leaks to underlying tabs.
     TouchArea {
@@ -411,7 +411,7 @@ export component NetworkSettingsScreen inherits Rectangle {
             Rectangle {
                 height: 68px * TouchScale.clamped_font_scale;
                 border-radius: NetMetrics.card_radius;
-                background: root.eth_connected ? MaterialPalette.secondary_container : MaterialPalette.surface;
+                background: root.eth_connected ? MaterialPalette.secondary_container : MaterialPalette.surface_container;
                 border-width: 1px;
                 border-color: root.eth_connected ? MaterialPalette.primary : MaterialPalette.outline_variant;
 
@@ -439,7 +439,7 @@ export component NetworkSettingsScreen inherits Rectangle {
                                 ? ("Wired Ethernet (" + root.eth_interface + ")")
                                 : "Wired Ethernet (Not detected)";
                             style: MaterialTypography.title_medium;
-                            color: MaterialPalette.on_surface;
+                            color: root.eth_connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
                             overflow: elide;
                             wrap: no-wrap;
                         }
@@ -451,7 +451,7 @@ export component NetworkSettingsScreen inherits Rectangle {
                                     ? ("Connected · " + (root.eth_is_static ? "Static" : "DHCP") + (root.eth_ip4_cidr != "" ? (" · " + root.eth_ip4_cidr) : ""))
                                     : "Cable unplugged";
                             style: MaterialTypography.body_small;
-                            color: MaterialPalette.on_surface_variant;
+                            color: root.eth_connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
                             overflow: elide;
                             wrap: no-wrap;
                         }
@@ -563,7 +563,7 @@ export component NetworkSettingsScreen inherits Rectangle {
     if root.modal_mode > 0 : Rectangle {
         width: 100%;
         height: 100%;
-        background: #000000.with_alpha(0.55);
+        background: MaterialPalette.background_modal;
 
         // Absorb touches behind dialog
         TouchArea {
@@ -578,7 +578,9 @@ export component NetworkSettingsScreen inherits Rectangle {
             width: 540px;
             height: connect_col.min-height;
             border-radius: 28px;
-            background: MaterialPalette.surface_container_high;
+            background: MaterialPalette.surface_container_highest;
+            border-width: 1px;
+            border-color: MaterialPalette.outline_variant;
 
             connect_col := VerticalLayout {
                 padding: MaterialStyleMetrics.padding_24;
@@ -639,7 +641,9 @@ export component NetworkSettingsScreen inherits Rectangle {
             width: 680px;
             height: ip_col.min-height;
             border-radius: 28px;
-            background: MaterialPalette.surface_container_high;
+            background: MaterialPalette.surface_container_highest;
+            border-width: 1px;
+            border-color: MaterialPalette.outline_variant;
 
             ip_col := VerticalLayout {
                 padding: MaterialStyleMetrics.padding_20;
@@ -728,7 +732,9 @@ export component NetworkSettingsScreen inherits Rectangle {
             width: 480px;
             height: reset_col.min-height;
             border-radius: 28px;
-            background: MaterialPalette.surface_container_high;
+            background: MaterialPalette.surface_container_highest;
+            border-width: 1px;
+            border-color: MaterialPalette.outline_variant;
 
             reset_col := VerticalLayout {
                 padding: MaterialStyleMetrics.padding_24;
@@ -774,8 +780,10 @@ export component NetworkSettingsScreen inherits Rectangle {
         y: parent.height - self.height - MaterialStyleMetrics.padding_16;
         width: min(parent.width - 48px, max(MaterialStyleMetrics.size_344, toast_layout.min-width));
         height: 48px * TouchScale.widget_scale;
-        border-radius: MaterialStyleMetrics.border_radius_4;
-        background: MaterialPalette.inverse_surface;
+        border-radius: MaterialStyleMetrics.border_radius_8;
+        background: MaterialPalette.surface_container_low;
+        border-width: 1px;
+        border-color: MaterialPalette.outline_variant;
 
         toast_layout := HorizontalLayout {
             padding-left: MaterialStyleMetrics.padding_16;
@@ -785,7 +793,7 @@ export component NetworkSettingsScreen inherits Rectangle {
             MaterialText {
                 text: root.toast_text;
                 style: MaterialTypography.body_medium;
-                color: MaterialPalette.inverse_on_surface;
+                color: MaterialPalette.on_surface;
                 vertical-alignment: center;
                 overflow: elide;
                 wrap: no-wrap;
