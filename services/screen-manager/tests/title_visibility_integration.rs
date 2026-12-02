@@ -8,26 +8,14 @@ use screen_manager::ui::{
 };
 use slint::ComponentHandle;
 
-fn dump(
+/// Renders the window into the mock framebuffer so the pixel assertions below
+/// read the actual composed status bar (no on-disk artifacts — hermetic).
+fn render(
     fb: &mut Framebuffer,
     window: &slint::platform::software_renderer::MinimalSoftwareWindow,
-    path: &str,
 ) {
     window.draw_if_needed(|_| {});
     fb.render_frame_full_redraw(window).expect("render");
-    let pixels = fb.pixels();
-    let mut rgba = Vec::with_capacity(pixels.len() * 4);
-    for p in pixels {
-        rgba.extend_from_slice(&[p.red, p.green, p.blue, 255]);
-    }
-    image::RgbaImage::from_raw(
-        Framebuffer::DEFAULT_WIDTH,
-        Framebuffer::DEFAULT_HEIGHT,
-        rgba,
-    )
-    .expect("image")
-    .save(path)
-    .expect("save");
 }
 
 /// Sample the center-title region (approx 400px, 30px) for any non-background
@@ -68,7 +56,7 @@ fn status_bar_title_visibility_matches_bt_connection_state() {
     shell
         .window()
         .set_track_or_device("Waiting for Connection...".into());
-    dump(&mut fb, &window, "/tmp/opencode/title_vis_disconnected.png");
+    render(&mut fb, &window);
     assert!(
         !title_is_rendered(&fb),
         "disconnected Bluetooth title must be hidden (no text pixels in center)"
@@ -88,7 +76,7 @@ fn status_bar_title_visibility_matches_bt_connection_state() {
         ..BtDevicesUpdate::default()
     });
     shell.window().set_track_or_device("iPhone 15 Pro".into());
-    dump(&mut fb, &window, "/tmp/opencode/title_vis_connected.png");
+    render(&mut fb, &window);
     assert!(
         title_is_rendered(&fb),
         "connected Bluetooth title must be visible (text pixels present in center)"
@@ -97,7 +85,7 @@ fn status_bar_title_visibility_matches_bt_connection_state() {
     // 3) MPD active: title ALWAYS renders regardless of bt_connected.
     shell.window().set_active_source_id(SOURCE_ID_MPD.into());
     shell.window().set_track_or_device("Music Player".into());
-    dump(&mut fb, &window, "/tmp/opencode/title_vis_mpd.png");
+    render(&mut fb, &window);
     assert!(
         title_is_rendered(&fb),
         "MPD title must be visible even when Bluetooth is disconnected"
