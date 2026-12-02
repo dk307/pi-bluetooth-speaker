@@ -40,35 +40,8 @@ impl NmrsApi {
         let nm = NetworkManager::new().await.map_err(map_nm_error)?;
         Ok(Self { nm })
     }
-}
 
-fn convert_saved(sc: &SavedConnection) -> NmSavedProfile {
-    let kind = match &sc.summary {
-        SettingsSummary::Wifi { ssid, .. } => NmProfileKind::Wifi { ssid: ssid.clone() },
-        _ if sc.connection_type == "802-3-ethernet" => NmProfileKind::Ethernet,
-        _ => NmProfileKind::Other,
-    };
-    NmSavedProfile {
-        uuid: sc.uuid.clone(),
-        id: sc.id.clone(),
-        kind,
-        interface_name: sc.interface_name.clone(),
-        ipv4_manual: sc
-            .ipv4
-            .as_ref()
-            .is_some_and(|ip| ip.method == IpMethod::Manual),
-        gateway: sc.ipv4.as_ref().and_then(|ip| ip.gateway),
-        dns: sc
-            .ipv4
-            .as_ref()
-            .map(|ip| ip.dns.clone())
-            .unwrap_or_default(),
-    }
-}
-
-#[async_trait]
-impl NmApi for NmrsApi {
-    async fn read_state(&self) -> Result<NmState, NetworkError> {
+    async fn read_state_once(&self) -> Result<NmState, NetworkError> {
         let snap = self.nm.snapshot().await.map_err(map_nm_error)?;
         let wired = self
             .nm
@@ -135,6 +108,52 @@ impl NmApi for NmrsApi {
             saved: snap.saved_connections.iter().map(convert_saved).collect(),
             active_wifi_ssid,
         })
+    }
+}
+
+fn is_transient_dbus_object_race(err: &NetworkError) -> bool {
+    let msg = err.summary();
+    msg.contains("Object does not exist at path") || msg.contains("UnknownObject")
+}
+
+fn convert_saved(sc: &SavedConnection) -> NmSavedProfile {
+    let kind = match &sc.summary {
+        SettingsSummary::Wifi { ssid, .. } => NmProfileKind::Wifi { ssid: ssid.clone() },
+        _ if sc.connection_type == "802-3-ethernet" => NmProfileKind::Ethernet,
+        _ => NmProfileKind::Other,
+    };
+    NmSavedProfile {
+        uuid: sc.uuid.clone(),
+        id: sc.id.clone(),
+        kind,
+        interface_name: sc.interface_name.clone(),
+        ipv4_manual: sc
+            .ipv4
+            .as_ref()
+            .is_some_and(|ip| ip.method == IpMethod::Manual),
+        gateway: sc.ipv4.as_ref().and_then(|ip| ip.gateway),
+        dns: sc
+            .ipv4
+            .as_ref()
+            .map(|ip| ip.dns.clone())
+            .unwrap_or_default(),
+    }
+}
+
+#[async_trait]
+impl NmApi for NmrsApi {
+    async fn read_state(&self) -> Result<NmState, NetworkError> {
+        let mut attempt = 0;
+        loop {
+            match self.read_state_once().await {
+                Ok(state) => return Ok(state),
+                Err(err) if attempt < 2 && is_transient_dbus_object_race(&err) => {
+                    attempt += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 
     async fn scan_wifi(&self) -> Result<(), NetworkError> {
