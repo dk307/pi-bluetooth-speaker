@@ -132,7 +132,7 @@ component WifiNetworkCard inherits Rectangle {
         padding-left: MaterialStyleMetrics.padding_16;
         padding-right: MaterialStyleMetrics.padding_12;
         spacing: MaterialStyleMetrics.spacing_12;
-        alignment: start;
+        cross-axis-alignment: center;
 
         // Signal icon + percentage
         VerticalLayout {
@@ -202,7 +202,6 @@ component WifiNetworkCard inherits Rectangle {
         // Status pill
         if root.item.connected : Rectangle {
             height: 28px * TouchScale.widget_scale;
-            y: (parent.height - self.height) / 2;
             border-radius: self.height / 2;
             background: MaterialPalette.primary;
 
@@ -221,24 +220,18 @@ component WifiNetworkCard inherits Rectangle {
         }
 
         // Configure IP button for saved/connected networks
-        if root.item.saved || root.item.connected : VerticalLayout {
-            alignment: center;
-            TonalButton {
-                text: "IP";
-                enabled: !root.pending;
-                clicked => { root.ip_clicked(); }
-            }
+        if root.item.saved || root.item.connected : TonalButton {
+            text: "Configure IP";
+            enabled: !root.pending;
+            clicked => { root.ip_clicked(); }
         }
 
         // Forget saved profile button
-        if root.item.saved : VerticalLayout {
-            alignment: center;
-            IconButton {
-                icon: @image-url("../../../assets/icons/delete.svg");
-                tooltip: "Forget network";
-                enabled: !root.pending;
-                clicked => { root.forget_clicked(); }
-            }
+        if root.item.saved : IconButton {
+            icon: @image-url("../../../assets/icons/delete.svg");
+            tooltip: "Forget network";
+            enabled: !root.pending;
+            clicked => { root.forget_clicked(); }
         }
     }
 }
