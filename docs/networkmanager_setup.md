@@ -55,7 +55,7 @@ At this point `/etc/network/interfaces` still exists, and `/etc/NetworkManager/N
 Read the existing PSK from `/etc/wpa_supplicant/wpa_supplicant.conf` and create the saved profile in `/etc/NetworkManager/system-connections/brahma8.nmconnection` (`chmod 600`):
 
 ```bash
-PSK=$(sudo sed -n 's/^[[:space:]]*psk=//p' /etc/wpa_supplicant/wpa_supplicant.conf | head -n1)
+PSK=$(sudo sed -n 's/^[[:space:]]*psk=//p' /etc/wpa_supplicant/wpa_supplicant.conf | head -n1 | sed 's/^"\(.*\)"$/\1/')
 
 sudo nmcli connection add \
   type wifi \
@@ -75,7 +75,7 @@ unset PSK
 
 Notes on options used:
 - `wifi.hidden yes` matches `scan_ssid=1` from `wpa_supplicant.conf`.
-- `wifi.powersave 2` disables Wi-Fi power saving (matching `pre-up iw dev wlan0 set power_save off`).
+- `wifi.powersave 2` (`2 (disable)`) disables Wi-Fi power saving (matching `pre-up iw dev wlan0 set power_save off`).
 - `wifi-sec.psk` accepts both a quoted passphrase and a 64-character hex pre-shared key directly.
 
 Verification:
