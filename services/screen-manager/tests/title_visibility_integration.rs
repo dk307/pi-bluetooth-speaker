@@ -82,7 +82,11 @@ fn status_bar_title_visibility_matches_bt_connection_state() {
         "connected Bluetooth title must be visible (text pixels present in center)"
     );
 
-    // 3) MPD active: title ALWAYS renders regardless of bt_connected.
+    // 3) MPD active with NO connected device: title still renders.
+    // Clear the connected row first so this actually exercises the
+    // `active_source_id != "bluetooth"` branch independently of bt_connected.
+    shell.apply_bt_devices(BtDevicesUpdate::default());
+    assert!(!shell.window().get_bt_connected());
     shell.window().set_active_source_id(SOURCE_ID_MPD.into());
     shell.window().set_track_or_device("Music Player".into());
     render(&mut fb, &window);
