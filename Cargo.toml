@@ -29,12 +29,13 @@ speaker-title-breaker = { path = "crates/title-breaker" }
 mpd_client = "=1.4.1"
 
 # Asynchronous Concurrency Runtime
-tokio = { version = "=1.53.3", features = ["full"] }
+tokio = { version = "=1.54.1", features = ["full"] }
 tokio-tungstenite = { version = "=0.30.0", features = ["connect"] }
 futures-util = "=0.3.34"
 
-# D-Bus Engine for BlueZ 5 & BlueALSA
+# D-Bus Engine for BlueZ 5, BlueALSA & NetworkManager
 zbus = { version = "=5.19.0", default-features = false, features = ["tokio", "blocking-api"] }
+nmrs = "=3.5.13"
 
 # Serialization & JSON-RPC
 serde = { version = "=1.0.229", features = ["derive"] }

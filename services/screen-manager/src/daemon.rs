@@ -403,6 +403,17 @@ pub fn init_shell_with_config(
     // callbacks stay functional even when the D-Bus connection failed at boot.
     let device_commands = speaker_bluetooth::DeviceCommandQueue::new();
     shell.wire_bluetooth_devices(&device_commands);
+    // Network settings worker: mocked in simulator/preview mode, live NetworkManager
+    // D-Bus on the dedicated worker thread in appliance mode (M-NO-DBUS-ON-RENDER-THREAD).
+    let (net_cmd_tx, net_cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (net_ui_tx, net_ui_rx) = std::sync::mpsc::channel();
+    shell.wire_network(net_cmd_tx, net_ui_rx);
+    if mocked_device {
+        let (mock_net, _) = crate::network::NetworkClient::new_mocked();
+        let _ = crate::ui::spawn_network_worker(mock_net, net_cmd_rx, net_ui_tx);
+    } else {
+        let _ = crate::ui::spawn_live_network_worker(net_cmd_rx, net_ui_tx);
+    }
     // Mocked sessions initialize eagerly against an in-memory device (no
     // system bus involved). Live sessions never connect here: the blocking
     // `BlueZ` connect and the initial snapshots run on the `bt-bootstrap`
@@ -2397,6 +2408,7 @@ pub fn decode_cover_bytes(bytes: &[u8]) -> Option<(CoverPixelBuffer, Option<u32>
 /// Applies queued Bluetooth playback/PCM/cover updates from the worker to the shell.
 #[cfg(feature = "ui")]
 pub fn apply_shared_bt_state(shell: &AppShell, shared_state: &Arc<Mutex<BtSharedUpdate>>) {
+    shell.drain_network_updates();
     // A poisoned guard is recovered so a panicked worker cannot permanently
     // freeze the UI; a busy lock is simply skipped until the next frame.
     let lock = match shared_state.try_lock() {
