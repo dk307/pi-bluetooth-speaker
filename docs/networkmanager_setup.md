@@ -52,7 +52,7 @@ At this point `/etc/network/interfaces` still exists, and `/etc/NetworkManager/N
 
 ## 3. Pre-Configure the Wi-Fi Profile
 
-Read the existing PSK from `/etc/wpa_supplicant/wpa_supplicant.conf` and create the saved profile in `/etc/NetworkManager/system-connections/brahma8.nmconnection` (`chmod 600`):
+Read the existing PSK from `/etc/wpa_supplicant/wpa_supplicant.conf` and create the saved profile (`brahma8` here; replace with your own SSID and profile name if reusing). `nmcli connection add` creates `/etc/NetworkManager/system-connections/brahma8.nmconnection` with `0600` permissions automatically, and setting `wifi-sec.psk` via `nmcli connection edit` stdin avoids exposing the PSK in `/proc/<pid>/cmdline` (assumes a single `network={}` block in `wpa_supplicant.conf`):
 
 ```bash
 PSK=$(sudo sed -n 's/^[[:space:]]*psk=//p' /etc/wpa_supplicant/wpa_supplicant.conf | head -n1 | sed 's/^"\(.*\)"$/\1/')
@@ -65,11 +65,12 @@ sudo nmcli connection add \
   wifi.hidden yes \
   wifi.powersave 2 \
   wifi-sec.key-mgmt wpa-psk \
-  wifi-sec.psk "$PSK" \
   connection.autoconnect yes \
   ipv4.method auto \
   ipv6.method auto
 
+sudo -v
+printf 'set wifi-sec.psk %s\nsave\nquit\n' "$PSK" | sudo nmcli connection edit brahma8
 unset PSK
 ```
 
@@ -92,7 +93,7 @@ nmcli connection show
    sudo mv /etc/network/interfaces /etc/network/interfaces.bak
    ls /etc/network/interfaces   # No such file or directory
    ```
-2. Purge `ifupdown`:
+2. Purge `ifupdown` (ensure you have local console or wired Ethernet recovery access in case the Wi-Fi profile fails to authenticate after reboot):
    ```bash
    sudo apt-get purge -y ifupdown
    dpkg -l ifupdown             # un (not installed)
@@ -131,18 +132,19 @@ To ensure the router always sees deterministic identifiers for DHCPv4 and DHCPv6
 * **Host-key-based (`stable` / `stable-uuid`):** Derives IDs from `/var/lib/NetworkManager/secret_key`. Survives NIC swaps, but resets on OS reinstall unless `secret_key` is backed up.
 * **DHCPv6 vs. SLAAC:** `ipv6.dhcp-duid` only applies to stateful DHCPv6; SLAAC routers ignore DUID (use `ipv6.addr-gen-mode` instead).
 
-Apply and verify:
+Apply and verify (setting `wifi.cloned-mac-address permanent` ensures the hardware MAC is used even if a global MAC randomization policy is enabled):
 
 ```bash
 sudo nmcli connection modify "brahma8" \
+  wifi.cloned-mac-address permanent \
   ipv4.dhcp-client-id mac \
   ipv6.dhcp-duid ll \
   ipv6.dhcp-iaid mac
 
-nmcli -f ipv4.dhcp-client-id,ipv6.dhcp-duid,ipv6.dhcp-iaid connection show "brahma8"
+nmcli -f wifi.cloned-mac-address,ipv4.dhcp-client-id,ipv6.dhcp-duid,ipv6.dhcp-iaid connection show "brahma8"
 ```
 
-Reapply the connection (briefly bounces `wlan0`):
+Reapply the connection (bounces `wlan0`, which will typically drop an active SSH session over Wi-Fi and may assign a new DHCP IP; reconnect via `dietpi.home.arpa` or run from a local console):
 
 ```bash
 sudo nmcli connection up "brahma8"
@@ -154,10 +156,10 @@ Inspect the active identifiers transmitted to the router:
 nmcli -f DHCP4,DHCP6 device show wlan0 | grep -iE 'client_id|duid|iaid'
 ```
 
-Observed values on `wlan0`:
+Observed values on this Pi's `wlan0`:
 - `DHCP4.OPTION[2]: dhcp_client_identifier = 01:b8:27:eb:19:35:84`
 - `DHCP6.OPTION[1]: dhcp6_client_id = 00:03:00:01:b8:27:eb:19:35:84`
 - `DHCP6.OPTION[4]: iaid = eb:19:35:84`
 - Active addresses: `192.168.2.121/24` and `2601:646:898b:7502::39f8/128` (`DietPi.home.arpa`)
 
-Use `b8:27:eb:19:35:84` / `01:b8:27:eb:19:35:84` (IPv4) and `00:03:00:01:b8:27:eb:19:35:84` (DHCPv6 DUID) when creating static reservations on the router.
+Use the `dhcp_client_identifier` / MAC and `dhcp6_client_id` (DUID) values printed for your own device (on this Pi: `b8:27:eb:19:35:84` / `01:b8:27:eb:19:35:84` for IPv4 and `00:03:00:01:b8:27:eb:19:35:84` for DHCPv6) when creating static reservations on the router.
