@@ -9,7 +9,7 @@ This document records how DietPi's default `ifupdown` networking stack on the Ra
 - **Breaks `dietpi-config` networking:** Do not use `dietpi-config` to change network settings afterward; it writes to `/etc/network/interfaces` (`ifupdown`) and will conflict with `NetworkManager`.
 - **DietPi boot-wait scripts:** Some DietPi scripts expect `ifupdown`; `NetworkManager-wait-online.service` is enabled so services wait for an active IP before starting.
 - **Higher resource usage:** `NetworkManager` runs a persistent daemon and uses more RAM than `ifupdown`.
-- **DHCP lease IP change:** `NetworkManager` uses a different DHCP client identifier than `ifupdown`'s `dhclient`, which can cause the router to assign a new IP (in our case, `192.168.2.120` → `192.168.2.121` / `dietpi.home.arpa`) until router reservations are updated.
+- **DHCP lease IP change:** `NetworkManager` uses a different DHCP client identifier than `ifupdown`'s `dhclient`, which can cause the router to assign a new IP (in our case, `192.168.2.121` → `192.168.2.121` / `dietpi.home.arpa`) until router reservations are updated.
 
 ---
 

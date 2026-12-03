@@ -11,7 +11,7 @@
 
 Even when the UI render loop maintains a steady **60 FPS** (`16.75 ms` median frame interval) on the Raspberry Pi 3, horizontal marquee scrolling (`MarqueeText` in [`services/core/ui/now_playing.slint`](../services/core/ui/now_playing.slint)) visually appears **jerky / non-smooth** on the physical display.
 
-Empirical profiling and kernel/framebuffer hardware probing on the live Raspberry Pi (`192.168.2.120`) established four root causes:
+Empirical profiling and kernel/framebuffer hardware probing on the live Raspberry Pi (`192.168.2.121`) established four root causes:
 
 1. **Uncached Video RAM Read-Modify-Write Penalty (Partially Mitigated):**
    Slint's `render_by_line` was previously given a slice directly into the `mmap`'d `/dev/fb0` DMA/device memory. Because `/dev/fb0` is mapped as uncached/write-combining memory, alpha-blending anti-aliased font glyphs directly against the destination slice caused slow read-modify-write bus transactions (`12.0 ms` per frame for a tiny `484×68` dirty rectangle). Buffering each scanline in a cached RAM row before copying write-only to `mmap` reduced render time from **`12.0 ms` to `8.3 ms`**.
@@ -24,7 +24,7 @@ Empirical profiling and kernel/framebuffer hardware probing on the live Raspberr
 
 ---
 
-## 2. Empirical Measurements on Live Hardware (`root@192.168.2.120`)
+## 2. Empirical Measurements on Live Hardware (`root@192.168.2.121`)
 
 ### 2.1 Dirty Region Analysis
 Instrumenting `renderer.render_by_line(...)` inside [`services/core/src/ui/framebuffer.rs`](../services/core/src/ui/framebuffer.rs) during active marquee scrolling (`core --screen shell --theme peppy --preview 8`) confirmed that Slint's partial-rendering tracker (`RepaintBufferType::ReusedBuffer`) **is working properly** and only redraws the marquee text bounding box:
@@ -165,7 +165,7 @@ In [`services/core/src/ui/shell.rs`](../services/core/src/ui/shell.rs) (`apply_p
     2. `cargo clippy --manifest-path services/core/Cargo.toml --all-targets --target x86_64-unknown-linux-gnu -- -D warnings`
     3. `cargo llvm-cov --manifest-path services/core/Cargo.toml --target x86_64-unknown-linux-gnu --fail-under-lines 90 --fail-under-functions 90`
     4. `cargo build --config services/core/.cargo/config.toml --manifest-path services/core/Cargo.toml --target aarch64-unknown-linux-gnu --release --bins`
-- [ ] **Step 5 (Deploy & verify on Pi `root@192.168.2.120`):**
+- [ ] **Step 5 (Deploy & verify on Pi `root@192.168.2.121`):**
   - Copy `core` to `/usr/local/bin/core` (when requested by user) or test via `/tmp/core` and verify smooth, tear-free marquee scrolling on the physical screen.
 
 ---

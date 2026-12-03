@@ -307,7 +307,7 @@ end-to-end (already the merged architecture in #53).
 
 ## 6.1 Phase 0 — Ground-Truth Results (live on the Pi, 2026-11-11)
 
-All findings below were verified on the live appliance (`root@192.168.2.120`)
+All findings below were verified on the live appliance (`root@192.168.2.121`)
 with the `hifiberry-dac` overlay active. This section is the authoritative
 register/hardware model for Phase 2 and supersedes any conflicting statements
 above.

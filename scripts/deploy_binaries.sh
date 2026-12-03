@@ -3,7 +3,7 @@
 # deploy_binaries.sh - Deploy release-built binaries to the Raspberry Pi 3.
 #
 # Copies binaries built for aarch64-unknown-linux-gnu from the local release
-# build output to /usr/local/bin on the target host (root@192.168.2.120),
+# build output to /usr/local/bin on the target host (root@192.168.2.121),
 # verifying sha256 integrity on both ends and setting executable permissions.
 #
 # Usage:
@@ -16,7 +16,7 @@
 
 set -euo pipefail
 
-REMOTE_HOST="root@192.168.2.120"
+REMOTE_HOST="root@192.168.2.121"
 REMOTE_DIR="/usr/local/bin"
 REMOTE_TMP="/tmp"
 TARGET_TRIPLE="aarch64-unknown-linux-gnu"

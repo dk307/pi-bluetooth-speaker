@@ -15,7 +15,7 @@ Every drop correlates 1:1 with a USB command timeout on the Realtek dongle — t
 | Item | Value |
 |---|---|
 | Host | Raspberry Pi 3 Model B, DietPi/Debian, kernel `6.18.39+rpt-rpi-v8` |
-| SSH | `root@192.168.2.120` (non-destructive rule applies to all probing) |
+| SSH | `root@192.168.2.121` (non-destructive rule applies to all probing) |
 | Dongle | TP-Link UB500, `2357:0604`, USB dev `004` behind LAN9514 hub (port `1-1.3`, full-speed, dwc_otg) |
 | Firmware | `/lib/firmware/updates/rtl_bt/rtl8761bu_fw.bin`, **md5 `6c3729e7…`, 43,340 B, v0xddd5c761 — byte-identical to latest official TP-Link/Realtek release** |
 | btusb | `enable_autosuspend=N`; kernel param `usbcore.autosuspend=2` |

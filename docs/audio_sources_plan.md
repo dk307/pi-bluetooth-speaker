@@ -6,7 +6,7 @@
 > 2. **Volume ownership:** `audio-manager` remains the sole amplifier volume owner; bidirectional `rmpd` ↔ `audio-manager` volume sync (gated on `ActiveSource == "rmpd"`) is planned for **Phase 2** alongside `bt-manager`'s `ActiveSource`-gated volume sync.
 > 3. **Reboot persistence:** Persist `last_source`, `pinned_source`, and `auto_switch_policy` atomically to `/var/lib/speaker/source-state.json` and restore `last_source` on boot.
 
-## 0. Phase 0 Live Verification Results (Pi `192.168.2.120`, 2026-11-26)
+## 0. Phase 0 Live Verification Results (Pi `192.168.2.121`, 2026-11-26)
 
 All checks ran non-destructively and restored original Pi state (`hw:Loopback,1,0`, `48000 Hz`, `Paused`):
 
@@ -218,7 +218,7 @@ Export `/org/speaker/sources` implementing `org.speaker.AudioSources1` on `org.s
 
 | Phase | Scope | Verification Gate |
 |---|---|---|
-| **Phase 0 (Live Spike)** | Non-destructive check on Pi (`192.168.2.120`): verify `snd-aloop` subdevice 1 (`hw:Loopback,0,1` ↔ `1,1`) events while CamillaDSP captures `1,0`; verify CamillaDSP `SetConfigJson` switches `capture.device` live; verify `pause 1` over `127.0.0.1:6600`; verify `rmpd` `mixer_type` options. | Documented live results before coding. |
+| **Phase 0 (Live Spike)** | Non-destructive check on Pi (`192.168.2.121`): verify `snd-aloop` subdevice 1 (`hw:Loopback,0,1` ↔ `1,1`) events while CamillaDSP captures `1,0`; verify CamillaDSP `SetConfigJson` switches `capture.device` live; verify `pause 1` over `127.0.0.1:6600`; verify `rmpd` `mixer_type` options. | Documented live results before coding. |
 | **Phase 1 (`crates/mpd` + `audio-manager` PR)** | Add `crates/mpd` (`speaker-mpd` wrapping `mpd_client` with `MpdDevice::new_mocked()`, TCP tests, and `MpdEventStream`), implement `services/audio-manager/src/sources/` (`registry`, `arbiter`, `state_file`, `control`, `dbus_sources`) + generalize `rate_watch.rs` to multi-subdevice + `capture.device` routing, wire into `main.rs`, update `Config`, and add host integration tests under `services/audio-manager/tests/`. | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo llvm-cov ≥ 85%` (target 90%+), `aarch64` release build. |
 | **Phase 2 (System + `bt-manager` + `rmpd` Volume Sync PR)** | Update `baseline/etc/asound.conf`, `bluealsa-aplay.service`, `org.speaker.AudioManager.conf`, and `rmpd.toml` template. Add `PauseActive()` + `ActiveSource`-gated `volume_sync` to `bt-manager`. Add `ActiveSource`-gated `rmpd` volume sync. Live handover & volume-isolation verification on Pi. | All CI gates + live hardware verification on Pi. |
 | **Phase 3 (UI & Future Sources)** | `screen-manager` source switcher + MPD Now Playing UI; add future sources (`airplay`, `spotify`, `line_in`) via config + ALSA subdevice entry. | Separate focused PRs. |

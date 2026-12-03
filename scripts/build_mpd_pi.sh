@@ -27,13 +27,13 @@
 #   scripts/build_mpd_pi.sh --all --i-have-approval
 #
 # Environment overrides:
-#   REMOTE_HOST (default: root@192.168.2.120)
+#   REMOTE_HOST (default: root@192.168.2.121)
 #   BUILD_DIR   (default: /tmp/mpd-build-pi)
 #   FORCE       (default: 0; set 1 to re-download sysroot .debs)
 
 set -euo pipefail
 
-REMOTE_HOST="${REMOTE_HOST:-root@192.168.2.120}"
+REMOTE_HOST="${REMOTE_HOST:-root@192.168.2.121}"
 BUILD_DIR="${BUILD_DIR:-/tmp/mpd-build-pi}"
 SYSROOT="${BUILD_DIR}/sysroot"
 DEB_DIR="${BUILD_DIR}/debs"
