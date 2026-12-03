@@ -919,28 +919,28 @@ async fn source_manager_handles_corrupt_state_pause_errors_and_reconcile_timer()
     .unwrap();
 
     // Activate Bluetooth via bt-manager's ActiveDevice signal (the raw loopback
-    // edge above only seeds state; it must not activate BT).
+    // edge above only seeds state; it must not activate BT). Wait for the
+    // command reply so handle_command (including state_file.save) completes and
+    // SourceManager::run has re-entered select! with its 2s reconcile sleep
+    // armed before we pause Tokio's clock.
+    let (rep_tx, rep_rx) = tokio::sync::oneshot::channel();
     cmd_tx
-        .send(SourceCommand::fire_and_forget(
-            SourceCommandKind::BluetoothActiveDevice(true),
-        ))
+        .send(SourceCommand {
+            kind: SourceCommandKind::BluetoothActiveDevice(true),
+            reply: Some(rep_tx),
+        })
         .await
         .unwrap();
-
-    // Wait for initial DSP push for Bluetooth (subdevice 0).
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if dsp_mock
-                .last_set_config_json()
-                .is_some_and(|j| j.contains("hw:Loopback,1,0"))
-            {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), rep_rx)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        dsp_mock
+            .last_set_config_json()
+            .is_some_and(|j| j.contains("hw:Loopback,1,0"))
+    );
 
     // Simulate CamillaDSP restarting onto wrong capture_device and let the 2s reconcile timer fire
     let before_uploads = dsp_mock.set_config_json_calls();
@@ -954,7 +954,7 @@ async fn source_manager_handles_corrupt_state_pause_errors_and_reconcile_timer()
     tokio::time::advance(Duration::from_secs(3)).await;
     tokio::time::resume();
 
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if dsp_mock.set_config_json_calls() > before_uploads
                 && let Some(j) = dsp_mock.last_set_config_json()
