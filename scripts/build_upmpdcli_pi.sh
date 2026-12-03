@@ -31,7 +31,7 @@
 #   scripts/build_upmpdcli_pi.sh --all --i-have-approval --plugins radio-browser,radio-paradise
 #
 # Environment overrides:
-#   REMOTE_HOST (default: root@192.168.2.121)
+#   REMOTE_HOST (default: root@<PI_IP>)
 #   BUILD_DIR   (default: /tmp/upmpdcli-build-pi)
 #   FORCE       (default: 0; set 1 to re-download sysroot .debs and sources)
 #   PLUGINS     (comma-separated subset of: tidal,qobuz,subsonic,radio-browser,
@@ -40,7 +40,7 @@
 
 set -euo pipefail
 
-REMOTE_HOST="${REMOTE_HOST:-root@192.168.2.121}"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pi_host.sh"
 BUILD_DIR="${BUILD_DIR:-/tmp/upmpdcli-build-pi}"
 SYSROOT="${BUILD_DIR}/sysroot"
 DEB_DIR="${BUILD_DIR}/debs"

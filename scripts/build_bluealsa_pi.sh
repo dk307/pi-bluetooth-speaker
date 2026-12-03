@@ -27,11 +27,11 @@
 # unless --phase apply --i-have-approval is given.
 #
 # Environment overrides:
-#   REMOTE_HOST (default: root@192.168.2.121)
+#   REMOTE_HOST (default: root@<PI_IP>)
 
 set -euo pipefail
 
-REMOTE_HOST="${REMOTE_HOST:-root@192.168.2.121}"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pi_host.sh"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 LOCK_FILE="${SCRIPT_DIR}/codecs/versions.lock"
