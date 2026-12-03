@@ -30,6 +30,7 @@ This directory contains the system audit reports, architectural specifications, 
 | [smooth_scrolling_investigation.md](smooth_scrolling_investigation.md) | Markdown | Investigation into smooth scrolling and touch responsiveness in Slint on Pi 3. |
 | [cpu_optimization_options.md](cpu_optimization_options.md) | Markdown | CPU optimization options for Cortex-A53 (`screen-manager`, DSP, and rendering). |
 | [bluetooh_disconnect_issues.md](bluetooh_disconnect_issues.md) | Markdown | **Bluetooth Disconnect Investigation:** Root-cause analysis of RTL8761BU `command tx timeout` wedges under 60 fps visualizer load on 64-bit Pi 3 (`dwc_otg_sim-fiq` split-transaction contention) and verification of `coherent_pool=4M dwc_otg.fiq_enable=0 dwc_otg.fiq_fsm_enable=0`. |
+| [networkmanager_setup.md](networkmanager_setup.md) | Markdown | **NetworkManager Migration & Stable DHCP:** Step-by-step guide for replacing DietPi `ifupdown` with `NetworkManager` over Wi-Fi SSH without losing connectivity, plus MAC-based `ipv4.dhcp-client-id`, `ipv6.dhcp-duid`, and `ipv6.dhcp-iaid` configuration. |
 | [releasing.md](releasing.md) | Markdown | Versioning, conventional commits, `release-plz` automation, and tag release workflow. |
 | [pr20_leftovers_refactor_plan.md](pr20_leftovers_refactor_plan.md) | Markdown | Follow-up refactoring notes from PR #20. |
 | [pr21_next_pr_findings.md](pr21_next_pr_findings.md) | Markdown | Review findings and action items carried forward from PR #21. |
