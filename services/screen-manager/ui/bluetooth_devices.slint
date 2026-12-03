@@ -10,6 +10,7 @@
 // deprecated animation-tick perpetual driver must never appear here.
 
 import { FilledButton, IconButton, OutlineButton, OutlineIconButton, TonalButton, TonalIconButton, MaterialPalette, MaterialStyleMetrics, MaterialText, MaterialTypography, TouchScale } from "@material/material.slint";
+import { ExpressiveListRow, ListRowMetrics, ThinScrollBar } from "list_row.slint";
 import { OverlayAppBar, ScreenAppBar } from "screen_app_bar.slint";
 
 // One row of the paired/active device list or of the discovery list.
@@ -27,13 +28,7 @@ export struct BtDeviceRow {
 
 // TouchScale-responsive design tokens for the 800x480 appliance panel.
 global BtMetrics {
-    out property <length> card_radius: 20px * TouchScale.widget_scale;
-    out property <length> card_gap: MaterialStyleMetrics.spacing_12;
-    out property <length> card_height: 88px * TouchScale.clamped_font_scale;
-    out property <length> list_padding_h: MaterialStyleMetrics.padding_24;
-    out property <length> scrollbar_width: 4px;
-    out property <length> scrollbar_margin: MaterialStyleMetrics.spacing_8;
-    out property <length> cue_height: 32px * TouchScale.widget_scale;
+    out property <length> list_padding_h: ListRowMetrics.list_padding_h;
     out property <length> pill_height: MaterialStyleMetrics.size_48;
 }
 
@@ -91,48 +86,6 @@ component BtProgressRing inherits Rectangle {
     }
 }
 
-// 4px auto-hiding scrollbar thumb (spec: 4px wide, 8px right margin, hides after
-// 1500ms). Non-interactive: scrolling happens through the Flickable.
-component BtThinScrollBar inherits Rectangle {
-    in property <float> value: 0; // scrolled distance (>= 0)
-    in property <float> maximum: 0; // total scrollable distance
-    in property <float> page: 0; // viewport height
-
-    background: transparent;
-    visible: root.maximum > 0;
-
-    hide_timer := Timer {
-        interval: 1500ms;
-        triggered => {
-            hide_timer.running = false;
-        }
-    }
-
-    changed value => {
-        // Restart on every scroll event so the thumb hides 1500 ms after the
-        // LAST movement; skipping while running would fade the thumb mid-flick
-        // on a long list.
-        hide_timer.running = false;
-        hide_timer.running = true;
-    }
-
-    Rectangle {
-        width: parent.width;
-        height: root.maximum > 0 && root.page > 0 ?
-            Math.max(24px, parent.height * root.page / (root.maximum + root.page)) :
-            parent.height;
-        y: (parent.height - self.height) * (root.maximum > 0 ?
-            Math.min(1.0, Math.max(0.0, root.value / root.maximum)) :
-            0.0);
-        border-radius: self.width / 2;
-        background: MaterialPalette.on_surface_variant;
-        opacity: hide_timer.running ? 0.6 : 0.0;
-        animate opacity {
-            duration: 150ms;
-        }
-    }
-}
-
 // Error-tinted destructive pill matching `BaseButton` TouchScale sizing.
 component BtDestructivePill inherits Rectangle {
     in property <string> text;
@@ -170,20 +123,14 @@ component BtDestructivePill inherits Rectangle {
     }
 }
 
-// 88px device row. Background distinguishes the active (connected) card; the
-// action pill follows audit A7 (Outlined=Disconnect, Tonal=Make Active/Connect,
-// Filled=Pair); discovery rows never render the trash control (user decision).
-component BtDeviceCard inherits Rectangle {
+// Device row built on the shared `ExpressiveListRow`.
+component BtDeviceCard inherits ExpressiveListRow {
     in property <BtDeviceRow> device;
     in property <bool> from_discovery: false;
     in property <bool> pending: false;
     in property <int> anim_frame: 0;
     callback activate();
     callback remove();
-
-    height: BtMetrics.card_height;
-    border-radius: BtMetrics.card_radius;
-    background: root.device.connected ? MaterialPalette.secondary_container : MaterialPalette.surface_container;
 
     function icon_source() -> image {
         (
@@ -195,122 +142,93 @@ component BtDeviceCard inherits Rectangle {
         )
     }
 
-    HorizontalLayout {
-        padding-left: MaterialStyleMetrics.padding_16;
-        padding-right: MaterialStyleMetrics.padding_16;
-        spacing: MaterialStyleMetrics.spacing_12;
-        cross-axis-alignment: center;
+    title: root.device.name;
+    subtitle: root.device.subtitle;
+    active: root.device.connected;
+    clickable: false;
+    leading_icon: root.icon_source();
 
-        Image {
-            source: root.icon_source();
-            colorize: root.device.connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
-            width: 32px * TouchScale.clamped_font_scale;
-            height: 32px * TouchScale.clamped_font_scale;
+    // Fixed-width aligned status icon slot: Active (speaker/audio),
+    // Connected (check), or spacer for Paired/Available so trailing
+    // action buttons align vertically across every row.
+    Rectangle {
+        width: 32px * TouchScale.clamped_font_scale;
+        height: 32px * TouchScale.clamped_font_scale;
+        background: transparent;
+
+        if root.device.status == "Active" : Image {
+            source: @image-url("../../../assets/icons/volume-up.svg");
+            colorize: MaterialPalette.primary;
+            width: 24px * TouchScale.clamped_font_scale;
+            height: 24px * TouchScale.clamped_font_scale;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
         }
 
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 2px;
-            MaterialText {
-                text: root.device.name;
-                style: MaterialTypography.headline_small;
-                color: root.device.connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
-                overflow: elide;
-                wrap: no-wrap;
-            }
-            MaterialText {
-                text: root.device.subtitle;
-                style: MaterialTypography.body_large;
-                color: root.device.connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
-                opacity: 0.85;
-                overflow: elide;
-                wrap: no-wrap;
-            }
+        if root.device.status == "Connected" : Image {
+            source: @image-url("material/ui/icons/check.svg");
+            colorize: MaterialPalette.on_secondary_container;
+            width: 22px * TouchScale.clamped_font_scale;
+            height: 22px * TouchScale.clamped_font_scale;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
         }
+    }
 
-        // Fixed-width aligned status icon slot: Active (speaker/audio),
-        // Connected (check), or spacer for Paired/Available so trailing
-        // action buttons align vertically across every row.
-        Rectangle {
-            width: 32px * TouchScale.clamped_font_scale;
-            height: 32px * TouchScale.clamped_font_scale;
-            background: transparent;
-
-            if root.device.status == "Active" : Image {
-                source: @image-url("../../../assets/icons/volume-up.svg");
-                colorize: MaterialPalette.primary;
-                width: 24px * TouchScale.clamped_font_scale;
-                height: 24px * TouchScale.clamped_font_scale;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-            }
-
-            if root.device.status == "Connected" : Image {
-                source: @image-url("material/ui/icons/check.svg");
-                colorize: MaterialPalette.on_secondary_container;
-                width: 22px * TouchScale.clamped_font_scale;
-                height: 22px * TouchScale.clamped_font_scale;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-            }
+    // In-progress feedback while Connect/Disconnect is executing over RF.
+    if root.pending : Rectangle {
+        width: MaterialStyleMetrics.size_40;
+        height: MaterialStyleMetrics.size_40;
+        background: transparent;
+        BtProgressRing {
+            width: MaterialStyleMetrics.icon_size_24;
+            height: MaterialStyleMetrics.icon_size_24;
+            stroke_width: MaterialStyleMetrics.size_3;
+            frame: root.anim_frame;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
         }
+    }
 
-        // In-progress feedback while Connect/Disconnect is executing over RF.
-        if root.pending : Rectangle {
-            width: MaterialStyleMetrics.size_40;
-            height: MaterialStyleMetrics.size_40;
-            background: transparent;
-            BtProgressRing {
-                width: MaterialStyleMetrics.icon_size_24;
-                height: MaterialStyleMetrics.icon_size_24;
-                stroke_width: MaterialStyleMetrics.size_3;
-                frame: root.anim_frame;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-            }
+    // Pair: unpaired discovery rows (phone-style flow).
+    if !root.pending && root.from_discovery && !root.device.paired : FilledButton {
+        text: "Pair";
+        width: self.preferred-width;
+        clicked => {
+            root.activate();
         }
+    }
 
-        // Pair: unpaired discovery rows (phone-style flow).
-        if !root.pending && root.from_discovery && !root.device.paired : FilledButton {
-            text: "Pair";
-            width: self.preferred-width;
-            clicked => {
-                root.activate();
-            }
+    // Disconnect: connected rows (paired list or discovery).
+    if !root.pending && root.device.connected : OutlineIconButton {
+        icon: @image-url("../../../assets/icons/close.svg");
+        tooltip: "Disconnect";
+        clicked => {
+            root.activate();
         }
+    }
 
-        // Disconnect: connected rows (paired list or discovery).
-        if !root.pending && root.device.connected : OutlineIconButton {
-            icon: @image-url("../../../assets/icons/close.svg");
-            tooltip: "Disconnect";
-            clicked => {
-                root.activate();
-            }
+    // Connect: not connected, and not an unpaired discovery row.
+    if !root.pending && !root.device.connected && !(root.from_discovery && !root.device.paired) : TonalIconButton {
+        icon: @image-url("../../../assets/icons/bluetooth.svg");
+        tooltip: "Connect";
+        clicked => {
+            root.activate();
         }
+    }
 
-        // Connect: not connected, and not an unpaired discovery row.
-        if !root.pending && !root.device.connected && !(root.from_discovery && !root.device.paired) : TonalIconButton {
-            icon: @image-url("../../../assets/icons/bluetooth.svg");
-            tooltip: "Connect";
-            clicked => {
-                root.activate();
-            }
-        }
-
-        if !root.from_discovery : IconButton {
-            icon: @image-url("../../../assets/icons/delete.svg");
-            tooltip: "Forget";
-            clicked => {
-                root.remove();
-            }
+    if !root.from_discovery : IconButton {
+        icon: @image-url("../../../assets/icons/delete.svg");
+        tooltip: "Forget";
+        clicked => {
+            root.remove();
         }
     }
 }
 
-// Scrollable card list (392px viewport). The bottom fade cue renders only when
-// content actually overflows (audit A1/A13) and the scrollbar thumb renders
-// above the cue (audit A10). Modal dialog disables panning via `interactive`.
+// Scrollable card list. The bottom fade cue renders only when content actually
+// overflows (audit A1/A13) and the scrollbar thumb renders above the cue
+// (audit A10). Modal dialog disables panning via `interactive`.
 component BtDevicesList inherits Rectangle {
     in property <[BtDeviceRow]> rows;
     in property <bool> from_discovery: false;
@@ -326,47 +244,32 @@ component BtDevicesList inherits Rectangle {
     min-height: 0px;
     clip: true;
 
-    // Explicit content height: for-loop children do not auto-size their
-    // container; include top/bottom list padding so the last card scrolls above
-    // the bottom fade cue.
-    function content_height() -> length {
-        root.rows.length > 0
-            ? (MaterialStyleMetrics.padding_8
-                + BtMetrics.card_height * root.rows.length
-                + BtMetrics.card_gap * (root.rows.length - 1)
-                + MaterialStyleMetrics.padding_16)
-            : 0px
-    }
-
     flick := Flickable {
-        width: parent.width - BtMetrics.scrollbar_width - BtMetrics.scrollbar_margin;
+        width: parent.width - ListRowMetrics.scrollbar_width - ListRowMetrics.scrollbar_margin;
         height: parent.height;
-        interactive: !root.delete_open;
+        interactive: !root.delete_open && self.content-height > self.height;
         mouse-drag-pan-enabled: true;
         content-width: self.width;
-        content-height: root.content_height();
+        content-height: list_col.min-height;
 
-        content_rect := Rectangle {
+        list_col := VerticalLayout {
             width: flick.width;
-            height: flick.content_height;
-            VerticalLayout {
-                alignment: start;
-                spacing: BtMetrics.card_gap;
-                padding-top: MaterialStyleMetrics.padding_8;
-                padding-bottom: MaterialStyleMetrics.padding_16;
-                padding-left: BtMetrics.list_padding_h;
-                padding-right: BtMetrics.list_padding_h;
-                for row[i] in root.rows : BtDeviceCard {
-                    device: row;
-                    from_discovery: root.from_discovery;
-                    pending: root.pending_address != "" && row.address == root.pending_address;
-                    anim_frame: root.anim_frame;
-                    activate => {
-                        root.action(i, root.from_discovery);
-                    }
-                    remove => {
-                        root.remove(i);
-                    }
+            alignment: start;
+            spacing: ListRowMetrics.row_gap;
+            padding-top: MaterialStyleMetrics.padding_8;
+            padding-bottom: MaterialStyleMetrics.padding_16;
+            padding-left: ListRowMetrics.list_padding_h;
+            padding-right: ListRowMetrics.list_padding_h;
+            for row[i] in root.rows : BtDeviceCard {
+                device: row;
+                from_discovery: root.from_discovery;
+                pending: root.pending_address != "" && row.address == root.pending_address;
+                anim_frame: root.anim_frame;
+                activate => {
+                    root.action(i, root.from_discovery);
+                }
+                remove => {
+                    root.remove(i);
                 }
             }
         }
@@ -399,18 +302,18 @@ component BtDevicesList inherits Rectangle {
     // Overflow fade cue: surface 100% at top fading to 0% at the bottom edge.
     Rectangle {
         x: 0;
-        y: parent.height - BtMetrics.cue_height;
+        y: parent.height - ListRowMetrics.cue_height;
         width: parent.width;
-        height: BtMetrics.cue_height;
+        height: ListRowMetrics.cue_height;
         background: @linear-gradient(180deg, MaterialPalette.surface 0%, transparent 100%);
         visible: flick.content_height > flick.height;
     }
 
     // Rendered after the cue so the thumb stays above the fade (audit A10).
-    BtThinScrollBar {
-        x: parent.width - self.width - BtMetrics.scrollbar_margin;
+    ThinScrollBar {
+        x: parent.width - self.width - ListRowMetrics.scrollbar_margin;
         y: 0;
-        width: BtMetrics.scrollbar_width;
+        width: ListRowMetrics.scrollbar_width;
         height: parent.height;
         value: -flick.content_y / 1px;
         maximum: Math.max(0px, flick.content_height - flick.height) / 1px;

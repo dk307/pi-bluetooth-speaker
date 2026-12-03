@@ -2,10 +2,9 @@ import {
     FilledButton,
     MaterialPalette,
     MaterialStyleMetrics,
-    StateLayerArea,
     TouchScale,
 } from "@material/material.slint";
-import { SourceActionButton } from "source_action_button.slint";
+import { ExpressiveListRow, ListRowMetrics, RowActionButton } from "list_row.slint";
 
 export struct SourceRowItem {
     id: string,
@@ -65,109 +64,42 @@ export component SourceSwitcherOverlay inherits Rectangle {
             }
 
             VerticalLayout {
-                spacing: 10px;
+                spacing: ListRowMetrics.row_gap;
 
-                for src in root.sources : Rectangle {
-                    height: 64px * TouchScale.widget_scale;
-                    border-radius: MaterialStyleMetrics.border_radius_16;
-                    background: src.is_active ? MaterialPalette.secondary_container : MaterialPalette.surface;
-                    border-width: 1px;
-                    border-color: src.is_active ? MaterialPalette.primary : MaterialPalette.outline_variant;
+                for src in root.sources : ExpressiveListRow {
+                    title: src.display_name;
+                    subtitle: src.state == "streaming" && src.sample_rate_hz > 0
+                        ? "Streaming • " + Math.round(src.sample_rate_hz / 1000) + " kHz"
+                        : (src.state == "streaming" ? "Streaming" : "Idle");
+                    active: src.is_active;
+                    show_active_dot: true;
+                    leading_icon: src.id == "bluetooth"
+                        ? @image-url("../../../assets/icons/bluetooth.svg")
+                        : @image-url("../../../assets/icons/music-note.svg");
+                    clicked => {
+                        root.select_source(src.id);
+                    }
 
-                    // Row-wide press target sits BEHIND the content so the trailing
-                    // action buttons receive their own taps while taps on the
-                    // labels/icons still select the source.
-                    StateLayerArea {
-                        color: MaterialPalette.primary;
-                        border_radius: MaterialStyleMetrics.border_radius_16;
-                        clicked => {
-                            root.select_source(src.id);
+                    // Same MPD playlist launch control as Now Playing.
+                    if src.id == "rmpd" : VerticalLayout {
+                        alignment: center;
+                        RowActionButton {
+                            icon: @image-url("../../../assets/icons/radio.svg");
+                            tooltip: "Playlists";
+                            clicked => { root.open_playlist_browser(); }
                         }
                     }
 
-                    HorizontalLayout {
-                        padding-left: MaterialStyleMetrics.padding_16;
-                        padding-right: MaterialStyleMetrics.padding_16;
-                        spacing: 12px;
-                        alignment: space-between;
-
-                        HorizontalLayout {
-                            spacing: 12px;
-                            alignment: start;
-
-                            VerticalLayout {
-                                alignment: center;
-                                Image {
-                                    width: 24px * TouchScale.widget_scale;
-                                    height: 24px * TouchScale.widget_scale;
-                                    source: src.id == "bluetooth"
-                                        ? @image-url("../../../assets/icons/bluetooth.svg")
-                                        : @image-url("../../../assets/icons/music-note.svg");
-                                    colorize: src.is_active ? MaterialPalette.primary : MaterialPalette.on_surface_variant;
-                                    image-fit: contain;
-                                }
-                            }
-
-                            VerticalLayout {
-                                alignment: center;
-                                spacing: 2px;
-
-                                Text {
-                                    text: src.display_name;
-                                    color: src.is_active ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
-                                    font-size: 18px * TouchScale.clamped_font_scale;
-                                    font-weight: 700;
-                                }
-
-                                Text {
-                                    text: src.state == "streaming" && src.sample_rate_hz > 0
-                                        ? "Streaming • " + Math.round(src.sample_rate_hz / 1000) + " kHz"
-                                        : (src.state == "streaming" ? "Streaming" : "Idle");
-                                    color: src.is_active ? MaterialPalette.primary : MaterialPalette.on_surface_variant;
-                                    font-size: 13px * TouchScale.clamped_font_scale;
-                                    font-weight: 600;
-                                }
-                            }
-                        }
-
-                        // Trailing actions: the active-state dot stays to the left
-                        // of the row's action button (geometry is layout-driven).
-                        HorizontalLayout {
-                            alignment: end;
-                            spacing: 12px;
-
-                            if src.is_active : VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 10px;
-                                    height: 10px;
-                                    border-radius: 5px;
-                                    background: MaterialPalette.primary;
-                                }
-                            }
-
-                            // Same MPD playlist launch control as Now Playing.
-                            if src.id == "rmpd" : VerticalLayout {
-                                alignment: center;
-                                SourceActionButton {
-                                    icon: @image-url("../../../assets/icons/radio.svg");
-                                    tooltip: "Playlists";
-                                    clicked => { root.open_playlist_browser(); }
-                                }
-                            }
-
-                            // The former footer "Bluetooth Devices" action, moved
-                            // into the row it belongs to using the same pattern.
-                            // Dismissal is handled by the parent callback in appwindow.slint
-                            // (matching the MPD playlist button path).
-                            if src.id == "bluetooth" : VerticalLayout {
-                                alignment: center;
-                                SourceActionButton {
-                                    icon: @image-url("../../../assets/icons/bluetooth-device.svg");
-                                    tooltip: "Bluetooth Devices";
-                                    clicked => { root.open_bluetooth_devices(); }
-                                }
-                            }
+                    // The former footer "Bluetooth Devices" action, moved
+                    // into the row it belongs to using the same pattern.
+                    // Dismissal is handled by the parent callback in appwindow.slint
+                    // (matching the MPD playlist button path).
+                    if src.id == "bluetooth" : VerticalLayout {
+                        alignment: center;
+                        RowActionButton {
+                            icon: @image-url("../../../assets/icons/bluetooth-device.svg");
+                            tooltip: "Bluetooth Devices";
+                            clicked => { root.open_bluetooth_devices(); }
                         }
                     }
                 }

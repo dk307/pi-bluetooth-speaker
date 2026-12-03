@@ -13,12 +13,12 @@ import {
     MaterialTypography,
     OutlineButton,
     SegmentedButton,
-    StateLayer,
     TextButton,
     TextField,
     TonalButton,
     TouchScale,
 } from "@material/material.slint";
+import { ExpressiveListRow, ListRowMetrics, ThinScrollBar } from "list_row.slint";
 import { OverlayAppBar } from "screen_app_bar.slint";
 
 // One row in the Wi-Fi network list. `ssid` keys actions in Rust.
@@ -34,45 +34,7 @@ export struct WifiNetworkRow {
 }
 
 global NetMetrics {
-    out property <length> card_radius: 16px * TouchScale.widget_scale;
-    out property <length> row_height: 58px * TouchScale.clamped_font_scale;
-    out property <length> list_padding_h: MaterialStyleMetrics.padding_20;
-    out property <length> scrollbar_width: 4px;
-}
-
-component NetThinScrollBar inherits Rectangle {
-    in property <float> value: 0;
-    in property <float> maximum: 0;
-    in property <float> page: 0;
-
-    background: transparent;
-    visible: root.maximum > 0;
-
-    hide_timer := Timer {
-        interval: 1500ms;
-        triggered => {
-            hide_timer.running = false;
-        }
-    }
-
-    changed value => {
-        hide_timer.running = false;
-        hide_timer.running = true;
-    }
-
-    Rectangle {
-        width: parent.width;
-        height: root.maximum > 0 && root.page > 0
-            ? Math.max(24px, parent.height * root.page / (root.maximum + root.page))
-            : parent.height;
-        y: (parent.height - self.height) * (root.maximum > 0
-            ? Math.min(1.0, Math.max(0.0, root.value / root.maximum))
-            : 0.0);
-        border-radius: self.width / 2;
-        background: MaterialPalette.on_surface_variant;
-        opacity: hide_timer.running ? 0.6 : 0.0;
-        animate opacity { duration: 150ms; }
-    }
+    out property <length> list_padding_h: ListRowMetrics.list_padding_h;
 }
 
 component NetDestructivePill inherits Rectangle {
@@ -107,129 +69,54 @@ component NetDestructivePill inherits Rectangle {
     }
 }
 
-component WifiNetworkCard inherits Rectangle {
+component WifiNetworkCard inherits ExpressiveListRow {
     in property <WifiNetworkRow> item;
     in property <bool> pending: false;
     callback connect_clicked();
     callback ip_clicked();
     callback forget_clicked();
 
-    height: NetMetrics.row_height;
-    border-radius: NetMetrics.card_radius;
-    background: root.item.connected
-        ? MaterialPalette.secondary_container
-        : MaterialPalette.surface_container;
-    border-width: 1px;
-    border-color: root.item.connected ? MaterialPalette.primary : MaterialPalette.outline_variant;
+    title: root.item.ssid;
+    subtitle: root.item.connected
+        ? (root.item.security_label + (root.item.is_static ? " · Static" : " · DHCP") + (root.item.ip4_cidr != "" ? (" · " + root.item.ip4_cidr) : ""))
+        : (root.item.security_label + (root.item.saved ? " · Saved" : ""));
+    active: root.item.connected;
+    clickable: true;
+    enabled: !root.pending;
+    leading_icon: @image-url("../../../assets/icons/wifi.svg");
+    leading_caption: root.item.signal_strength + "%";
+    clicked => { root.connect_clicked(); }
 
-    StateLayer {
-        width: 100%;
-        height: 100%;
-        border_radius: parent.border-radius;
-        background: root.item.connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
-        pressed: card_touch.pressed;
-        has_hover: card_touch.has_hover;
+    if root.item.secured : Image {
+        source: @image-url("../../../assets/icons/lock.svg");
+        colorize: root.item.connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
+        width: MaterialStyleMetrics.icon_size_18;
+        height: self.width;
+        image-fit: contain;
     }
 
-    card_touch := TouchArea {
+    // Connected checkmark icon (M3 trailing status indicator)
+    if root.item.connected : Image {
+        source: @image-url("material/ui/icons/check.svg");
+        colorize: MaterialPalette.primary;
+        width: MaterialStyleMetrics.icon_size_24;
+        height: self.width;
+        image-fit: contain;
+    }
+
+    // Configure IP button for saved/connected networks
+    if root.item.saved || root.item.connected : TonalButton {
+        text: "Configure IP";
         enabled: !root.pending;
-        clicked => { root.connect_clicked(); }
+        clicked => { root.ip_clicked(); }
     }
 
-    HorizontalLayout {
-        padding-left: MaterialStyleMetrics.padding_16;
-        padding-right: MaterialStyleMetrics.padding_12;
-        spacing: MaterialStyleMetrics.spacing_12;
-        cross-axis-alignment: center;
-
-        // Signal icon + percentage
-        VerticalLayout {
-            alignment: center;
-            spacing: 2px;
-            width: 36px * TouchScale.widget_scale;
-
-            HorizontalLayout {
-                alignment: center;
-                Image {
-                    source: @image-url("../../../assets/icons/wifi.svg");
-                    colorize: root.item.connected ? MaterialPalette.primary : MaterialPalette.on_surface_variant;
-                    width: MaterialStyleMetrics.icon_size_24;
-                    height: self.width;
-                    image-fit: contain;
-                }
-            }
-
-            MaterialText {
-                text: root.item.signal_strength + "%";
-                style: MaterialTypography.label_small;
-                color: root.item.connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
-                horizontal-alignment: center;
-                wrap: no-wrap;
-            }
-        }
-
-        // SSID + security / IP subtitle
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 2px;
-
-            HorizontalLayout {
-                spacing: MaterialStyleMetrics.spacing_6;
-                alignment: start;
-
-                MaterialText {
-                    text: root.item.ssid;
-                    style: MaterialTypography.title_medium;
-                    color: root.item.connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
-                    overflow: elide;
-                    wrap: no-wrap;
-                }
-
-                if root.item.secured : Image {
-                    source: @image-url("../../../assets/icons/lock.svg");
-                    colorize: root.item.connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
-                    width: MaterialStyleMetrics.icon_size_18;
-                    height: self.width;
-                    y: (parent.height - self.height) / 2;
-                    image-fit: contain;
-                }
-            }
-
-            MaterialText {
-                text: root.item.connected
-                    ? (root.item.security_label + (root.item.is_static ? " · Static" : " · DHCP") + (root.item.ip4_cidr != "" ? (" · " + root.item.ip4_cidr) : ""))
-                    : (root.item.security_label + (root.item.saved ? " · Saved" : ""));
-                style: MaterialTypography.body_small;
-                color: root.item.connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
-                overflow: elide;
-                wrap: no-wrap;
-            }
-        }
-
-        // Connected checkmark icon (M3 trailing status indicator)
-        if root.item.connected : Image {
-            source: @image-url("material/ui/icons/check.svg");
-            colorize: MaterialPalette.primary;
-            width: MaterialStyleMetrics.icon_size_24;
-            height: self.width;
-            image-fit: contain;
-        }
-
-        // Configure IP button for saved/connected networks
-        if root.item.saved || root.item.connected : TonalButton {
-            text: "Configure IP";
-            enabled: !root.pending;
-            clicked => { root.ip_clicked(); }
-        }
-
-        // Forget saved profile button
-        if root.item.saved : IconButton {
-            icon: @image-url("../../../assets/icons/delete.svg");
-            tooltip: "Forget network";
-            enabled: !root.pending;
-            clicked => { root.forget_clicked(); }
-        }
+    // Forget saved profile button
+    if root.item.saved : IconButton {
+        icon: @image-url("../../../assets/icons/delete.svg");
+        tooltip: "Forget network";
+        enabled: !root.pending;
+        clicked => { root.forget_clicked(); }
     }
 }
 
@@ -410,63 +297,26 @@ export component NetworkSettingsScreen inherits Rectangle {
             padding-bottom: MaterialStyleMetrics.padding_12;
             spacing: MaterialStyleMetrics.spacing_8;
 
-            // Ethernet Outlined Card (M3)
-            Rectangle {
-                height: 68px * TouchScale.clamped_font_scale;
-                border-radius: NetMetrics.card_radius;
-                background: root.eth_connected ? MaterialPalette.secondary_container : MaterialPalette.surface_container;
-                border-width: 1px;
-                border-color: root.eth_connected ? MaterialPalette.primary : MaterialPalette.outline_variant;
+            // Ethernet Row (M3 Expressive)
+            ExpressiveListRow {
+                title: root.eth_present
+                    ? ("Wired Ethernet (" + root.eth_interface + ")")
+                    : "Wired Ethernet (Not detected)";
+                subtitle: !root.eth_present
+                    ? "No Ethernet adapter"
+                    : root.eth_connected
+                        ? ("Connected · " + (root.eth_is_static ? "Static" : "DHCP") + (root.eth_ip4_cidr != "" ? (" · " + root.eth_ip4_cidr) : ""))
+                        : "Cable unplugged";
+                active: root.eth_connected;
+                clickable: false;
+                leading_icon: @image-url("../../../assets/icons/ethernet.svg");
 
-                HorizontalLayout {
-                    padding-left: MaterialStyleMetrics.padding_16;
-                    padding-right: MaterialStyleMetrics.padding_12;
-                    spacing: MaterialStyleMetrics.spacing_12;
-
-                    Image {
-                        source: @image-url("../../../assets/icons/ethernet.svg");
-                        colorize: root.eth_connected ? MaterialPalette.primary : MaterialPalette.on_surface_variant;
-                        width: MaterialStyleMetrics.icon_size_24;
-                        height: self.width;
-                        y: (parent.height - self.height) / 2;
-                        image-fit: contain;
-                    }
-
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        spacing: 2px;
-
-                        MaterialText {
-                            text: root.eth_present
-                                ? ("Wired Ethernet (" + root.eth_interface + ")")
-                                : "Wired Ethernet (Not detected)";
-                            style: MaterialTypography.title_medium;
-                            color: root.eth_connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
-                            overflow: elide;
-                            wrap: no-wrap;
-                        }
-
-                        MaterialText {
-                            text: !root.eth_present
-                                ? "No Ethernet adapter"
-                                : root.eth_connected
-                                    ? ("Connected · " + (root.eth_is_static ? "Static" : "DHCP") + (root.eth_ip4_cidr != "" ? (" · " + root.eth_ip4_cidr) : ""))
-                                    : "Cable unplugged";
-                            style: MaterialTypography.body_small;
-                            color: root.eth_connected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
-                            overflow: elide;
-                            wrap: no-wrap;
-                        }
-                    }
-
-                    if root.eth_present : VerticalLayout {
-                        alignment: center;
-                        TonalButton {
-                            text: "Configure IP";
-                            enabled: !root.busy;
-                            clicked => { root.eth_ip_clicked(); }
-                        }
+                if root.eth_present : VerticalLayout {
+                    alignment: center;
+                    TonalButton {
+                        text: "Configure IP";
+                        enabled: !root.busy;
+                        clicked => { root.eth_ip_clicked(); }
                     }
                 }
             }
@@ -532,15 +382,16 @@ export component NetworkSettingsScreen inherits Rectangle {
                 }
 
                 wifi_flick := Flickable {
-                    width: parent.width;
+                    width: parent.width - ListRowMetrics.scrollbar_width - ListRowMetrics.scrollbar_margin;
                     height: parent.height;
+                    mouse-drag-pan-enabled: true;
                     content-width: self.width;
                     content-height: wifi_list_col.min-height;
                     interactive: self.content-height > self.height;
 
                     wifi_list_col := VerticalLayout {
-                        width: parent.width - 10px;
-                        spacing: MaterialStyleMetrics.spacing_8;
+                        width: parent.width;
+                        spacing: ListRowMetrics.row_gap;
 
                         for entry[idx] in root.wifi_rows : WifiNetworkCard {
                             item: entry;
@@ -552,9 +403,9 @@ export component NetworkSettingsScreen inherits Rectangle {
                     }
                 }
 
-                NetThinScrollBar {
-                    x: parent.width - NetMetrics.scrollbar_width;
-                    width: NetMetrics.scrollbar_width;
+                ThinScrollBar {
+                    x: parent.width - ListRowMetrics.scrollbar_width;
+                    width: ListRowMetrics.scrollbar_width;
                     height: parent.height;
                     value: -wifi_flick.content-y / 1px;
                     maximum: max(0.0, (wifi_flick.content-height - wifi_flick.height) / 1px);
