@@ -622,3 +622,87 @@ fn worker_reports_errors_revert_and_external_changes() {
     drop(cmd_tx);
     worker.join().expect("worker exit");
 }
+
+#[test]
+fn network_command_debug_formats_all_variants_and_redacts_password() {
+    let cmds = [
+        NetworkCommand::Refresh,
+        NetworkCommand::ScanWifi,
+        NetworkCommand::ConnectWifi {
+            ssid: "Studio-5G".into(),
+            password: Some("supersecret".into()),
+            hidden: true,
+        },
+        NetworkCommand::DisconnectWifi,
+        NetworkCommand::ForgetWifi {
+            ssid: "Studio-5G".into(),
+        },
+        NetworkCommand::ApplyIpv4 {
+            target: IpTarget::Ethernet {
+                interface: "eth0".into(),
+                connection_uuid: None,
+            },
+            config: Ipv4Config::Dhcp,
+        },
+        NetworkCommand::KeepCheckpoint,
+        NetworkCommand::RevertCheckpoint,
+        NetworkCommand::FactoryReset,
+    ];
+    let rendered: Vec<String> = cmds.iter().map(|c| format!("{c:?}")).collect();
+    assert_eq!(rendered[0], "Refresh");
+    assert_eq!(rendered[1], "ScanWifi");
+    assert!(rendered[2].contains("Studio-5G"));
+    assert!(rendered[2].contains("[redacted]"));
+    assert!(!rendered[2].contains("supersecret"));
+    assert_eq!(rendered[3], "DisconnectWifi");
+    assert!(rendered[4].contains("ForgetWifi"));
+    assert!(rendered[5].contains("ApplyIpv4"));
+    assert_eq!(rendered[6], "KeepCheckpoint");
+    assert_eq!(rendered[7], "RevertCheckpoint");
+    assert_eq!(rendered[8], "FactoryReset");
+}
+
+#[test]
+fn mock_backend_connect_wifi_edge_cases() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    let (client, _ctrl) = NetworkClient::new_mocked();
+    rt.block_on(async {
+        let empty = client
+            .connect_wifi("   ", None, false)
+            .await
+            .expect_err("empty ssid");
+        assert!(empty.is_invalid_input());
+
+        let short_pw = client
+            .connect_wifi("Office-Corp", Some("short"), false)
+            .await
+            .expect_err("short pw");
+        assert!(short_pw.is_invalid_credentials());
+
+        let missing = client
+            .connect_wifi("OutOfRange", None, false)
+            .await
+            .expect_err("not in range");
+        assert!(missing.is_not_found());
+
+        let hidden_short = client
+            .connect_wifi("HiddenNet", Some("123"), true)
+            .await
+            .expect_err("hidden short pw");
+        assert!(hidden_short.is_invalid_credentials());
+
+        client
+            .connect_wifi("HiddenOpen", None, true)
+            .await
+            .expect("hidden open");
+        let snap = client.snapshot().await.expect("snap");
+        assert!(
+            snap.wifi_networks
+                .iter()
+                .any(|n| n.ssid.as_ref() == "HiddenOpen" && n.connected)
+        );
+    });
+}

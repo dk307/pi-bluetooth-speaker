@@ -135,32 +135,30 @@ impl NetworkMockCtrl {
         self.notify.notify_waiters();
     }
 
+    fn set_fail(&self, err: NetworkError, slot: fn(&mut MockState) -> &mut Option<NetworkError>) {
+        if let Ok(mut guard) = self.state.lock() {
+            *slot(&mut guard) = Some(err);
+        }
+    }
+
     /// Injects a one-shot failure for the next Wi-Fi scan.
     pub fn fail_next_scan(&self, err: NetworkError) {
-        if let Ok(mut guard) = self.state.lock() {
-            guard.fail_scan = Some(err);
-        }
+        self.set_fail(err, |s| &mut s.fail_scan);
     }
 
     /// Injects a one-shot failure for the next Wi-Fi connection attempt.
     pub fn fail_next_connect(&self, err: NetworkError) {
-        if let Ok(mut guard) = self.state.lock() {
-            guard.fail_connect = Some(err);
-        }
+        self.set_fail(err, |s| &mut s.fail_connect);
     }
 
     /// Injects a one-shot failure for the next IPv4 configuration apply.
     pub fn fail_next_apply_ip(&self, err: NetworkError) {
-        if let Ok(mut guard) = self.state.lock() {
-            guard.fail_apply_ip = Some(err);
-        }
+        self.set_fail(err, |s| &mut s.fail_apply_ip);
     }
 
     /// Injects a one-shot failure for the next forget-profile call.
     pub fn fail_next_forget(&self, err: NetworkError) {
-        if let Ok(mut guard) = self.state.lock() {
-            guard.fail_forget = Some(err);
-        }
+        self.set_fail(err, |s| &mut s.fail_forget);
     }
 
     /// Returns the number of Wi-Fi scans triggered.
