@@ -5510,7 +5510,7 @@ dependencies = [
 
 [[package]]
 name = "speaker-mpd"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "lofty",
  "lru",

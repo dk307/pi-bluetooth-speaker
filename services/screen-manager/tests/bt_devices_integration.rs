@@ -984,7 +984,13 @@ fn status_bar_taps_open_the_devices_screen() {
     shell.window().invoke_dismiss_source_switcher();
     window.draw_if_needed(|_| {});
 
-    // Device name (center) from the player tab.
+    // Device name (center) from the player tab. The title only exists while
+    // a device is connected, so publish a connected row before tapping it.
+    shell.apply_bt_devices(BtDevicesUpdate {
+        rows: vec![screen_row("AA:BB:CC:DD:EE:FF", "iPhone 15 Pro", true, true)],
+        ..BtDevicesUpdate::default()
+    });
+    window.draw_if_needed(|_| {});
     click(&window, 400.0, 30.0);
     assert!(
         shell.window().get_bt_devices_open(),
@@ -995,13 +1001,8 @@ fn status_bar_taps_open_the_devices_screen() {
 
     // Codec badge (right): on the KMS mainline the badge keeps its codec
     // information overlay (#62) — it must open the codec HUD, not the
-    // devices screen. The badge renders only while a device is connected,
-    // so publish a connected row before the badge taps.
-    shell.apply_bt_devices(BtDevicesUpdate {
-        rows: vec![screen_row("AA:BB:CC:DD:EE:FF", "iPhone 15 Pro", true, true)],
-        ..BtDevicesUpdate::default()
-    });
-    window.draw_if_needed(|_| {});
+    // devices screen. The connected row published above keeps the badge
+    // rendered for these taps too.
     click(&window, 600.0, 30.0);
     assert!(
         shell.is_codec_hud_visible(),
@@ -1024,6 +1025,32 @@ fn status_bar_taps_open_the_devices_screen() {
     assert!(
         shell.is_codec_hud_visible(),
         "bit-depth badge tap opens the codec overlay"
+    );
+}
+
+#[test]
+fn status_bar_title_is_absent_until_a_device_connects() {
+    let (shell, window) = shell_with_window();
+
+    // Nothing connected: the placeholder title must not be tappable.
+    assert!(!shell.window().get_bt_connected());
+    click(&window, 400.0, 30.0);
+    assert!(
+        !shell.window().get_bt_devices_open(),
+        "a disconnected Bluetooth title is hidden and cannot be tapped"
+    );
+
+    // Once a device connects the title returns and behaves as before.
+    shell.apply_bt_devices(BtDevicesUpdate {
+        rows: vec![screen_row("AA:BB:CC:DD:EE:FF", "iPhone 15 Pro", true, true)],
+        ..BtDevicesUpdate::default()
+    });
+    window.draw_if_needed(|_| {});
+    assert!(shell.window().get_bt_connected());
+    click(&window, 400.0, 30.0);
+    assert!(
+        shell.window().get_bt_devices_open(),
+        "the connected device title opens the devices screen"
     );
 }
 

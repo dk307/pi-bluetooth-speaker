@@ -1,0 +1,14 @@
+// Shared 56dp outlined icon button for source actions: the MPD playlist and
+// Bluetooth devices launchers in the source switcher and on Now Playing. Keeping
+// the sizing and colors here lets all four use one definition instead of four
+// copies that can drift apart.
+import { MaterialPalette, MaterialStyleMetrics, OutlineIconButton } from "@material/material.slint";
+
+export component SourceActionButton inherits OutlineIconButton {
+    button_size: MaterialStyleMetrics.size_56;
+    icon_size: MaterialStyleMetrics.size_30;
+    icon_color: MaterialPalette.primary;
+    background_color: MaterialPalette.surface;
+    border_color: MaterialPalette.outline_variant;
+    cache-rendering-hint: true;
+}

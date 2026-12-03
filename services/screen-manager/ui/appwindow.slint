@@ -470,10 +470,14 @@ export component MainWindow inherits Window {
                         root.source_clicked();
                     }
                     device_clicked => {
+                        // The center title follows the active source: Bluetooth
+                        // opens the devices screen, the music player opens its
+                        // playlist browser. The left source pill stays the only
+                        // source-switcher entry point in the status bar.
                         if (root.active_source_id == "bluetooth") {
                             root.open_bt_devices();
-                        } else {
-                            root.show_source_switcher();
+                        } else if (root.active_source_id == "rmpd") {
+                            root.open_playlist_browser();
                         }
                     }
                     // The codec badge keeps its codec-information overlay from
@@ -752,6 +756,10 @@ export component MainWindow inherits Window {
                 select_source(id) => {
                     root.select_audio_source(id);
                     root.dismiss_source_switcher();
+                }
+                open_playlist_browser => {
+                    root.dismiss_source_switcher();
+                    root.open_playlist_browser();
                 }
                 open_bluetooth_devices => {
                     root.dismiss_source_switcher();
