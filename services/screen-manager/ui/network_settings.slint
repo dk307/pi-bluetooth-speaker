@@ -33,10 +33,6 @@ export struct WifiNetworkRow {
     is_static: bool,
 }
 
-global NetMetrics {
-    out property <length> list_padding_h: ListRowMetrics.list_padding_h;
-}
-
 component NetDestructivePill inherits Rectangle {
     in property <string> text;
     callback clicked();
@@ -225,8 +221,8 @@ export component NetworkSettingsScreen inherits Rectangle {
             background: MaterialPalette.primary_container;
 
             HorizontalLayout {
-                padding-left: NetMetrics.list_padding_h;
-                padding-right: NetMetrics.list_padding_h;
+                padding-left: ListRowMetrics.list_padding_h;
+                padding-right: ListRowMetrics.list_padding_h;
                 spacing: MaterialStyleMetrics.spacing_12;
 
                 MaterialText {
@@ -264,8 +260,8 @@ export component NetworkSettingsScreen inherits Rectangle {
             background: MaterialPalette.error_container;
 
             HorizontalLayout {
-                padding-left: NetMetrics.list_padding_h;
-                padding-right: NetMetrics.list_padding_h;
+                padding-left: ListRowMetrics.list_padding_h;
+                padding-right: ListRowMetrics.list_padding_h;
                 spacing: MaterialStyleMetrics.spacing_8;
 
                 MaterialText {
@@ -291,8 +287,8 @@ export component NetworkSettingsScreen inherits Rectangle {
         // Overview body
         VerticalLayout {
             vertical-stretch: 1;
-            padding-left: NetMetrics.list_padding_h;
-            padding-right: NetMetrics.list_padding_h;
+            padding-left: ListRowMetrics.list_padding_h;
+            padding-right: ListRowMetrics.list_padding_h;
             padding-top: MaterialStyleMetrics.padding_12;
             padding-bottom: MaterialStyleMetrics.padding_12;
             spacing: MaterialStyleMetrics.spacing_8;

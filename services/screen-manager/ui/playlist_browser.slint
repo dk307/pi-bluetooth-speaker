@@ -3,16 +3,10 @@
 // Two-level browse: level 0 = playlists list, level 1 = stations inside a
 // playlist. Full-screen: `ScreenAppBar` on top of a scrollable list.
 //
-// Style contract: the list keeps the *source switcher's* geometry
-// (`ui/source_switcher.slint`) so selecting a playlist feels like selecting an
-// audio source: a `surface_container_high` card with a 16dp radius and outline
-// border, 64px rows that are `surface` (or `secondary_container` + primary
-// border + leading dot when active), a 16dp-inset leading icon and the same
-// `StateLayerArea` press feedback. Text itself follows the shared list
-// convention used by Settings and the Bluetooth device cards — `MaterialText`
-// bound to `MaterialTypography` tokens (`headline_small` / `body_large`) with
-// the standard `on_surface` / `on_surface_variant` roles — so it never looks
-// dimmer than the rest of the UI.
+// Style contract: uses the shared `ExpressiveListRow` (`ui/list_row.slint`)
+// directly on `surface` with `ThinScrollBar` so playlists and stations match
+// all other list screens (`title_medium` / `body_medium`, `surface_container` /
+// `secondary_container`, `44px` rounded leading thumbnails).
 //
 // Animation discipline (M-NO-PERPETUAL-ANIMATION-DRIVER): no perpetual animation
 // drivers; any live motion is driven by a frame counter from a single Timer that

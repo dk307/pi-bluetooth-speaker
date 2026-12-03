@@ -26,12 +26,6 @@ export struct BtDeviceRow {
     paired: bool,
 }
 
-// TouchScale-responsive design tokens for the 800x480 appliance panel.
-global BtMetrics {
-    out property <length> list_padding_h: ListRowMetrics.list_padding_h;
-    out property <length> pill_height: MaterialStyleMetrics.size_48;
-}
-
 // Determinate-free progress ring. The sweeping arc is recomputed from an integer
 // frame counter (D6) — geometry mirrors the compiler's SpinnerBase arc formula
 // but is frame-driven instead of animation-tick-driven.
@@ -470,7 +464,7 @@ component BtToast inherits Rectangle {
         HorizontalLayout {
             alignment: center;
             Rectangle {
-                min-height: max(BtMetrics.pill_height, toast_layout.min-height);
+                min-height: max(MaterialStyleMetrics.size_48, toast_layout.min-height);
                 border-radius: self.height / 2;
                 background: MaterialPalette.surface_container_highest;
                 toast_layout := HorizontalLayout {
@@ -584,8 +578,8 @@ export component BluetoothDevicesScreen inherits Rectangle {
             min-height: max(MaterialStyleMetrics.size_56, mode0_sub.min-height);
             background: MaterialPalette.surface_container_low;
             mode0_sub := HorizontalLayout {
-                padding-left: BtMetrics.list_padding_h;
-                padding-right: BtMetrics.list_padding_h;
+                padding-left: ListRowMetrics.list_padding_h;
+                padding-right: ListRowMetrics.list_padding_h;
                 padding-top: MaterialStyleMetrics.padding_12;
                 padding-bottom: MaterialStyleMetrics.padding_12;
                 spacing: MaterialStyleMetrics.spacing_12;
@@ -639,8 +633,8 @@ export component BluetoothDevicesScreen inherits Rectangle {
             min-height: max(MaterialStyleMetrics.size_48, mode1_sub.min-height);
             background: MaterialPalette.surface;
             mode1_sub := HorizontalLayout {
-                padding-left: BtMetrics.list_padding_h;
-                padding-right: BtMetrics.list_padding_h;
+                padding-left: ListRowMetrics.list_padding_h;
+                padding-right: ListRowMetrics.list_padding_h;
                 padding-top: MaterialStyleMetrics.padding_8;
                 padding-bottom: MaterialStyleMetrics.padding_8;
                 spacing: MaterialStyleMetrics.spacing_8;

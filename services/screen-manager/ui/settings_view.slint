@@ -245,6 +245,35 @@ component SettingsIconButton inherits Rectangle {
     callback clicked();
 }
 
+// Circular `<` / `>` chevron button used by selector rows.
+component ChevronStepButton inherits Rectangle {
+    in property <bool> forward;
+    callback clicked();
+
+    width: MaterialStyleMetrics.size_40;
+    height: MaterialStyleMetrics.size_40;
+    border-radius: self.width / 2;
+    background: MaterialPalette.secondary_container;
+    opacity: touch.pressed ? 0.8 : 1.0;
+    animate opacity { duration: 80ms; easing: ease-out; }
+
+    Image {
+        source: root.forward
+            ? @image-url("material/ui/icons/chevron_forward.svg")
+            : @image-url("material/ui/icons/chevron_backward.svg");
+        colorize: MaterialPalette.on_secondary_container;
+        width: MaterialStyleMetrics.icon_size_18;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        image-fit: contain;
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
 // Generic setting row built on `ExpressiveListRow` with trailing stepper,
 // selector, or two-option segmented control.
 component GenericSettingRow inherits ExpressiveListRow {
@@ -306,27 +335,9 @@ component GenericSettingRow inherits ExpressiveListRow {
 
         VerticalLayout {
             alignment: center;
-            Rectangle {
-                width: MaterialStyleMetrics.size_40;
-                height: MaterialStyleMetrics.size_40;
-                border-radius: self.width / 2;
-                background: MaterialPalette.secondary_container;
-                opacity: prev_touch.pressed ? 0.8 : 1.0;
-                animate opacity { duration: 80ms; easing: ease-out; }
-
-                Image {
-                    source: @image-url("material/ui/icons/chevron_backward.svg");
-                    colorize: MaterialPalette.on_secondary_container;
-                    width: MaterialStyleMetrics.icon_size_18;
-                    height: self.width;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    image-fit: contain;
-                }
-
-                prev_touch := TouchArea {
-                    clicked => { root.setting_step(root.item.id, -1); }
-                }
+            ChevronStepButton {
+                forward: false;
+                clicked => { root.setting_step(root.item.id, -1); }
             }
         }
 
@@ -343,27 +354,9 @@ component GenericSettingRow inherits ExpressiveListRow {
 
         VerticalLayout {
             alignment: center;
-            Rectangle {
-                width: MaterialStyleMetrics.size_40;
-                height: MaterialStyleMetrics.size_40;
-                border-radius: self.width / 2;
-                background: MaterialPalette.secondary_container;
-                opacity: next_touch.pressed ? 0.8 : 1.0;
-                animate opacity { duration: 80ms; easing: ease-out; }
-
-                Image {
-                    source: @image-url("material/ui/icons/chevron_forward.svg");
-                    colorize: MaterialPalette.on_secondary_container;
-                    width: MaterialStyleMetrics.icon_size_18;
-                    height: self.width;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    image-fit: contain;
-                }
-
-                next_touch := TouchArea {
-                    clicked => { root.setting_step(root.item.id, 1); }
-                }
+            ChevronStepButton {
+                forward: true;
+                clicked => { root.setting_step(root.item.id, 1); }
             }
         }
     }
