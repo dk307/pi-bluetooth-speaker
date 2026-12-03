@@ -1,6 +1,6 @@
 # MPD Audio Stream Metadata & Cover-Art Resolution Plan
 
-> **Status:** **Implemented & verified on Pi (`192.168.2.121`)** (2026-11-27).
+> **Status:** **Implemented & verified on Pi (`192.168.2.120`)** (2026-11-27).
 >
 > **Scope:** Reconcile Bluetooth and MPD (`v0.25`) metadata & cover-art pipelines in this repository (`speaker-mpd` + `screen-manager`), and add full metadata + cover-art resolution for MPD internet radio and audio streams (`http://`, `https://`, `.m3u8` HLS, ICY/SHOUTcast, Ogg/Opus/FLAC streams).
 >

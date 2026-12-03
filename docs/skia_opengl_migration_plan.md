@@ -56,7 +56,7 @@ Auditing `skia-bindings-0.157.0/build_support/platform/linux.rs:37–62` shows t
 | :--- | :--- | :--- |
 | **Development Host (`x86_64` & `:arm64`)** | `libfreetype-dev:amd64`, `libfreetype-dev:arm64`, `libfontconfig-dev:amd64`, `libfontconfig-dev:arm64`, `libstdc++6:arm64` **all installed** (`2.14.2`, `2.17.1`, `16`). | None on host. |
 | **GitHub Actions CI (`.github/workflows/core-ci.yml`)** | Installs `libfontconfig-dev` but does **not** explicitly list `libfreetype-dev` or `curl` in the `apt-get install` check across `test-rpi3`, `build-rpi3`, and `lint-x86-gated`. | Add `libfreetype-dev` (and cache `~/.cache/skia-bindings`) to `.github/workflows/core-ci.yml`. |
-| **Raspberry Pi 3 (`root@192.168.2.121`)** | `libfreetype6` is a dependency of `libfontconfig1` on Debian 13 (`libstdc++.so.6` is base system). | Verify with `ldd /tmp/screen-manager` during WP5 live test. |
+| **Raspberry Pi 3 (`root@192.168.2.120`)** | `libfreetype6` is a dependency of `libfontconfig1` on Debian 13 (`libstdc++.so.6` is base system). | Verify with `ldd /tmp/screen-manager` during WP5 live test. |
 
 ### 2.3 VideoCore IV (`VC4 V3D 2.1`) OpenGL ES 2.0 Context & KMS Adapter Flow
 Tracing `i-slint-backend-linuxkms-1.19.0/renderer/skia.rs:149–190` and `i-slint-renderer-skia-1.19.0/opengl_surface.rs:227–520`:
@@ -234,7 +234,7 @@ To achieve maximum rendering performance, minimal CPU usage, and bounded VideoCo
    cargo llvm-cov -p screen-manager --target x86_64-unknown-linux-gnu --fail-under-lines 90 --fail-under-functions 90
    cargo build --target aarch64-unknown-linux-gnu --release --bins
    ```
-2. **Live Hardware Verification on `root@192.168.2.121` (Non-Destructive `/tmp` Protocol):**
+2. **Live Hardware Verification on `root@192.168.2.120` (Non-Destructive `/tmp` Protocol):**
    - Copy `target/aarch64-unknown-linux-gnu/release/screen-manager` to `/tmp/screen-manager` on the Pi (and remove `/tmp/screen-manager` immediately after testing).
    - Run `ldd /tmp/screen-manager` on the Pi to verify `libfreetype.so.6`, `libfontconfig.so.1`, `libstdc++.so.6`, `libgbm.so.1`, `libEGL.so.1`, `libGLESv2.so.2`, `libinput.so.10` all resolve cleanly.
    - *(With user permission to briefly pause `screen-manager.service` due to exclusive DRM master)*: Run `/tmp/screen-manager --screen shell --preview 10` (and with `SLINT_DEBUG_PERFORMANCE=refresh_lazy,console`) to verify:

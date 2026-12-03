@@ -9,7 +9,7 @@ offscreen test harness).
 
 ---
 
-## 1. Measured baseline (live Pi, `root@192.168.2.121`)
+## 1. Measured baseline (live Pi, `root@192.168.2.120`)
 
 | Scenario | CPU |
 |---|---|

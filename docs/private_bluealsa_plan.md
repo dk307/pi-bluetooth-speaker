@@ -8,7 +8,7 @@
 > Platform libraries (glib/gio/dbus-1/libasound/libbluetooth/libsamplerate/
 > libopus) stay on the distro. Private appliance use, **no distribution** →
 > licensing is not a blocker.
-> Evidence below was measured live on `root@192.168.2.121` (Pi 3, aarch64,
+> Evidence below was measured live on `root@192.168.2.120` (Pi 3, aarch64,
 > Debian 13, 1.2 GHz, `throttled=0x0`).
 > **Deployment result:** both units `active` running `/usr/local/bin/bluealsad`
 > / `bluealsa-aplay`; `bluez-alsa-utils` removed; D-Bus policy and ALSA

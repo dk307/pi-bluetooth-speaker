@@ -1,7 +1,7 @@
 # Raspberry Pi Audio Bluetooth Server & DSP Sink — System & Services Report
 
 **Generated:** October 20, 2026  
-**Host IP:** `192.168.2.121`  
+**Host IP:** `192.168.2.120`  
 **Hostname:** `DietPi`  
 **Purpose:** Dedicated Headless Bluetooth Audio Sink with Active DSP Crossover Engine, Hardware I2S Amplifier, Freenove 4.3" DSI Touchscreen, and Custom GPIO Peripherals (Encoder, Fan, Light & Temperature Sensors)
 
@@ -28,7 +28,7 @@ The system features:
 | **Kernel** | `Linux 6.18.39+rpt-rpi-v8 #1 SMP PREEMPT Debian 1:6.18.39-1+rpt1 aarch64` |
 | **RAM** | 917 MB total (~90 MB used, ~826 MB available) |
 | **Storage** | 29 GB SD card (~2.8 GB used, 25 GB free, 10% utilization) |
-| **Primary Network** | `eth0` @ `192.168.2.121` (Fast Ethernet, MAC: `b8:27:eb:4c:60:d1`) |
+| **Primary Network** | `eth0` @ `192.168.2.120` (Fast Ethernet, MAC: `b8:27:eb:4c:60:d1`) |
 
 ---
 
@@ -464,19 +464,19 @@ The mapping is **perceptually curved, not linear**: the amp's declared dB range 
 #### 7.6.5. Volume Sync Verification Commands
 ```bash
 # Transport volume + State (10..127; healthy phone-initiated sync tracks this)
-ssh root@192.168.2.121 "busctl get-property org.bluez /org/bluez/hci0/dev_30_E0_44_67_38_A2/fd0 org.bluez.MediaTransport1 State Volume"
+ssh root@192.168.2.120 "busctl get-property org.bluez /org/bluez/hci0/dev_30_E0_44_67_38_A2/fd0 org.bluez.MediaTransport1 State Volume"
 
 # SetVolume method must exist on the transport (proves AVRCP TG init succeeded)
-ssh root@192.168.2.121 "busctl introspect org.bluez /org/bluez/hci0/dev_30_E0_44_67_38_A2/fd0 org.bluez.MediaTransport1 | grep -E 'SetVolume|Volume'"
+ssh root@192.168.2.120 "busctl introspect org.bluez /org/bluez/hci0/dev_30_E0_44_67_38_A2/fd0 org.bluez.MediaTransport1 | grep -E 'SetVolume|Volume'"
 
 # BlueALSA PCM volume (read natively by bluealsad from AVRCP; SoftVolume must be false)
-ssh root@192.168.2.121 "bluealsa-cli info /org/bluealsa/hci0/dev_30_E0_44_67_38_A2/a2dpsnk/source | grep -E 'Volume|Soft'"
+ssh root@192.168.2.120 "bluealsa-cli info /org/bluealsa/hci0/dev_30_E0_44_67_38_A2/a2dpsnk/source | grep -E 'Volume|Soft'"
 
 # audio-manager is sole amp owner: Level (0..100 percent) drives A.Mstr Vol (0..144 raw)
-ssh root@192.168.2.121 "busctl get-property org.speaker.AudioManager /org/speaker/amp org.speaker.AudioManager1 Level"
+ssh root@192.168.2.120 "busctl get-property org.speaker.AudioManager /org/speaker/amp org.speaker.AudioManager1 Level"
 
 # Merus hardware mixer position (set by audio-manager via PERCENT_TO_RAW per 7.6.4)
-ssh root@192.168.2.121 "amixer -c sndrpimerusamp sget 'A.Mstr Vol' | grep Mono"
+ssh root@192.168.2.120 "amixer -c sndrpimerusamp sget 'A.Mstr Vol' | grep Mono"
 ```
 
 Healthy-state checklist after (re)connection: transport `State = active`; BlueALSA PCM `Volume` follows phone volume keys (bluealsad reads AVRCP natively) with `SoftVolume: false`; `audio-manager` `Level` and the Merus `A.Mstr Vol` mixer track that volume per §7.6.4. `bluealsa-aplay` runs `--volume=none --single-audio` and does **not** write the mixer. If the mixer is stuck after boot, check the `audio-manager` service is active and that its persisted level was restored (not a stale `asound.state` `A.Mstr Vol Volume value 0`). If phone volume keys do nothing, verify `[AVRCP] VolumeCategory = false` survived in `/etc/bluetooth/main.conf` (Rank 0 gate, §7.6.1) and that `bt-manager` volume sync is running.
@@ -500,36 +500,36 @@ udp   0      0      0.0.0.0:68          dhclient (PID 510)
 ### Amplifier & Audio Telemetry
 ```bash
 # Live MA12070P I2C register diagnostics & fault detection
-ssh root@192.168.2.121 "python3 /root/amp/ma12070p_status.py"
+ssh root@192.168.2.120 "python3 /root/amp/ma12070p_status.py"
 
 # CamillaDSP live pipeline load, buffer levels, dBFS peak/RMS meters
-ssh root@192.168.2.121 "python3 /root/amp/camilladsp-status.py"
+ssh root@192.168.2.120 "python3 /root/amp/camilladsp-status.py"
 
 # Overall Bluetooth stack & adapter status
-ssh root@192.168.2.121 "python3 /root/amp/bt_status.py"
+ssh root@192.168.2.120 "python3 /root/amp/bt_status.py"
 ```
 
 ### Test Scripts Execution
 ```bash
 # Display Diagnostic on Freenove 4.3" DSI Screen
-ssh root@192.168.2.121 "python3 /root/freenove/display_info.py"
+ssh root@192.168.2.120 "python3 /root/freenove/display_info.py"
 
 # Read temperature from DS18B20 1-Wire sensor
-ssh root@192.168.2.121 "python3 /root/read_temp.py"
+ssh root@192.168.2.120 "python3 /root/read_temp.py"
 
 # Read ambient light level from BH1750
-ssh root@192.168.2.121 "python3 /root/read_light_level.py"
+ssh root@192.168.2.120 "python3 /root/read_light_level.py"
 
 # Test PWM Fan speed control & tachometer RPM feedback
-ssh root@192.168.2.121 "python3 /root/test_fan.py"
+ssh root@192.168.2.120 "python3 /root/test_fan.py"
 
 # Test EC12 rotary encoder rotation, push button, and RGB LED sequence
-ssh root@192.168.2.121 "python3 /root/test_all_encoder.py"
+ssh root@192.168.2.120 "python3 /root/test_all_encoder.py"
 ```
 
 ### Recompile Custom Merus Overlay (If Kernel / Overlays are Updated)
 ```bash
-ssh root@192.168.2.121 "
+ssh root@192.168.2.120 "
   dtc -I dtb -O dts /boot/firmware/overlays/merus-amp.dtbo -o /tmp/merus-amp.dts && \
   grep -v 'pinctrl' /tmp/merus-amp.dts > /tmp/merus-amp-custom.dts && \
   dtc -I dts -O dtb -o /boot/firmware/overlays/merus-amp-custom.dtbo /tmp/merus-amp-custom.dts
@@ -539,33 +539,33 @@ ssh root@192.168.2.121 "
 ### Quick Non-Interactive Hardware Checks
 ```bash
 # Check Active Touchscreen Input Event Device
-ssh root@192.168.2.121 "cat /proc/bus/input/devices | grep -A 5 'raspberrypi-ts'"
+ssh root@192.168.2.120 "cat /proc/bus/input/devices | grep -A 5 'raspberrypi-ts'"
 
 # Check Framebuffer Resolution & Geometry
-ssh root@192.168.2.121 "fbset -fb /dev/fb0"
+ssh root@192.168.2.120 "fbset -fb /dev/fb0"
 
 # Check 1-Wire sensor reading directly
-ssh root@192.168.2.121 "cat /sys/bus/w1/devices/28-*/w1_slave"
+ssh root@192.168.2.120 "cat /sys/bus/w1/devices/28-*/w1_slave"
 
 # Scan I2C Bus 1 (shows 0x20 amplifier and 0x23 BH1750)
-ssh root@192.168.2.121 "i2cdetect -y 1"
+ssh root@192.168.2.120 "i2cdetect -y 1"
 ```
 
 ### Audio Services Status
 ```bash
-ssh root@192.168.2.121 "systemctl status bluetooth bt-manager bluealsa bluealsa-aplay camilladsp --no-pager"
+ssh root@192.168.2.120 "systemctl status bluetooth bt-manager bluealsa bluealsa-aplay camilladsp --no-pager"
 ```
 
 ### BlueALSA Active Streams & Connected Devices
 ```bash
-ssh root@192.168.2.121 "bluealsactl status"
-ssh root@192.168.2.121 "bluealsactl list-pcms"
-ssh root@192.168.2.121 "bluetoothctl devices"
+ssh root@192.168.2.120 "bluealsactl status"
+ssh root@192.168.2.120 "bluealsactl list-pcms"
+ssh root@192.168.2.120 "bluetoothctl devices"
 ```
 
 ### ALSA Amplifier Volumes & Controls
 ```bash
-ssh root@192.168.2.121 "amixer -c sndrpimerusamp scontents"
+ssh root@192.168.2.120 "amixer -c sndrpimerusamp scontents"
 ```
 
 ---

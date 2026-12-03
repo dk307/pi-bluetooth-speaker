@@ -2,7 +2,7 @@
 
 > Status: **executed & deployed** (2026-11-26) — cross-compiled `MPD v0.25` with
 > Cortex-A53 tuning, verified ABI (`GLIBC <= 2.41`, `GLIBCXX <= 3.4.33`),
-> deployed to `/usr/local/bin/mpd` on `192.168.2.121`, removed all `rmpd`
+> deployed to `/usr/local/bin/mpd` on `192.168.2.120`, removed all `rmpd`
 > traces, and verified live radio playback through `src_rmpd` → `hw:Loopback,0,1`
 > → `camilladsp` → `audio-manager`.
 > Scope: cross-compile latest upstream [`MusicPlayerDaemon/MPD`](https://github.com/MusicPlayerDaemon/MPD)
@@ -62,7 +62,7 @@ Cortex-A53 optimization (`-O3 -mcpu=cortex-a53+crc+simd`) and installing it to
 
 ## 3. Audio Output Routing & Live `audio-manager` Integration
 
-Verified live on `192.168.2.121`:
+Verified live on `192.168.2.120`:
 - `/etc/asound.conf` defines isolated per-source ALSA Loopback aliases:
   - `pcm.src_bluetooth` → `plug` → `hw:Loopback,0,0` (`bluealsa-aplay`)
   - `pcm.src_rmpd` → `plug` → `hw:Loopback,0,1` (`mpd`)
@@ -102,7 +102,7 @@ audio_output {
 
 ## 4. Runtime & Cross-Build Dependencies (Verified Against Live Pi)
 
-### Pi Runtime Packages (`192.168.2.121`, Debian 13 Trixie `arm64`)
+### Pi Runtime Packages (`192.168.2.120`, Debian 13 Trixie `arm64`)
 
 **Already installed on Pi (13 packages):**
 
@@ -299,7 +299,7 @@ WantedBy=multi-user.target
     `/home/dietpi/.local/state/rmpd`, and `/var/lib/systemd/linger/dietpi` are removed.
   - `systemctl is-active mpd.service` is `active` and `ss -tlpn` shows
     `0.0.0.0:6600`.
-  - TCP `192.168.2.121:6600` responds with `OK MPD 0.25.0` from LAN.
+  - TCP `192.168.2.120:6600` responds with `OK MPD 0.25.0` from LAN.
   - Playing HTTP and HTTPS radio streams (`bollywood.m3u`: `Hits Of Bollywood`,
     `Bollywood 2010's`, `Radio Udaan`, `Goldy Mukesh`) outputs through
     `src_rmpd` → `hw:Loopback,0,1` (`FLOAT_LE`, `44100 Hz`, `period_size: 882`,

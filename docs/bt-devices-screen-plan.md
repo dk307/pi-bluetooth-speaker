@@ -540,7 +540,7 @@ consistency with the sibling icons. BlueZ icon slug → asset mapping in
    (then workspace `--fail-under-lines 85`)
 4. `cargo build --target aarch64-unknown-linux-gnu --release --bins`
 5. After editing `.slint` files: `rm -rf target/*/{debug,release}/build/screen-manager-* target/*/{debug,release}/.fingerprint/screen-manager-*` (AGENTS rule 12), then rebuild.
-6. Optional live check on `root@192.168.2.121` (deploy to `/tmp`, run, delete).
+6. Optional live check on `root@192.168.2.120` (deploy to `/tmp`, run, delete).
 
 ## 11. PR sequencing (3 reviewable PRs off this branch)
 1. **PR-1 `speaker-bluetooth` admin + agent**: `device_admin.rs`,
