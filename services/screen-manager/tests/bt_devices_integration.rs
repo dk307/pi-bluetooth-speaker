@@ -585,14 +585,22 @@ fn devices_screen_cancel_row_uses_layout_padding() {
 
 #[test]
 fn devices_screen_scrollbar_hides_after_last_scroll() {
-    let source = screen_source();
+    let screen = screen_source();
     assert!(
-        !source.contains("if !hide_timer.running"),
+        screen.contains("ThinScrollBar {"),
+        "devices screen must use the shared ThinScrollBar"
+    );
+    let scrollbar = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/list_row.slint"),
+    )
+    .expect("list_row.slint must exist");
+    assert!(
+        !scrollbar.contains("if !hide_timer.running"),
         "hide timer must restart on every scroll event so the thumb never \
          fades mid-flick; hiding happens 1500 ms after the LAST movement"
     );
     assert!(
-        source.contains("hide_timer.running = false;"),
+        scrollbar.contains("hide_timer.running = false;"),
         "scroll handler must reset the hide timer"
     );
 }

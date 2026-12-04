@@ -1,0 +1,203 @@
+// Shared Material 3 Expressive list row, metrics, and thin scrollbar.
+//
+// Provides a single source of truth for selectable/actionable data rows across
+// Source Switcher, Playlist Browser, Bluetooth Devices, Network Settings, and
+// Settings navigation rows.
+
+import {
+    MaterialPalette,
+    MaterialStyleMetrics,
+    MaterialText,
+    MaterialTypography,
+    OutlineIconButton,
+    StateLayerArea,
+    TouchScale,
+} from "@material/material.slint";
+
+export global ListRowMetrics {
+    out property <length> row_min_height: 72px * TouchScale.widget_scale;
+    out property <length> row_radius: MaterialStyleMetrics.border_radius_16;
+    out property <length> row_gap: MaterialStyleMetrics.spacing_8;
+    out property <length> list_padding_h: MaterialStyleMetrics.padding_24;
+    out property <length> padding_h: MaterialStyleMetrics.padding_16;
+    out property <length> padding_v: MaterialStyleMetrics.padding_12;
+    out property <length> content_spacing: MaterialStyleMetrics.spacing_12;
+    out property <length> leading_slot_size: 44px * TouchScale.widget_scale;
+    out property <length> leading_icon_size: 28px * TouchScale.widget_scale;
+    out property <length> thumbnail_size: 44px * TouchScale.widget_scale;
+    out property <length> thumbnail_radius: MaterialStyleMetrics.border_radius_8;
+    out property <length> action_button_size: MaterialStyleMetrics.size_40;
+    out property <length> action_icon_size: MaterialStyleMetrics.icon_size_24;
+    out property <length> active_dot_size: 10px;
+    out property <length> scrollbar_width: 4px;
+    out property <length> scrollbar_margin: MaterialStyleMetrics.spacing_8;
+    out property <length> cue_height: 32px * TouchScale.widget_scale;
+}
+
+// Unified trailing icon-button sizing for list rows.
+export component RowActionButton inherits OutlineIconButton {
+    button_size: ListRowMetrics.action_button_size;
+    icon_size: ListRowMetrics.action_icon_size;
+    icon_color: MaterialPalette.primary;
+    background_color: MaterialPalette.surface;
+    border_color: MaterialPalette.outline_variant;
+    cache-rendering-hint: true;
+}
+
+// Auto-hiding 4px scrollbar shared by scrollable list screens.
+export component ThinScrollBar inherits Rectangle {
+    in property <float> value: 0;
+    in property <float> maximum: 0;
+    in property <float> page: 0;
+
+    background: transparent;
+    visible: root.maximum > 0;
+
+    hide_timer := Timer {
+        interval: 1500ms;
+        triggered => {
+            hide_timer.running = false;
+        }
+    }
+
+    changed value => {
+        hide_timer.running = false;
+        hide_timer.running = true;
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: root.maximum > 0 && root.page > 0
+            ? Math.max(24px, parent.height * root.page / (root.maximum + root.page))
+            : parent.height;
+        y: (parent.height - self.height) * (root.maximum > 0
+            ? Math.min(1.0, Math.max(0.0, root.value / root.maximum))
+            : 0.0);
+        border-radius: self.width / 2;
+        background: MaterialPalette.on_surface_variant;
+        opacity: hide_timer.running ? 0.6 : 0.0;
+        animate opacity { duration: 150ms; }
+    }
+}
+
+// Material 3 Expressive list row: borderless `surface_container` card
+// (`secondary_container` when active), full-row `StateLayerArea`, fixed
+// leading icon/thumbnail slot, M3 default `title_medium` + `body_medium` text,
+// and `@children` for trailing status/action controls.
+export component ExpressiveListRow inherits Rectangle {
+    in property <string> title: "";
+    in property <string> subtitle: "";
+    in property <bool> active: false;
+    in property <bool> clickable: true;
+    in property <bool> enabled: true;
+    in property <bool> show_leading: true;
+    in property <image> leading_icon;
+    in property <image> leading_image;
+    in property <bool> has_leading_image: false;
+    in property <string> leading_caption: "";
+    in property <bool> show_active_dot: false;
+
+    callback clicked();
+
+    min-height: max(ListRowMetrics.row_min_height, row_layout.min-height);
+    border-radius: ListRowMetrics.row_radius;
+    background: root.active ? MaterialPalette.secondary_container : MaterialPalette.surface_container;
+
+    // Sits behind `row_layout` so trailing action buttons receive their own
+    // taps while taps on the leading slot or labels still activate the row.
+    StateLayerArea {
+        visible: root.clickable;
+        enabled: root.clickable && root.enabled;
+        color: root.active ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
+        border_radius: ListRowMetrics.row_radius;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    row_layout := HorizontalLayout {
+        padding-left: ListRowMetrics.padding_h;
+        padding-right: ListRowMetrics.padding_h;
+        padding-top: ListRowMetrics.padding_v;
+        padding-bottom: ListRowMetrics.padding_v;
+        spacing: ListRowMetrics.content_spacing;
+        cross-axis-alignment: center;
+
+        if root.show_leading : VerticalLayout {
+            alignment: center;
+            width: ListRowMetrics.leading_slot_size;
+            spacing: 2px;
+
+            if root.has_leading_image : HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: ListRowMetrics.thumbnail_size;
+                    height: self.width;
+                    border-radius: ListRowMetrics.thumbnail_radius;
+                    clip: true;
+
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.leading_image;
+                        image-fit: cover;
+                    }
+                }
+            }
+
+            if !root.has_leading_image : HorizontalLayout {
+                alignment: center;
+                Image {
+                    source: root.leading_icon;
+                    width: ListRowMetrics.leading_icon_size;
+                    height: self.width;
+                    colorize: root.active ? MaterialPalette.primary : MaterialPalette.on_surface_variant;
+                    image-fit: contain;
+                }
+            }
+
+            if root.leading_caption != "" : MaterialText {
+                text: root.leading_caption;
+                style: MaterialTypography.label_small;
+                color: root.active ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
+                horizontal-alignment: center;
+                wrap: no-wrap;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            MaterialText {
+                text: root.title;
+                style: MaterialTypography.title_medium;
+                color: root.active ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
+                overflow: elide;
+                wrap: no-wrap;
+            }
+
+            if root.subtitle != "" : MaterialText {
+                text: root.subtitle;
+                style: MaterialTypography.body_medium;
+                color: root.active ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
+                opacity: root.active ? 1.0 : 0.9;
+                overflow: elide;
+                wrap: no-wrap;
+            }
+        }
+
+        if root.show_active_dot && root.active : VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: ListRowMetrics.active_dot_size;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: MaterialPalette.primary;
+            }
+        }
+
+        @children
+    }
+}

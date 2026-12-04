@@ -14,11 +14,11 @@
 #   scripts/build_bluez_pi.sh --bluetoothd-only # rebuild/install src/bluetoothd only
 #
 # Environment overrides:
-#   REMOTE_HOST (default: root@192.168.2.120)
+#   REMOTE_HOST (default: root@<PI_IP>)
 
 set -euo pipefail
 
-REMOTE_HOST="${REMOTE_HOST:-root@192.168.2.120}"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pi_host.sh"
 BLUEZ_VERSION="5.88"
 BLUEZ_TARBALL="bluez-${BLUEZ_VERSION}.tar.xz"
 BLUEZ_URL="https://www.kernel.org/pub/linux/bluetooth/${BLUEZ_TARBALL}"

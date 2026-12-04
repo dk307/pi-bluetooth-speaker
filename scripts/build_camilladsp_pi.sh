@@ -14,12 +14,12 @@
 #   scripts/build_camilladsp_pi.sh --build-only  # cross-compile only (no SSH deploy)
 #
 # Environment overrides:
-#   REMOTE_HOST (default: root@192.168.2.120)
+#   REMOTE_HOST (default: root@<PI_IP>)
 #   BUILD_DIR   (default: /tmp/camilladsp-5b2)
 
 set -euo pipefail
 
-REMOTE_HOST="${REMOTE_HOST:-root@192.168.2.120}"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pi_host.sh"
 CAMILLADSP_TAG="v5.0.0-beta.2"
 CAMILLADSP_REV="1ea8b9c5518bf9df7ae612d3b51bd791ceb46269"
 CAMILLADSP_REPO="https://github.com/HEnquist/camilladsp.git"
