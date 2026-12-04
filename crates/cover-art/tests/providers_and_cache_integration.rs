@@ -1,8 +1,6 @@
 //! Hermetic integration tests for Stage 2/3/4/5 web providers, image guards,
 //! resilience/caching, and Bluetooth hi-res upgrade verification.
 
-use std::io::Cursor;
-
 use image::codecs::jpeg::JpegEncoder;
 use image::{Rgb, RgbImage};
 use speaker_cover_art::{
@@ -84,7 +82,6 @@ fn image_guard_rejects_svg_tiny_banner_corrupt_and_allows_large_hires() {
     let hires = encode_jpeg(1600, 1600, 85, false);
     let validated = validate_image_bytes(hires, ImageKind::TrackArt).expect("1600x1600 valid");
     assert_eq!((validated.width, validated.height), (1600, 1600));
-    let _ = Cursor::new(Vec::<u8>::new());
 }
 
 #[tokio::test]

@@ -715,150 +715,93 @@ pub struct CoreConfig {
     pub cover_art: CoverArtSettings,
 }
 
-/// Minimum Bluetooth cover-art dimension threshold (`100..=400` px) below
-/// which background hi-res web upgrade runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "u32", into = "u32")]
-pub struct BtUpgradeThresholdPx(u32);
+macro_rules! bounded_u32_setting {
+    (
+        $(#[$meta:meta])*
+        $name:ident,
+        field = $field:literal,
+        min = $min:expr,
+        max = $max:expr,
+        default = $default:expr
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(try_from = "u32", into = "u32")]
+        pub struct $name(u32);
 
-impl BtUpgradeThresholdPx {
-    /// Minimum allowed threshold (`100` px).
-    pub const MIN: u32 = 100;
-    /// Maximum allowed threshold (`400` px).
-    pub const MAX: u32 = 400;
-    /// Default threshold (`250` px).
-    pub const DEFAULT: u32 = speaker_cover_art::config::DEFAULT_BT_UPGRADE_THRESHOLD_PX;
+        impl $name {
+            /// Minimum allowed value.
+            pub const MIN: u32 = $min;
+            /// Maximum allowed value.
+            pub const MAX: u32 = $max;
+            /// Default value.
+            pub const DEFAULT: u32 = $default;
 
-    /// Returns the raw threshold in pixels.
-    #[must_use]
-    pub const fn value(self) -> u32 {
-        self.0
-    }
-}
-
-impl Default for BtUpgradeThresholdPx {
-    fn default() -> Self {
-        Self(Self::DEFAULT)
-    }
-}
-
-impl TryFrom<u32> for BtUpgradeThresholdPx {
-    type Error = ConfigError;
-
-    fn try_from(val: u32) -> Result<Self, Self::Error> {
-        if (Self::MIN..=Self::MAX).contains(&val) {
-            Ok(Self(val))
-        } else {
-            Err(ConfigError::invalid(format!(
-                "invalid bt_upgrade_threshold_px '{val}': expected {}..={}",
-                Self::MIN,
-                Self::MAX
-            )))
+            /// Returns the raw `u32` value.
+            #[must_use]
+            pub const fn value(self) -> u32 {
+                self.0
+            }
         }
-    }
-}
 
-impl From<BtUpgradeThresholdPx> for u32 {
-    fn from(v: BtUpgradeThresholdPx) -> Self {
-        v.0
-    }
-}
-
-/// Background Bluetooth hi-res upgrade time budget (`1000..=10000` ms).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "u32", into = "u32")]
-pub struct BtUpgradeTimeoutMs(u32);
-
-impl BtUpgradeTimeoutMs {
-    /// Minimum allowed timeout (`1000` ms).
-    pub const MIN: u32 = 1_000;
-    /// Maximum allowed timeout (`10000` ms).
-    pub const MAX: u32 = 10_000;
-    /// Default timeout (`4000` ms).
-    pub const DEFAULT: u32 = speaker_cover_art::config::DEFAULT_BT_UPGRADE_TIMEOUT_MS;
-
-    /// Returns the raw timeout in milliseconds.
-    #[must_use]
-    pub const fn value(self) -> u32 {
-        self.0
-    }
-}
-
-impl Default for BtUpgradeTimeoutMs {
-    fn default() -> Self {
-        Self(Self::DEFAULT)
-    }
-}
-
-impl TryFrom<u32> for BtUpgradeTimeoutMs {
-    type Error = ConfigError;
-
-    fn try_from(val: u32) -> Result<Self, Self::Error> {
-        if (Self::MIN..=Self::MAX).contains(&val) {
-            Ok(Self(val))
-        } else {
-            Err(ConfigError::invalid(format!(
-                "invalid bt_upgrade_timeout_ms '{val}': expected {}..={}",
-                Self::MIN,
-                Self::MAX
-            )))
+        impl Default for $name {
+            fn default() -> Self {
+                Self(Self::DEFAULT)
+            }
         }
-    }
-}
 
-impl From<BtUpgradeTimeoutMs> for u32 {
-    fn from(v: BtUpgradeTimeoutMs) -> Self {
-        v.0
-    }
-}
+        impl TryFrom<u32> for $name {
+            type Error = ConfigError;
 
-/// Negative cache TTL in minutes (`5..=120` min) for confirmed `NotFound` misses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "u32", into = "u32")]
-pub struct NegativeCacheTtlMins(u32);
-
-impl NegativeCacheTtlMins {
-    /// Minimum allowed TTL (`5` min).
-    pub const MIN: u32 = 5;
-    /// Maximum allowed TTL (`120` min).
-    pub const MAX: u32 = 120;
-    /// Default TTL (`30` min).
-    pub const DEFAULT: u32 = speaker_cover_art::config::DEFAULT_NEGATIVE_CACHE_TTL_MINS;
-
-    /// Returns the raw TTL in minutes.
-    #[must_use]
-    pub const fn value(self) -> u32 {
-        self.0
-    }
-}
-
-impl Default for NegativeCacheTtlMins {
-    fn default() -> Self {
-        Self(Self::DEFAULT)
-    }
-}
-
-impl TryFrom<u32> for NegativeCacheTtlMins {
-    type Error = ConfigError;
-
-    fn try_from(val: u32) -> Result<Self, Self::Error> {
-        if (Self::MIN..=Self::MAX).contains(&val) {
-            Ok(Self(val))
-        } else {
-            Err(ConfigError::invalid(format!(
-                "invalid negative_cache_ttl_mins '{val}': expected {}..={}",
-                Self::MIN,
-                Self::MAX
-            )))
+            fn try_from(val: u32) -> Result<Self, Self::Error> {
+                if (Self::MIN..=Self::MAX).contains(&val) {
+                    Ok(Self(val))
+                } else {
+                    Err(ConfigError::invalid(format!(
+                        "invalid {} '{val}': expected {}..={}",
+                        $field,
+                        Self::MIN,
+                        Self::MAX
+                    )))
+                }
+            }
         }
-    }
+
+        impl From<$name> for u32 {
+            fn from(v: $name) -> Self {
+                v.0
+            }
+        }
+    };
 }
 
-impl From<NegativeCacheTtlMins> for u32 {
-    fn from(v: NegativeCacheTtlMins) -> Self {
-        v.0
-    }
-}
+bounded_u32_setting!(
+    /// Minimum Bluetooth cover-art dimension threshold (`100..=400` px) below
+    /// which background hi-res web upgrade runs.
+    BtUpgradeThresholdPx,
+    field = "bt_upgrade_threshold_px",
+    min = 100,
+    max = 400,
+    default = speaker_cover_art::config::DEFAULT_BT_UPGRADE_THRESHOLD_PX
+);
+
+bounded_u32_setting!(
+    /// Background Bluetooth hi-res upgrade time budget (`1000..=10000` ms).
+    BtUpgradeTimeoutMs,
+    field = "bt_upgrade_timeout_ms",
+    min = 1_000,
+    max = 10_000,
+    default = speaker_cover_art::config::DEFAULT_BT_UPGRADE_TIMEOUT_MS
+);
+
+bounded_u32_setting!(
+    /// Negative cache TTL in minutes (`5..=120` min) for confirmed `NotFound` misses.
+    NegativeCacheTtlMins,
+    field = "negative_cache_ttl_mins",
+    min = 5,
+    max = 120,
+    default = speaker_cover_art::config::DEFAULT_NEGATIVE_CACHE_TTL_MINS
+);
 
 /// Persisted cover-art retrieval, verification, and provider settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

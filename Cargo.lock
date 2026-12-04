@@ -5653,7 +5653,6 @@ dependencies = [
  "speaker-common",
  "strsim",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
  "unicode-normalization",

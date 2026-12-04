@@ -1306,6 +1306,12 @@ impl BtWebArtTracker {
     fn cancel_in_flight(&mut self) {
         if let Some((_, handle)) = self.in_flight.take() {
             handle.abort();
+            if let Some(ref rt) = self.rt
+                && let Err(err) = rt.block_on(handle)
+                && err.is_panic()
+            {
+                std::panic::resume_unwind(err.into_panic());
+            }
         }
     }
 }

@@ -1,7 +1,5 @@
 //! Integration tests for Stage 5 perceptual visual verification (200px BT vs 600px web).
 
-use std::io::Cursor;
-
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, Rgb, RgbImage};
 use speaker_cover_art::{VisualVerifyOutcome, verify_cover_match};
@@ -127,7 +125,6 @@ fn rejects_recolored_monochrome_different_and_blocks_minimalist() {
     // 4. Two dark minimalist covers -> blocked by detail gate
     let dark_1 = DynamicImage::ImageRgb8(RgbImage::from_pixel(200, 200, Rgb([10, 10, 12])));
     let dark_2 = DynamicImage::ImageRgb8(RgbImage::from_pixel(600, 600, Rgb([11, 11, 13])));
-    let _ = Cursor::new(Vec::<u8>::new());
     assert!(matches!(
         verify_cover_match(&dark_1, &dark_2),
         VisualVerifyOutcome::SkippedLowDetail { .. }

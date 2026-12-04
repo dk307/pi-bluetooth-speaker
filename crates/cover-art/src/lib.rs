@@ -136,16 +136,19 @@ impl CoverArtResolver {
     pub fn config_snapshot(&self) -> CoverArtConfig {
         self.config
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(|e| {
+                tracing::warn!("Recovered from poisoned CoverArtConfig read lock");
+                e.into_inner()
+            })
             .clone()
     }
 
     /// Replaces the live [`CoverArtConfig`] (used when settings are updated).
     pub fn update_config(&self, next: CoverArtConfig) {
-        *self
-            .config
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
+        *self.config.write().unwrap_or_else(|e| {
+            tracing::warn!("Recovered from poisoned CoverArtConfig write lock");
+            e.into_inner()
+        }) = next;
     }
 
     /// Fetches and validates a direct image URL (such as an ICY `StreamUrl` or
@@ -226,27 +229,11 @@ impl CoverArtResolver {
         stream_url_hint: Option<&str>,
     ) -> LookupOutcome<Vec<u8>> {
         let cfg = self.config_snapshot();
-        if !cfg.mpd_station_art_lookup {
-            return LookupOutcome::NotFound;
-        }
-        let cleaned = clean_station_query(station_name);
-        if cleaned.is_empty() {
-            return LookupOutcome::NotFound;
-        }
-        let key = normalize_cache_component(&cleaned);
-        if let Some(cached) = self.station_cache.get(&key) {
-            return cached;
-        }
-        let outcome = lookup_station_logo_by_name(
-            self.transport.as_ref(),
-            &self.mirror_pool,
-            &self.guards.radio_browser,
-            &cleaned,
-            stream_url_hint,
-            cfg.match_strictness,
-            cfg.user_agent.as_ref(),
-            cfg.homepage_icon_fallback,
-        );
+        let (key, cleaned) = match self.prepare_station_logo_lookup(&cfg, station_name) {
+            Ok(pair) => pair,
+            Err(early) => return early,
+        };
+        let outcome = self.run_station_logo_blocking(&cfg, &cleaned, stream_url_hint);
         self.station_cache.put_outcome(
             key,
             &outcome,
@@ -408,36 +395,18 @@ impl CoverArtResolver {
         stream_url_hint: Option<&str>,
     ) -> LookupOutcome<Vec<u8>> {
         let cfg = self.config_snapshot();
-        if !cfg.mpd_station_art_lookup {
-            return LookupOutcome::NotFound;
-        }
-        let cleaned = clean_station_query(station_name);
-        if cleaned.is_empty() {
-            return LookupOutcome::NotFound;
-        }
-        let key = normalize_cache_component(&cleaned);
-
-        if let Some(cached) = self.station_cache.get(&key) {
-            return cached;
-        }
+        let (key, cleaned) = match self.prepare_station_logo_lookup(&cfg, station_name) {
+            Ok(pair) => pair,
+            Err(early) => return early,
+        };
 
         let this = self.clone();
-        let name_owned = cleaned;
         let hint_owned = stream_url_hint.map(Box::<str>::from);
         let neg_ttl = cfg.negative_cache_ttl();
         self.station_inflight
             .run(key.clone(), move || async move {
                 let outcome = match tokio::task::spawn_blocking(move || {
-                    lookup_station_logo_by_name(
-                        this.transport.as_ref(),
-                        &this.mirror_pool,
-                        &this.guards.radio_browser,
-                        &name_owned,
-                        hint_owned.as_deref(),
-                        cfg.match_strictness,
-                        cfg.user_agent.as_ref(),
-                        cfg.homepage_icon_fallback,
-                    )
+                    this.run_station_logo_blocking(&cfg, &cleaned, hint_owned.as_deref())
                 })
                 .await
                 {
@@ -451,6 +420,43 @@ impl CoverArtResolver {
                 outcome
             })
             .await
+    }
+
+    fn prepare_station_logo_lookup(
+        &self,
+        cfg: &CoverArtConfig,
+        station_name: &str,
+    ) -> Result<(Box<str>, String), LookupOutcome<Vec<u8>>> {
+        if !cfg.mpd_station_art_lookup {
+            return Err(LookupOutcome::NotFound);
+        }
+        let cleaned = clean_station_query(station_name);
+        if cleaned.is_empty() {
+            return Err(LookupOutcome::NotFound);
+        }
+        let key = normalize_cache_component(&cleaned);
+        if let Some(cached) = self.station_cache.get(&key) {
+            return Err(cached);
+        }
+        Ok((key, cleaned))
+    }
+
+    fn run_station_logo_blocking(
+        &self,
+        cfg: &CoverArtConfig,
+        cleaned: &str,
+        stream_url_hint: Option<&str>,
+    ) -> LookupOutcome<Vec<u8>> {
+        lookup_station_logo_by_name(
+            self.transport.as_ref(),
+            &self.mirror_pool,
+            &self.guards.radio_browser,
+            cleaned,
+            stream_url_hint,
+            cfg.match_strictness,
+            cfg.user_agent.as_ref(),
+            cfg.homepage_icon_fallback,
+        )
     }
 
     fn resolve_track_blocking(&self, query: &SanitizedTrackQuery) -> LookupOutcome<Vec<u8>> {

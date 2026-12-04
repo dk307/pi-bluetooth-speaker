@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use hickory_resolver::TokioResolver;
@@ -82,6 +82,8 @@ pub trait Transport: Send + Sync + std::fmt::Debug {
     /// Discovers active Radio-Browser API mirror hostnames via DNS SRV -> PTR -> static list.
     fn discover_radio_browser_mirrors(&self) -> Vec<Box<str>>;
 }
+
+static DNS_RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
 
 /// Production HTTP + DNS transport backed by `ureq` (`rustls`) and `hickory-resolver`.
 #[derive(Debug)]
@@ -214,10 +216,12 @@ impl Transport for LiveTransport {
     }
 
     fn discover_radio_browser_mirrors(&self) -> Vec<Box<str>> {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build();
-        let Ok(rt) = rt else {
+        let Some(rt) = DNS_RT.get_or_init(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()
+        }) else {
             return static_mirrors();
         };
 
