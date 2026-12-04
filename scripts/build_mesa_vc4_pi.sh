@@ -22,11 +22,11 @@
 #   -h                show this help
 #
 # Environment overrides:
-#   REMOTE_HOST (default: root@192.168.2.120)
+#   REMOTE_HOST (default: root@<PI_IP>)
 
 set -euo pipefail
 
-REMOTE_HOST="${REMOTE_HOST:-root@192.168.2.120}"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pi_host.sh"
 OUT_DIR="/tmp/mesa-vc4-out"
 PHASE="build"
 APPROVAL=0
