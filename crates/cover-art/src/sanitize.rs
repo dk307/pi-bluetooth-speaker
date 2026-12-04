@@ -32,18 +32,15 @@ static LEADING_TRACK_NUM_RE: LazyLock<Regex> =
 
 static TRAILING_NOISE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\s*[\(\[]\s*(?:official\s*(?:music\s*)?(?:video|audio|lyric\s*video|visualizer)|4k|hd|hq|\d{4}\s*remaster(?:ed)?|remaster(?:ed)?(?:\s*\d{4})?|radio\s*edit|clean|explicit|ncs\s*release|album\s*version|single\s*version|mono|stereo)\s*[\)\]]\s*$",
+        r"(?i)\s*[\(\[]\s*(?:official\s*(?:music\s*)?(?:video|audio|lyric\s*video|visualizer)|lyrics?|4k|hd|hq|\d{4}\s*remaster(?:ed)?|remaster(?:ed)?(?:\s*\d{4})?|radio\s*edit|clean|explicit|ncs\s*release|album\s*version|single\s*version|mono|stereo)\s*[\)\]]\s*$",
     )
     .expect("valid trailing noise regex")
 });
 
 static UNBRACKETED_NOISE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:\s+-\s+(?:official\s*(?:music\s*)?(?:video|audio)|lyric\s*video|remastered(?:\s*\d{4})?|\d{4}\s*remaster(?:ed)?)|\s+(?:lyrical|lyric\s*video|full\s*(?:video|song)|(?:official\s*(?:music\s*)?|video\s*|audio\s*)(?:video|audio|song)))\s*$")
+    Regex::new(r"(?i)\s+-\s+(?:official\s*(?:video|audio)|lyric\s*video|remastered(?:\s*\d{4})?|\d{4}\s*remaster(?:ed)?)\s*$")
         .expect("valid unbracketed noise regex")
 });
-
-static YOUTUBE_TOPIC_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\s+-\s+topic\s*$").expect("valid topic regex"));
 
 static FEAT_BRACKET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with)\s+[^\)\]]+[\)\]]")
@@ -167,13 +164,7 @@ pub fn normalize_for_match(input: &str) -> String {
 /// from a candidate or query string.
 #[must_use]
 pub fn strip_search_noise(raw: &str) -> String {
-    let base = raw
-        .split(" | ")
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(raw.trim());
-    let mut current = LEADING_TRACK_NUM_RE.replace(base, "").into_owned();
+    let mut current = LEADING_TRACK_NUM_RE.replace(raw.trim(), "").into_owned();
     loop {
         let after_feat = FEAT_BRACKET_RE.replace_all(&current, "").into_owned();
         let after_trailing = TRAILING_NOISE_RE.replace(&after_feat, "").into_owned();
@@ -209,7 +200,7 @@ pub fn sanitize_track_query(
     let title_opt = raw_title.map(str::trim).filter(|s| !s.is_empty());
 
     let (parsed_artist, parsed_title, parsed_album_hint) = match (artist_opt, title_opt) {
-        (Some(a), Some(t)) => (a.to_string(), t.to_string(), None),
+        (Some(a), Some(t)) => strip_redundant_artist_prefix(a, t),
         (None, Some(t)) => split_combined_stream_title(t)?,
         _ => return None,
     };
@@ -227,7 +218,7 @@ pub fn sanitize_track_query(
 
     let variants = RequestedVariants::from_raw(&combined_raw);
 
-    let clean_artist = strip_search_noise(&YOUTUBE_TOPIC_RE.replace(&parsed_artist, ""));
+    let clean_artist = strip_search_noise(&parsed_artist);
     let clean_title = strip_search_noise(&parsed_title);
 
     if is_placeholder_or_too_short(&clean_artist) || is_placeholder_or_too_short(&clean_title) {
@@ -248,6 +239,20 @@ pub fn sanitize_track_query(
         album,
         variants,
     })
+}
+
+fn strip_redundant_artist_prefix(artist: &str, title: &str) -> (String, String, Option<String>) {
+    if let Some((left, right, album)) = split_combined_stream_title(title) {
+        let norm_artist = normalize_for_match(artist);
+        let norm_left = normalize_for_match(&left);
+        if !norm_artist.is_empty()
+            && !norm_left.is_empty()
+            && (norm_artist == norm_left || jaro_winkler(&norm_artist, &norm_left) >= 0.90)
+        {
+            return (artist.to_string(), right, album);
+        }
+    }
+    (artist.to_string(), title.to_string(), None)
 }
 
 fn split_combined_stream_title(raw: &str) -> Option<(String, String, Option<String>)> {
