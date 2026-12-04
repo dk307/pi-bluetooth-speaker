@@ -188,15 +188,11 @@ impl CoverArtResolver {
         raw_album: Option<&str>,
         station_name: Option<&str>,
     ) -> LookupOutcome<Vec<u8>> {
-        let Some(query) = sanitize_track_query(raw_artist, raw_title, raw_album, station_name)
-        else {
-            return LookupOutcome::NotFound;
-        };
-        let key = query.cache_key();
-        let disk_key = format!("{}::{}", key.0, key.1);
-        if let Some(cached) = self.try_cached_track(&key, &disk_key) {
-            return cached;
-        }
+        let (query, key, disk_key) =
+            match self.prepare_track_lookup(raw_artist, raw_title, raw_album, station_name) {
+                Ok(prepared) => prepared,
+                Err(early) => return early,
+            };
         let outcome = self.resolve_track_blocking(&query);
         self.commit_track_outcome(key, &disk_key, &outcome);
         outcome
@@ -253,15 +249,11 @@ impl CoverArtResolver {
         raw_album: Option<&str>,
         station_name: Option<&str>,
     ) -> LookupOutcome<Vec<u8>> {
-        let Some(query) = sanitize_track_query(raw_artist, raw_title, raw_album, station_name)
-        else {
-            return LookupOutcome::NotFound;
-        };
-        let key = query.cache_key();
-        let disk_key = format!("{}::{}", key.0, key.1);
-        if let Some(cached) = self.try_cached_track(&key, &disk_key) {
-            return cached;
-        }
+        let (query, key, disk_key) =
+            match self.prepare_track_lookup(raw_artist, raw_title, raw_album, station_name) {
+                Ok(prepared) => prepared,
+                Err(early) => return early,
+            };
 
         let this = self.clone();
         self.track_inflight
@@ -279,6 +271,25 @@ impl CoverArtResolver {
                 outcome
             })
             .await
+    }
+
+    fn prepare_track_lookup(
+        &self,
+        raw_artist: Option<&str>,
+        raw_title: Option<&str>,
+        raw_album: Option<&str>,
+        station_name: Option<&str>,
+    ) -> Result<(SanitizedTrackQuery, TrackKey, String), LookupOutcome<Vec<u8>>> {
+        let Some(query) = sanitize_track_query(raw_artist, raw_title, raw_album, station_name)
+        else {
+            return Err(LookupOutcome::NotFound);
+        };
+        let key = query.cache_key();
+        let disk_key = format!("{}::{}", key.0, key.1);
+        if let Some(cached) = self.try_cached_track(&key, &disk_key) {
+            return Err(cached);
+        }
+        Ok((query, key, disk_key))
     }
 
     fn try_cached_track(&self, key: &TrackKey, disk_key: &str) -> Option<LookupOutcome<Vec<u8>>> {

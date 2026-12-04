@@ -79,7 +79,6 @@ const HARD_BAD_TOKENS: &[&str] = &[
     "cover band",
     "lullaby",
     "8 bit",
-    "8-bit",
     "ringtone",
 ];
 
@@ -90,7 +89,6 @@ const COMPILATION_TOKENS: &[&str] = &[
     "now thats what i call",
     "compilation",
     "dj mix",
-    "dj-mix",
     "anthology",
 ];
 

@@ -34,6 +34,7 @@ pub const DEFAULT_STATION_CACHE_CAPACITY: usize = 1024;
 const INDEX_FILE: &str = "index.json";
 const INDEX_TMP_FILE: &str = "index.json.tmp";
 const BLOB_TMP_SUFFIX: &str = ".tmp";
+const MAX_STATION_ART_BYTES: usize = 16 * 1024 * 1024;
 
 /// Compile-time-proven non-zero cache capacity (see [`DEFAULT_STATION_CACHE_CAPACITY`]).
 const CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(DEFAULT_STATION_CACHE_CAPACITY)
@@ -252,7 +253,17 @@ impl StationCache {
             name_source,
         } = identity;
         let art_file = match image_bytes {
-            Some(bytes) if !bytes.is_empty() => self.write_blob(url, &bytes)?.map(Box::<str>::from),
+            Some(bytes) if !bytes.is_empty() && bytes.len() <= MAX_STATION_ART_BYTES => {
+                self.write_blob(url, &bytes)?.map(Box::<str>::from)
+            }
+            Some(bytes) if !bytes.is_empty() => {
+                tracing::warn!(
+                    url = %url,
+                    bytes = bytes.len(),
+                    "Station art exceeds cache limit; caching name only"
+                );
+                existing_art
+            }
             // No (or empty) new art: keep any previously cached blob.
             _ => existing_art,
         };

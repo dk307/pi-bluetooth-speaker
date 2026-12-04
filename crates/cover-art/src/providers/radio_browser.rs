@@ -403,16 +403,18 @@ fn fetch_with_mirror_failover(
     params: &[(&str, &str)],
     user_agent: &str,
 ) -> LookupOutcome<Vec<u8>> {
-    if !guard.acquire_blocking() {
-        return LookupOutcome::TransientError;
-    }
     let mirrors = pool.ordered_mirrors(transport);
     if mirrors.is_empty() {
         return LookupOutcome::TransientError;
     }
 
     let mut saw_transient = false;
+    let mut last_retry_after = None;
     for mirror in mirrors {
+        if !guard.acquire_blocking() {
+            saw_transient = true;
+            break;
+        }
         let url = format!("https://{mirror}{path}");
         match transport.get(&url, params, user_agent, None, BodyCap::Json) {
             HttpFetch::TransportError => {
@@ -421,6 +423,7 @@ fn fetch_with_mirror_failover(
             HttpFetch::Response(resp) => {
                 if resp.status == 403 || resp.status == 429 || resp.status >= 500 {
                     saw_transient = true;
+                    last_retry_after = resp.retry_after.or(last_retry_after);
                     continue;
                 }
                 if resp.status == 200 {
@@ -434,7 +437,7 @@ fn fetch_with_mirror_failover(
     }
 
     if saw_transient {
-        guard.record_transient_failure(None);
+        guard.record_transient_failure(last_retry_after);
         LookupOutcome::TransientError
     } else {
         LookupOutcome::NotFound
