@@ -251,7 +251,8 @@ fn query_byurl_once(
     records.sort_by(rank_station_records);
     let best = &records[0];
     let name = best.name.as_deref().unwrap_or("").trim();
-    let image_bytes = resolve_station_record_logo(transport, best, user_agent, homepage_fallback);
+    let (image_bytes, _) =
+        resolve_station_record_logo(transport, best, user_agent, homepage_fallback);
 
     LookupOutcome::Hit(StationLookupHit {
         name: Box::from(name),
@@ -265,7 +266,8 @@ fn query_byurl_once(
 #[must_use]
 #[expect(
     clippy::too_many_arguments,
-    reason = "explicit dependency injection for station search"
+    clippy::too_many_lines,
+    reason = "two-pass exact + similarity-gated station search with explicit dependency injection"
 )]
 pub fn lookup_station_logo_by_name(
     transport: &dyn Transport,
@@ -281,6 +283,8 @@ pub fn lookup_station_logo_by_name(
     if cleaned.is_empty() {
         return LookupOutcome::NotFound;
     }
+
+    let mut saw_transient = false;
 
     // Pass 1: exact name match
     let exact_params = [
@@ -303,9 +307,10 @@ pub fn lookup_station_logo_by_name(
             if let Ok(mut records) = serde_json::from_slice::<Vec<RbStationRecord>>(&body) {
                 records.sort_by(rank_station_records);
                 for st in &records {
-                    if let Some(bytes) =
-                        resolve_station_record_logo(transport, st, user_agent, homepage_fallback)
-                    {
+                    let (bytes_opt, img_transient) =
+                        resolve_station_record_logo(transport, st, user_agent, homepage_fallback);
+                    saw_transient |= img_transient;
+                    if let Some(bytes) = bytes_opt {
                         return LookupOutcome::Hit(bytes);
                     }
                 }
@@ -374,14 +379,19 @@ pub fn lookup_station_logo_by_name(
 
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
     for (_, st) in scored {
-        if let Some(bytes) =
-            resolve_station_record_logo(transport, &st, user_agent, homepage_fallback)
-        {
+        let (bytes_opt, img_transient) =
+            resolve_station_record_logo(transport, &st, user_agent, homepage_fallback);
+        saw_transient |= img_transient;
+        if let Some(bytes) = bytes_opt {
             return LookupOutcome::Hit(bytes);
         }
     }
 
-    LookupOutcome::NotFound
+    if saw_transient {
+        LookupOutcome::TransientError
+    } else {
+        LookupOutcome::NotFound
+    }
 }
 
 fn fetch_with_mirror_failover(
@@ -435,26 +445,30 @@ fn resolve_station_record_logo(
     st: &RbStationRecord,
     user_agent: &str,
     homepage_fallback: bool,
-) -> Option<Vec<u8>> {
+) -> (Option<Vec<u8>>, bool) {
+    let mut saw_transient = false;
     if let Some(favicon) = st
         .favicon
         .as_deref()
         .map(str::trim)
         .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
-        && let (Some(img), _) =
-            fetch_validated_image(transport, favicon, user_agent, ImageKind::StationLogo, None)
     {
-        return Some(img.bytes);
+        let (img_opt, transient) =
+            fetch_validated_image(transport, favicon, user_agent, ImageKind::StationLogo, None);
+        saw_transient |= transient;
+        if let Some(img) = img_opt {
+            return (Some(img.bytes), false);
+        }
     }
 
     if homepage_fallback
         && let Some(homepage) = st.homepage.as_deref()
         && let Some(img) = fetch_homepage_icon(transport, homepage, user_agent)
     {
-        return Some(img.bytes);
+        return (Some(img.bytes), false);
     }
 
-    None
+    (None, saw_transient)
 }
 
 fn rank_station_records(a: &RbStationRecord, b: &RbStationRecord) -> Ordering {

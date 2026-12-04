@@ -1280,6 +1280,7 @@ impl BtWebArtTracker {
                 Ok(BtWebArtOutcome::TransientError) => {
                     self.last_failed = Some((finished_key, Instant::now()));
                 }
+                Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
                 Ok(BtWebArtOutcome::NotFound) | Err(_) => {}
             }
         }
@@ -1350,6 +1351,7 @@ async fn run_bt_web_art_task(
 
     match tokio::task::spawn_blocking(move || decode_cover_bytes(&bytes)).await {
         Ok(Some((buf, seed))) => BtWebArtOutcome::Hit(buf, seed),
+        Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
         Ok(None) | Err(_) => BtWebArtOutcome::NotFound,
     }
 }

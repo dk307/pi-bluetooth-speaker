@@ -120,8 +120,10 @@ impl ProviderGuard {
                 guard.tokens -= 1.0;
                 Duration::ZERO
             } else {
-                let deficit = 1.0 - guard.tokens;
-                guard.tokens = 0.0;
+                // Debit the token under the lock so concurrent callers serialize
+                // onto distinct future slots instead of waking together.
+                guard.tokens -= 1.0;
+                let deficit = -guard.tokens;
                 Duration::from_secs_f64(deficit * self.min_interval.as_secs_f64())
             }
         };

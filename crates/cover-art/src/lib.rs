@@ -70,8 +70,14 @@ impl CoverArtResolver {
     /// persistent on-disk track cache at `DEFAULT_TRACK_ART_CACHE_DIR`.
     #[must_use]
     pub fn new(config: SharedCoverArtConfig) -> Self {
-        let disk_cache = TrackArtDiskCache::at(DEFAULT_TRACK_ART_CACHE_DIR)
-            .unwrap_or_else(|_| TrackArtDiskCache::disabled());
+        let disk_cache = TrackArtDiskCache::at(DEFAULT_TRACK_ART_CACHE_DIR).unwrap_or_else(|e| {
+            tracing::warn!(
+                error = %e,
+                path = DEFAULT_TRACK_ART_CACHE_DIR,
+                "Persistent track art cache unavailable; using in-memory only"
+            );
+            TrackArtDiskCache::disabled()
+        });
         Self::with_parts(config, Arc::new(LiveTransport::new()), Arc::new(disk_cache))
     }
 

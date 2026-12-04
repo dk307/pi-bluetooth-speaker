@@ -213,8 +213,16 @@ impl TrackArtDiskCache {
             rec.art_file.clone()
         };
         let path = dir.join(art_file.as_ref());
-        let bytes = fs::read(path).ok()?;
-        (!bytes.is_empty()).then_some(bytes)
+        let bytes = match fs::read(path) {
+            Ok(b) if !b.is_empty() => b,
+            Ok(_) => return None,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+            Err(e) => {
+                tracing::warn!(error = %e, file = %art_file, "Failed to read cached track art blob");
+                return None;
+            }
+        };
+        Some(bytes)
     }
 
     /// Persists validated `bytes` under `key` using atomic temp-file + rename.
@@ -259,15 +267,15 @@ impl TrackArtDiskCache {
             (guard.iter().cloned().collect::<Vec<_>>(), evicted)
         };
 
-        for old_file in evicted {
-            let _ = fs::remove_file(dir.join(old_file.as_ref()));
-        }
-
         let index_tmp = dir.join("index.json.tmp");
         let index_path = dir.join("index.json");
         let json = serde_json::to_vec(&snapshot)?;
         fs::write(&index_tmp, json)?;
         fs::rename(index_tmp, index_path)?;
+
+        for old_file in evicted {
+            let _ = fs::remove_file(dir.join(old_file.as_ref()));
+        }
         Ok(())
     }
 
