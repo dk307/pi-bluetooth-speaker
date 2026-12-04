@@ -7,6 +7,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.5.0](https://github.com/dk307/pi-bluetooth-speaker/compare/v2.4.0...v2.5.0) - 2026-12-04
+
+### Added
+
+- *(ui)* per-row source actions + player title routing by active source ([#120](https://github.com/dk307/pi-bluetooth-speaker/pull/120))
+
+### Other
+
+- Unify list rows onto shared M3 ExpressiveListRow component ([#124](https://github.com/dk307/pi-bluetooth-speaker/pull/124))
+- Add Network settings screens (NetworkManager, Wi-Fi/Ethernet, virtual keyboard) ([#119](https://github.com/dk307/pi-bluetooth-speaker/pull/119))
+- MPD playlist browsing: two-level playlist browser on Now Playing ([#117](https://github.com/dk307/pi-bluetooth-speaker/pull/117))
+- *(audio-manager)* synchronize reconcile timer test before pausing … ([#122](https://github.com/dk307/pi-bluetooth-speaker/pull/122))
+- update Cargo.toml dependencies
+
 ## [2.4.0](https://github.com/dk307/pi-bluetooth-speaker/compare/v2.3.0...v2.4.0) - 2026-11-27
 
 ### Added
