@@ -84,6 +84,9 @@ pub fn validate_image_bytes(bytes: Vec<u8>, kind: ImageKind) -> Option<Validated
     let mut limits = Limits::no_limits();
     limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
     limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
+    // Bound the decoded frame: 10k x 10k RGB alone is ~300 MB, which can
+    // OOM the 1 GB Pi appliance on a hostile/oversized remote image.
+    limits.max_alloc = Some(64 * 1024 * 1024);
 
     let mut dim_reader = ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()

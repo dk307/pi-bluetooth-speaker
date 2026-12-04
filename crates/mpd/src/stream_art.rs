@@ -1273,6 +1273,7 @@ fn fetch_cached_image(
 }
 
 fn fetch_image_bytes(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
+    const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
     let mut resp = agent.get(url).call().ok()?;
     let ct = resp
         .headers()
@@ -1282,8 +1283,15 @@ fn fetch_image_bytes(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut bytes = Vec::new();
-    resp.body_mut().as_reader().read_to_end(&mut bytes).ok()?;
-    validate_image_bytes(bytes, ImageKind::TrackArt).map(|v| v.bytes)
+    resp.body_mut()
+        .as_reader()
+        .take((MAX_IMAGE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    validate_image_bytes(bytes, ImageKind::StationLogo).map(|v| v.bytes)
 }
 
 /// Compile-time proof that [`StreamArtResolver`] and [`StreamArtResolverMock`] are `Send + Sync`.

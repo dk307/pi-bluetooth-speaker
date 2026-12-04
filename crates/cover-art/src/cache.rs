@@ -247,24 +247,36 @@ impl TrackArtDiskCache {
             fs::rename(&tmp_path, &blob_path)?;
         }
 
-        let (snapshot, evicted) = {
+        let (snapshot, stale_files) = {
             let mut guard = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.retain(|r| r.key.as_ref() != key);
+            let mut candidates = Vec::new();
+            guard.retain(|r| {
+                if r.key.as_ref() == key {
+                    candidates.push(r.art_file.clone());
+                    false
+                } else {
+                    true
+                }
+            });
             guard.push_back(TrackDiskRecord {
                 key: Box::from(key),
-                art_file: filename,
+                art_file: filename.clone(),
                 fetched_at: now_unix_secs(),
             });
-            let mut evicted = Vec::new();
             while guard.len() > self.capacity.get() {
                 if let Some(old) = guard.pop_front() {
-                    evicted.push(old.art_file);
+                    candidates.push(old.art_file);
                 }
             }
-            (guard.iter().cloned().collect::<Vec<_>>(), evicted)
+            let snapshot = guard.iter().cloned().collect::<Vec<_>>();
+            let stale_files: Vec<Box<str>> = candidates
+                .into_iter()
+                .filter(|f| !snapshot.iter().any(|r| r.art_file == *f))
+                .collect();
+            (snapshot, stale_files)
         };
 
         let index_tmp = dir.join("index.json.tmp");
@@ -273,7 +285,7 @@ impl TrackArtDiskCache {
         fs::write(&index_tmp, json)?;
         fs::rename(index_tmp, index_path)?;
 
-        for old_file in evicted {
+        for old_file in stale_files {
             if let Err(err) = fs::remove_file(dir.join(old_file.as_ref())) {
                 tracing::warn!(error = %err, file = %old_file, "Failed to remove evicted track art blob");
             }

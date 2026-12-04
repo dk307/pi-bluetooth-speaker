@@ -337,6 +337,7 @@ pub fn lookup_station_logo_by_name(
         user_agent,
     ) {
         LookupOutcome::Hit(b) => b,
+        LookupOutcome::NotFound if saw_transient => return LookupOutcome::TransientError,
         LookupOutcome::NotFound => return LookupOutcome::NotFound,
         LookupOutcome::TransientError => return LookupOutcome::TransientError,
     };

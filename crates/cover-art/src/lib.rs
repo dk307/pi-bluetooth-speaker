@@ -479,7 +479,7 @@ impl CoverArtResolver {
             let scored = score_candidates(query, candidates, cfg.match_strictness);
             for item in scored {
                 if let Some(hires_img) =
-                    self.fetch_candidate_hires_validated(&item, &cfg, &mut saw_transient)
+                    self.fetch_candidate_hires_validated(&item, &cfg, &mut saw_transient, None)
                 {
                     tracing::info!(
                         provider = ?item.candidate.provider,
@@ -559,8 +559,14 @@ impl CoverArtResolver {
                     }
                     VisualVerifyOutcome::Rejected(_) => {}
                     VisualVerifyOutcome::Accepted(_) => {
-                        if let Some(hires_img) =
-                            self.fetch_candidate_hires_validated(&item, cfg, &mut saw_transient)
+                        let hires_remaining = budget.saturating_sub(started.elapsed());
+                        if !hires_remaining.is_zero()
+                            && let Some(hires_img) = self.fetch_candidate_hires_validated(
+                                &item,
+                                cfg,
+                                &mut saw_transient,
+                                Some(hires_remaining),
+                            )
                             && hires_img.width.min(hires_img.height) >= MIN_BT_UPGRADED_DIM
                             && hires_img.width.min(hires_img.height) > bt_min_dim
                         {
@@ -621,6 +627,7 @@ impl CoverArtResolver {
         scored: &ScoredCandidate,
         cfg: &CoverArtConfig,
         saw_transient: &mut bool,
+        timeout_override: Option<std::time::Duration>,
     ) -> Option<ValidatedImage> {
         let urls = std::iter::once(scored.candidate.hires_url.as_ref())
             .chain(scored.candidate.fallback_urls.iter().map(AsRef::as_ref));
@@ -630,7 +637,7 @@ impl CoverArtResolver {
                 url,
                 cfg.user_agent.as_ref(),
                 ImageKind::TrackArt,
-                None,
+                timeout_override,
             );
             if transient {
                 *saw_transient = true;

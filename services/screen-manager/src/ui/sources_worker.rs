@@ -641,9 +641,16 @@ impl ArtTracker {
                         image_bytes: Some(bytes.clone()),
                         name_source: StationNameSource::RadioBrowser,
                     };
-                    let _ = Arc::clone(&cache)
+                    if let Err(err) = Arc::clone(&cache)
                         .put_async(tr.file.as_ref(), identity)
-                        .await;
+                        .await
+                    {
+                        tracing::warn!(
+                            error = %err,
+                            url = %tr.file,
+                            "Failed to persist station identity cache entry"
+                        );
+                    }
                 } else if matches!(
                     art.source,
                     speaker_mpd::ArtSource::DefaultLogo | speaker_mpd::ArtSource::None
