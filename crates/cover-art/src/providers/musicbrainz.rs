@@ -106,11 +106,12 @@ pub fn search_musicbrainz(
             if resp.status != 200 {
                 return LookupOutcome::NotFound;
             }
-            guard.record_success();
 
             let Ok(parsed) = serde_json::from_slice::<MbRecordingSearchResponse>(&resp.body) else {
-                return LookupOutcome::NotFound;
+                guard.record_transient_failure(None);
+                return LookupOutcome::TransientError;
             };
+            guard.record_success();
 
             let mut candidates = Vec::new();
             for rec in parsed.recordings {

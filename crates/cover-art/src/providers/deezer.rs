@@ -90,11 +90,12 @@ fn query_once(
             if resp.status != 200 {
                 return LookupOutcome::NotFound;
             }
-            guard.record_success();
 
             let Ok(parsed) = serde_json::from_slice::<DeezerSearchResponse>(&resp.body) else {
-                return LookupOutcome::NotFound;
+                guard.record_transient_failure(None);
+                return LookupOutcome::TransientError;
             };
+            guard.record_success();
             if parsed.total == Some(0) || parsed.data.is_empty() {
                 return LookupOutcome::NotFound;
             }

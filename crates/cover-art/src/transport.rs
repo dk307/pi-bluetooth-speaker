@@ -167,29 +167,19 @@ impl Transport for LiveTransport {
             });
         }
 
-        let mut body = Vec::new();
-        let read_ok = match cap {
-            BodyCap::Json => resp
-                .body_mut()
-                .as_reader()
-                .take(MAX_JSON_BYTES)
-                .read_to_end(&mut body)
-                .is_ok(),
-            BodyCap::Html => resp
-                .body_mut()
-                .as_reader()
-                .take(MAX_HTML_BYTES)
-                .read_to_end(&mut body)
-                .is_ok(),
-            BodyCap::Image => {
-                resp.body_mut()
-                    .as_reader()
-                    .take(MAX_IMAGE_BYTES + 1)
-                    .read_to_end(&mut body)
-                    .is_ok()
-                    && u64::try_from(body.len()).unwrap_or(u64::MAX) <= MAX_IMAGE_BYTES
-            }
+        let limit = match cap {
+            BodyCap::Json => MAX_JSON_BYTES,
+            BodyCap::Html => MAX_HTML_BYTES,
+            BodyCap::Image => MAX_IMAGE_BYTES,
         };
+        let mut body = Vec::new();
+        let read_ok = resp
+            .body_mut()
+            .as_reader()
+            .take(limit + 1)
+            .read_to_end(&mut body)
+            .is_ok()
+            && u64::try_from(body.len()).unwrap_or(u64::MAX) <= limit;
         if !read_ok {
             return HttpFetch::TransportError;
         }

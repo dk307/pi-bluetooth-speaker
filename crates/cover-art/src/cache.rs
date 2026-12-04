@@ -247,43 +247,48 @@ impl TrackArtDiskCache {
             fs::rename(&tmp_path, &blob_path)?;
         }
 
-        let (snapshot, stale_files) = {
-            let mut guard = self
+        let mut next_state = {
+            let guard = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut candidates = Vec::new();
-            guard.retain(|r| {
-                if r.key.as_ref() == key {
-                    candidates.push(r.art_file.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            guard.push_back(TrackDiskRecord {
-                key: Box::from(key),
-                art_file: filename.clone(),
-                fetched_at: now_unix_secs(),
-            });
-            while guard.len() > self.capacity.get() {
-                if let Some(old) = guard.pop_front() {
-                    candidates.push(old.art_file);
-                }
-            }
-            let snapshot = guard.iter().cloned().collect::<Vec<_>>();
-            let stale_files: Vec<Box<str>> = candidates
-                .into_iter()
-                .filter(|f| !snapshot.iter().any(|r| r.art_file == *f))
-                .collect();
-            (snapshot, stale_files)
+            guard.clone()
         };
+        let mut candidates = Vec::new();
+        next_state.retain(|r| {
+            if r.key.as_ref() == key {
+                candidates.push(r.art_file.clone());
+                false
+            } else {
+                true
+            }
+        });
+        next_state.push_back(TrackDiskRecord {
+            key: Box::from(key),
+            art_file: filename.clone(),
+            fetched_at: now_unix_secs(),
+        });
+        while next_state.len() > self.capacity.get() {
+            if let Some(old) = next_state.pop_front() {
+                candidates.push(old.art_file);
+            }
+        }
+        let snapshot: Vec<TrackDiskRecord> = next_state.iter().cloned().collect();
+        let stale_files: Vec<Box<str>> = candidates
+            .into_iter()
+            .filter(|f| !snapshot.iter().any(|r| r.art_file == *f))
+            .collect();
 
         let index_tmp = dir.join("index.json.tmp");
         let index_path = dir.join("index.json");
         let json = serde_json::to_vec(&snapshot)?;
         fs::write(&index_tmp, json)?;
         fs::rename(index_tmp, index_path)?;
+
+        *self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = next_state;
 
         for old_file in stale_files {
             if let Err(err) = fs::remove_file(dir.join(old_file.as_ref())) {

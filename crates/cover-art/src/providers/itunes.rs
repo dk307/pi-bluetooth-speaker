@@ -63,11 +63,12 @@ pub fn search_itunes(
             if resp.status != 200 {
                 return LookupOutcome::NotFound;
             }
-            guard.record_success();
 
             let Ok(parsed) = serde_json::from_slice::<ItunesSearchResponse>(&resp.body) else {
-                return LookupOutcome::NotFound;
+                guard.record_transient_failure(None);
+                return LookupOutcome::TransientError;
             };
+            guard.record_success();
             let candidates: Vec<TrackCandidate> = parsed
                 .results
                 .into_iter()

@@ -408,6 +408,7 @@ fn fetch_with_mirror_failover(
         return LookupOutcome::TransientError;
     }
 
+    let mut attempted = false;
     let mut saw_transient = false;
     let mut last_retry_after = None;
     for mirror in mirrors {
@@ -415,6 +416,7 @@ fn fetch_with_mirror_failover(
             saw_transient = true;
             break;
         }
+        attempted = true;
         let url = format!("https://{mirror}{path}");
         match transport.get(&url, params, user_agent, None, BodyCap::Json) {
             HttpFetch::TransportError => {
@@ -431,13 +433,14 @@ fn fetch_with_mirror_failover(
                     pool.mark_healthy(mirror.as_ref());
                     return LookupOutcome::Hit(resp.body);
                 }
-                return LookupOutcome::NotFound;
             }
         }
     }
 
     if saw_transient {
-        guard.record_transient_failure(last_retry_after);
+        if attempted {
+            guard.record_transient_failure(last_retry_after);
+        }
         LookupOutcome::TransientError
     } else {
         LookupOutcome::NotFound

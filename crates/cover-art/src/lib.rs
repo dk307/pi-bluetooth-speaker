@@ -580,6 +580,10 @@ impl CoverArtResolver {
                             )
                             && hires_img.width.min(hires_img.height) >= MIN_BT_UPGRADED_DIM
                             && hires_img.width.min(hires_img.height) > bt_min_dim
+                            && matches!(
+                                verify_cover_match(&bt_img.decoded, &hires_img.decoded),
+                                VisualVerifyOutcome::Accepted(_)
+                            )
                         {
                             tracing::info!(
                                 provider = ?item.candidate.provider,
