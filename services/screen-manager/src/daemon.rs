@@ -1151,7 +1151,7 @@ impl BtWebArtKey {
     fn from_pb(pb: &speaker_bluetooth::BtPlaybackState) -> Option<Self> {
         let artist = pb.artist.trim();
         let title = pb.title.trim();
-        if artist.is_empty() || title.is_empty() {
+        if title.is_empty() {
             return None;
         }
         let album = pb.album.trim();
@@ -1322,13 +1322,14 @@ async fn run_bt_web_art_task(
     key: BtWebArtKey,
     has_image_handle: bool,
 ) -> BtWebArtOutcome {
+    let artist_opt = (!key.artist.is_empty()).then_some(key.artist.as_ref());
     let outcome = if let Some(ref path) = key.cover_path {
         let Ok(bt_bytes) = tokio::fs::read(path.as_ref()).await else {
             return BtWebArtOutcome::NotFound;
         };
         resolver
             .resolve_bluetooth_hires_upgrade(
-                Some(key.artist.as_ref()),
+                artist_opt,
                 Some(key.title.as_ref()),
                 key.album.as_deref(),
                 &bt_bytes,
@@ -1337,7 +1338,7 @@ async fn run_bt_web_art_task(
     } else if !has_image_handle && resolver.config_snapshot().bluetooth_web_art_lookup {
         resolver
             .resolve_track_art(
-                Some(key.artist.as_ref()),
+                artist_opt,
                 Some(key.title.as_ref()),
                 key.album.as_deref(),
                 None,
@@ -1349,16 +1350,46 @@ async fn run_bt_web_art_task(
 
     let bytes = match outcome {
         speaker_cover_art::LookupOutcome::Hit(b) => b,
-        speaker_cover_art::LookupOutcome::NotFound => return BtWebArtOutcome::NotFound,
+        speaker_cover_art::LookupOutcome::NotFound => {
+            tracing::info!(
+                artist = %key.artist,
+                title = %key.title,
+                album = ?key.album,
+                bip = key.cover_path.is_some(),
+                "Bluetooth cover art not found"
+            );
+            return BtWebArtOutcome::NotFound;
+        }
         speaker_cover_art::LookupOutcome::TransientError => {
+            tracing::info!(
+                artist = %key.artist,
+                title = %key.title,
+                "Bluetooth cover art lookup hit transient error"
+            );
             return BtWebArtOutcome::TransientError;
         }
     };
 
     match tokio::task::spawn_blocking(move || decode_cover_bytes(&bytes)).await {
-        Ok(Some((buf, seed))) => BtWebArtOutcome::Hit(buf, seed),
+        Ok(Some((buf, seed))) => {
+            tracing::info!(
+                artist = %key.artist,
+                title = %key.title,
+                album = ?key.album,
+                bip_upgrade = key.cover_path.is_some(),
+                "Bluetooth cover art resolved"
+            );
+            BtWebArtOutcome::Hit(buf, seed)
+        }
         Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
-        Ok(None) | Err(_) => BtWebArtOutcome::NotFound,
+        Ok(None) | Err(_) => {
+            tracing::warn!(
+                artist = %key.artist,
+                title = %key.title,
+                "Bluetooth cover art decode failed"
+            );
+            BtWebArtOutcome::NotFound
+        }
     }
 }
 

@@ -38,9 +38,12 @@ static TRAILING_NOISE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static UNBRACKETED_NOISE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\s+-\s+(?:official\s*(?:video|audio)|lyric\s*video|remastered(?:\s*\d{4})?|\d{4}\s*remaster(?:ed)?)\s*$")
+    Regex::new(r"(?i)(?:\s+-\s+(?:official\s*(?:music\s*)?(?:video|audio)|lyric\s*video|remastered(?:\s*\d{4})?|\d{4}\s*remaster(?:ed)?)|\s+(?:lyrical|lyric\s*video|full\s*(?:video|song)|(?:official\s*(?:music\s*)?|video\s*|audio\s*)(?:video|audio|song)))\s*$")
         .expect("valid unbracketed noise regex")
 });
+
+static YOUTUBE_TOPIC_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\s+-\s+topic\s*$").expect("valid topic regex"));
 
 static FEAT_BRACKET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with)\s+[^\)\]]+[\)\]]")
@@ -164,7 +167,13 @@ pub fn normalize_for_match(input: &str) -> String {
 /// from a candidate or query string.
 #[must_use]
 pub fn strip_search_noise(raw: &str) -> String {
-    let mut current = LEADING_TRACK_NUM_RE.replace(raw.trim(), "").into_owned();
+    let base = raw
+        .split(" | ")
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw.trim());
+    let mut current = LEADING_TRACK_NUM_RE.replace(base, "").into_owned();
     loop {
         let after_feat = FEAT_BRACKET_RE.replace_all(&current, "").into_owned();
         let after_trailing = TRAILING_NOISE_RE.replace(&after_feat, "").into_owned();
@@ -218,7 +227,7 @@ pub fn sanitize_track_query(
 
     let variants = RequestedVariants::from_raw(&combined_raw);
 
-    let clean_artist = strip_search_noise(&parsed_artist);
+    let clean_artist = strip_search_noise(&YOUTUBE_TOPIC_RE.replace(&parsed_artist, ""));
     let clean_title = strip_search_noise(&parsed_title);
 
     if is_placeholder_or_too_short(&clean_artist) || is_placeholder_or_too_short(&clean_title) {

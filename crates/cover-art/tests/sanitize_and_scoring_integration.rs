@@ -145,3 +145,26 @@ fn scoring_rejects_karaoke_and_compilations_and_handles_swapped_order() {
     assert_eq!(swapped_scored.len(), 1);
     assert!(swapped_scored[0].matched_swapped);
 }
+
+#[test]
+fn youtube_topic_and_pipe_noise_sanitization() {
+    let q1 = sanitize_track_query(
+        Some("Mika Singh - Topic"),
+        Some("Jadoo Ki Jhappi Lyrical | Ramaiya Vastavaiya | Mika Singh"),
+        None,
+        None,
+    )
+    .expect("topic + pipe query");
+    assert_eq!(q1.artist.as_ref(), "Mika Singh");
+    assert_eq!(q1.title.as_ref(), "Jadoo Ki Jhappi");
+
+    let q2 = sanitize_track_query(
+        None,
+        Some("Toto - Africa Full Video | Greatest Hits"),
+        None,
+        None,
+    )
+    .expect("combined pipe query");
+    assert_eq!(q2.artist.as_ref(), "Toto");
+    assert_eq!(q2.title.as_ref(), "Africa");
+}

@@ -166,4 +166,23 @@ fn bt_web_art_tracker_upgrades_low_res_bip_and_supports_non_bip_fallback() {
         matches!(update3.cover, Some(None)),
         "expected stopped non-BIP playback to clear cover art"
     );
+
+    // Combined "Artist - Song" title with empty artist (common on browser AVRCP)
+    let pb_combined = BtPlaybackState {
+        title: Box::from("Artist - Song"),
+        artist: Box::from(""),
+        status: Box::from("playing"),
+        ..Default::default()
+    };
+    let mut update4 = BtSharedUpdate::default();
+    tracker.poll_and_schedule(Some(&pb_combined), &mut update4);
+    let deadline4 = Instant::now() + Duration::from_secs(5);
+    while update4.cover.is_none() && Instant::now() < deadline4 {
+        std::thread::sleep(Duration::from_millis(25));
+        tracker.poll_and_schedule(Some(&pb_combined), &mut update4);
+    }
+    assert!(
+        matches!(update4.cover, Some(Some(_))),
+        "expected combined title with empty artist to resolve via web fallback"
+    );
 }
