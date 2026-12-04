@@ -1212,20 +1212,19 @@ impl BtWebArtTracker {
         pb: Option<&speaker_bluetooth::BtPlaybackState>,
         update: &mut BtSharedUpdate,
     ) {
-        self.collect_finished(update);
+        let current_key = pb
+            .filter(|p| !p.has_no_track() && !p.status.eq_ignore_ascii_case("stopped"))
+            .and_then(BtWebArtKey::from_pb);
+        self.collect_finished(current_key.as_ref(), update);
 
         let Some(pb) = pb else {
             self.reset_state(update);
             return;
         };
-        if pb.has_no_track() || pb.status.eq_ignore_ascii_case("stopped") {
-            self.reset_state(update);
-            return;
-        }
         if pb.cover_art_path.is_some() {
             self.published_non_bip = false;
         }
-        let Some(key) = BtWebArtKey::from_pb(pb) else {
+        let Some(key) = current_key else {
             self.reset_state(update);
             return;
         };
@@ -1255,7 +1254,7 @@ impl BtWebArtTracker {
         self.in_flight = Some((key, handle));
     }
 
-    fn collect_finished(&mut self, update: &mut BtSharedUpdate) {
+    fn collect_finished(&mut self, current_key: Option<&BtWebArtKey>, update: &mut BtSharedUpdate) {
         let finished = if self
             .in_flight
             .as_ref()
@@ -1270,15 +1269,19 @@ impl BtWebArtTracker {
         {
             match rt.block_on(handle) {
                 Ok(BtWebArtOutcome::Hit(buffer, seed)) => {
-                    self.last_failed = None;
-                    if finished_key.cover_path.is_none() {
-                        self.published_non_bip = true;
+                    if Some(&finished_key) == current_key {
+                        self.last_failed = None;
+                        if finished_key.cover_path.is_none() {
+                            self.published_non_bip = true;
+                        }
+                        update.cover = Some(Some(buffer));
+                        update.cover_seed = Some(seed);
                     }
-                    update.cover = Some(Some(buffer));
-                    update.cover_seed = Some(seed);
                 }
                 Ok(BtWebArtOutcome::TransientError) => {
-                    self.last_failed = Some((finished_key, Instant::now()));
+                    if Some(&finished_key) == current_key {
+                        self.last_failed = Some((finished_key, Instant::now()));
+                    }
                 }
                 Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
                 Ok(BtWebArtOutcome::NotFound) | Err(_) => {}
