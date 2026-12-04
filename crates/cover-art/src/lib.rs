@@ -478,8 +478,18 @@ impl CoverArtResolver {
 
             let scored = score_candidates(query, candidates, cfg.match_strictness);
             for item in scored {
-                if let Some(bytes) = self.fetch_candidate_hires(&item, &cfg, &mut saw_transient) {
-                    return LookupOutcome::Hit(bytes);
+                if let Some(hires_img) =
+                    self.fetch_candidate_hires_validated(&item, &cfg, &mut saw_transient)
+                {
+                    tracing::info!(
+                        provider = ?item.candidate.provider,
+                        artist = %query.artist,
+                        title = %query.title,
+                        width = hires_img.width,
+                        height = hires_img.height,
+                        "Track cover art fetched from web provider"
+                    );
+                    return LookupOutcome::Hit(hires_img.bytes);
                 }
             }
         }
@@ -554,6 +564,16 @@ impl CoverArtResolver {
                             && hires_img.width.min(hires_img.height) >= MIN_BT_UPGRADED_DIM
                             && hires_img.width.min(hires_img.height) > bt_min_dim
                         {
+                            tracing::info!(
+                                provider = ?item.candidate.provider,
+                                artist = %query.artist,
+                                title = %query.title,
+                                bt_width = bt_img.width,
+                                bt_height = bt_img.height,
+                                upgraded_width = hires_img.width,
+                                upgraded_height = hires_img.height,
+                                "Bluetooth cover art upgraded from web provider"
+                            );
                             return LookupOutcome::Hit(hires_img.bytes);
                         }
                     }
@@ -594,16 +614,6 @@ impl CoverArtResolver {
                 cfg.user_agent.as_ref(),
             ),
         }
-    }
-
-    fn fetch_candidate_hires(
-        &self,
-        scored: &ScoredCandidate,
-        cfg: &CoverArtConfig,
-        saw_transient: &mut bool,
-    ) -> Option<Vec<u8>> {
-        self.fetch_candidate_hires_validated(scored, cfg, saw_transient)
-            .map(|v| v.bytes)
     }
 
     fn fetch_candidate_hires_validated(
