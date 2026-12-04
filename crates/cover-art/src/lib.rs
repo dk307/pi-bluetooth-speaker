@@ -304,8 +304,10 @@ impl CoverArtResolver {
         let neg_ttl = self.config_snapshot().negative_cache_ttl();
         self.track_cache
             .put_outcome(key, outcome, POSITIVE_MEMORY_TTL, neg_ttl);
-        if let LookupOutcome::Hit(bytes) = outcome {
-            let _ = self.track_disk_cache.put(disk_key, bytes);
+        if let LookupOutcome::Hit(bytes) = outcome
+            && let Err(err) = self.track_disk_cache.put(disk_key, bytes)
+        {
+            tracing::warn!(error = %err, key = %disk_key, "Failed to persist track art cache entry");
         }
     }
 

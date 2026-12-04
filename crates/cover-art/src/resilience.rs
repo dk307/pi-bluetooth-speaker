@@ -120,18 +120,20 @@ impl ProviderGuard {
                 guard.tokens -= 1.0;
                 Duration::ZERO
             } else {
+                let deficit = 1.0 - guard.tokens;
+                let needed = Duration::from_secs_f64(deficit * self.min_interval.as_secs_f64());
+                if needed > Duration::from_secs(2) {
+                    return false;
+                }
                 // Debit the token under the lock so concurrent callers serialize
                 // onto distinct future slots instead of waking together.
                 guard.tokens -= 1.0;
-                let deficit = -guard.tokens;
-                Duration::from_secs_f64(deficit * self.min_interval.as_secs_f64())
+                needed
             }
         };
 
         if !wait.is_zero() {
-            // Avoid blocking a worker for more than 2 seconds on a single token;
-            // if a strict 1 req/s limiter has a small wait, sleep it cleanly.
-            std::thread::sleep(wait.min(Duration::from_secs(2)));
+            std::thread::sleep(wait);
         }
         true
     }

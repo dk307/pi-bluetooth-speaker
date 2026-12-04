@@ -20,6 +20,7 @@ use crate::resilience::parse_retry_after;
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_JSON_BYTES: u64 = 512 * 1024;
 const MAX_HTML_BYTES: u64 = 256 * 1024;
+const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Static fallback Radio-Browser mirrors used when DNS SRV and PTR fail.
 pub const STATIC_RADIO_BROWSER_MIRRORS: &[&str] = &[
@@ -180,7 +181,14 @@ impl Transport for LiveTransport {
                 .take(MAX_HTML_BYTES)
                 .read_to_end(&mut body)
                 .is_ok(),
-            BodyCap::Image => resp.body_mut().as_reader().read_to_end(&mut body).is_ok(),
+            BodyCap::Image => {
+                resp.body_mut()
+                    .as_reader()
+                    .take(MAX_IMAGE_BYTES + 1)
+                    .read_to_end(&mut body)
+                    .is_ok()
+                    && u64::try_from(body.len()).unwrap_or(u64::MAX) <= MAX_IMAGE_BYTES
+            }
         };
         if !read_ok {
             return HttpFetch::TransportError;

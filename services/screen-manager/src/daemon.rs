@@ -2269,9 +2269,10 @@ impl BtMonitorState {
             &mut self.cover,
             &mut self.settle,
         );
-        if let Some(ref mut web_art) = self.web_art {
-            let pb_opt = combined.as_ref().ok().and_then(|s| s.playback.as_ref());
-            web_art.poll_and_schedule(pb_opt, &mut update);
+        if let Some(ref mut web_art) = self.web_art
+            && let Ok(ref snapshot) = combined
+        {
+            web_art.poll_and_schedule(snapshot.playback.as_ref(), &mut update);
         }
         // Move the owned link result out (no clone) and reuse the active-device
         // address the combined snapshot already resolved — no second

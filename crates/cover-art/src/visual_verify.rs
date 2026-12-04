@@ -355,9 +355,13 @@ fn evaluate_patches(
     const C1: f64 = 0.01 * 0.01;
     const C2: f64 = 0.03 * 0.03;
 
-    let mut ssims = Vec::with_capacity(NUM_PATCHES);
-    let mut oklabs = Vec::with_capacity(NUM_PATCHES);
-    let mut chromas = Vec::with_capacity(NUM_PATCHES);
+    struct PatchMetrics {
+        ssim: f64,
+        oklab: f64,
+        chroma: f64,
+    }
+
+    let mut patches = Vec::with_capacity(NUM_PATCHES);
 
     let dim = CANVAS_DIM as usize;
     let max_coord = dim.cast_signed() - 1;
@@ -426,23 +430,30 @@ fn evaluate_patches(
             let den = (mu_x * mu_x + mu_y * mu_y + C1) * (var_x + var_y + C2);
             let ssim = if den > 0.0 { num / den } else { 1.0 };
 
-            ssims.push(ssim);
-            oklabs.push(oklab_err_sum / n);
-            chromas.push(chroma_err_sum / n);
+            patches.push(PatchMetrics {
+                ssim,
+                oklab: oklab_err_sum / n,
+                chroma: chroma_err_sum / n,
+            });
         }
     }
 
-    ssims.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
-    oklabs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
-    chromas.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
-
+    let mut ssims_sorted: Vec<f64> = patches.iter().map(|p| p.ssim).collect();
+    ssims_sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     // 20th percentile of 64 patches (ascending index 12)
-    let p20_ssim = ssims[12];
-    // Best 54 of 64 patches: highest SSIMs, lowest color errors.
-    let trim_ssim =
-        ssims[NUM_PATCHES - RETAINED_PATCHES..].iter().sum::<f64>() / RETAINED_PATCHES as f64;
-    let trim_oklab = oklabs[..RETAINED_PATCHES].iter().sum::<f64>() / RETAINED_PATCHES as f64;
-    let trim_chroma = chromas[..RETAINED_PATCHES].iter().sum::<f64>() / RETAINED_PATCHES as f64;
+    let p20_ssim = ssims_sorted[12];
+
+    // Rank patches jointly by structure + Oklab color degradation so the worst
+    // 10 patches are dropped from the *same* subset for both structure and color.
+    patches.sort_by(|a, b| {
+        let deg_a = (1.0 - a.ssim).max(0.0) + a.oklab / 0.06;
+        let deg_b = (1.0 - b.ssim).max(0.0) + b.oklab / 0.06;
+        deg_a.partial_cmp(&deg_b).unwrap_or(Ordering::Equal)
+    });
+    let retained = &patches[..RETAINED_PATCHES];
+    let trim_ssim = retained.iter().map(|p| p.ssim).sum::<f64>() / RETAINED_PATCHES as f64;
+    let trim_oklab = retained.iter().map(|p| p.oklab).sum::<f64>() / RETAINED_PATCHES as f64;
+    let trim_chroma = retained.iter().map(|p| p.chroma).sum::<f64>() / RETAINED_PATCHES as f64;
 
     VisualVerifyMetrics {
         detail_grad,

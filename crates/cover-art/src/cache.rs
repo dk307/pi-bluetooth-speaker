@@ -274,7 +274,9 @@ impl TrackArtDiskCache {
         fs::rename(index_tmp, index_path)?;
 
         for old_file in evicted {
-            let _ = fs::remove_file(dir.join(old_file.as_ref()));
+            if let Err(err) = fs::remove_file(dir.join(old_file.as_ref())) {
+                tracing::warn!(error = %err, file = %old_file, "Failed to remove evicted track art blob");
+            }
         }
         Ok(())
     }
