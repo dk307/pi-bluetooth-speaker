@@ -710,6 +710,229 @@ pub struct CoreConfig {
     pub visualizer_auto_start_secs: VisualizerAutoStartSecs,
     /// Default visualization mode (`"radial_fft"` or `"linear_spectrum"`).
     pub default_visualizer: VisualizerMode,
+    /// Cover-art lookup, Bluetooth upgrade, and matching settings.
+    #[serde(default)]
+    pub cover_art: CoverArtSettings,
+}
+
+/// Minimum Bluetooth cover-art dimension threshold (`100..=400` px) below
+/// which background hi-res web upgrade runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct BtUpgradeThresholdPx(u32);
+
+impl BtUpgradeThresholdPx {
+    /// Minimum allowed threshold (`100` px).
+    pub const MIN: u32 = 100;
+    /// Maximum allowed threshold (`400` px).
+    pub const MAX: u32 = 400;
+    /// Default threshold (`250` px).
+    pub const DEFAULT: u32 = speaker_cover_art::config::DEFAULT_BT_UPGRADE_THRESHOLD_PX;
+
+    /// Returns the raw threshold in pixels.
+    #[must_use]
+    pub const fn value(self) -> u32 {
+        self.0
+    }
+}
+
+impl Default for BtUpgradeThresholdPx {
+    fn default() -> Self {
+        Self(Self::DEFAULT)
+    }
+}
+
+impl TryFrom<u32> for BtUpgradeThresholdPx {
+    type Error = ConfigError;
+
+    fn try_from(val: u32) -> Result<Self, Self::Error> {
+        if (Self::MIN..=Self::MAX).contains(&val) {
+            Ok(Self(val))
+        } else {
+            Err(ConfigError::invalid(format!(
+                "invalid bt_upgrade_threshold_px '{val}': expected {}..={}",
+                Self::MIN,
+                Self::MAX
+            )))
+        }
+    }
+}
+
+impl From<BtUpgradeThresholdPx> for u32 {
+    fn from(v: BtUpgradeThresholdPx) -> Self {
+        v.0
+    }
+}
+
+/// Background Bluetooth hi-res upgrade time budget (`1000..=10000` ms).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct BtUpgradeTimeoutMs(u32);
+
+impl BtUpgradeTimeoutMs {
+    /// Minimum allowed timeout (`1000` ms).
+    pub const MIN: u32 = 1_000;
+    /// Maximum allowed timeout (`10000` ms).
+    pub const MAX: u32 = 10_000;
+    /// Default timeout (`4000` ms).
+    pub const DEFAULT: u32 = speaker_cover_art::config::DEFAULT_BT_UPGRADE_TIMEOUT_MS;
+
+    /// Returns the raw timeout in milliseconds.
+    #[must_use]
+    pub const fn value(self) -> u32 {
+        self.0
+    }
+}
+
+impl Default for BtUpgradeTimeoutMs {
+    fn default() -> Self {
+        Self(Self::DEFAULT)
+    }
+}
+
+impl TryFrom<u32> for BtUpgradeTimeoutMs {
+    type Error = ConfigError;
+
+    fn try_from(val: u32) -> Result<Self, Self::Error> {
+        if (Self::MIN..=Self::MAX).contains(&val) {
+            Ok(Self(val))
+        } else {
+            Err(ConfigError::invalid(format!(
+                "invalid bt_upgrade_timeout_ms '{val}': expected {}..={}",
+                Self::MIN,
+                Self::MAX
+            )))
+        }
+    }
+}
+
+impl From<BtUpgradeTimeoutMs> for u32 {
+    fn from(v: BtUpgradeTimeoutMs) -> Self {
+        v.0
+    }
+}
+
+/// Negative cache TTL in minutes (`5..=120` min) for confirmed `NotFound` misses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct NegativeCacheTtlMins(u32);
+
+impl NegativeCacheTtlMins {
+    /// Minimum allowed TTL (`5` min).
+    pub const MIN: u32 = 5;
+    /// Maximum allowed TTL (`120` min).
+    pub const MAX: u32 = 120;
+    /// Default TTL (`30` min).
+    pub const DEFAULT: u32 = speaker_cover_art::config::DEFAULT_NEGATIVE_CACHE_TTL_MINS;
+
+    /// Returns the raw TTL in minutes.
+    #[must_use]
+    pub const fn value(self) -> u32 {
+        self.0
+    }
+}
+
+impl Default for NegativeCacheTtlMins {
+    fn default() -> Self {
+        Self(Self::DEFAULT)
+    }
+}
+
+impl TryFrom<u32> for NegativeCacheTtlMins {
+    type Error = ConfigError;
+
+    fn try_from(val: u32) -> Result<Self, Self::Error> {
+        if (Self::MIN..=Self::MAX).contains(&val) {
+            Ok(Self(val))
+        } else {
+            Err(ConfigError::invalid(format!(
+                "invalid negative_cache_ttl_mins '{val}': expected {}..={}",
+                Self::MIN,
+                Self::MAX
+            )))
+        }
+    }
+}
+
+impl From<NegativeCacheTtlMins> for u32 {
+    fn from(v: NegativeCacheTtlMins) -> Self {
+        v.0
+    }
+}
+
+/// Persisted cover-art retrieval, verification, and provider settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent persisted provider and feature toggles"
+)]
+pub struct CoverArtSettings {
+    /// Enable external track artwork lookup for MPD radio streams.
+    pub mpd_track_art_lookup: bool,
+    /// Enable Radio-Browser station logo lookup for MPD streams and playlists.
+    pub mpd_station_art_lookup: bool,
+    /// Enable perceptually verified hi-res web upgrades for low-res Bluetooth BIP art.
+    pub bluetooth_hires_upgrade: bool,
+    /// Enable web cover-art fallback when Bluetooth provides metadata without BIP art.
+    pub bluetooth_web_art_lookup: bool,
+    /// Candidate scoring strictness preset (`relaxed`, `balanced`, `strict`).
+    pub cover_match_strictness: speaker_cover_art::MatchStrictness,
+    /// Enable Deezer Public Search API (Primary).
+    pub provider_deezer: bool,
+    /// Enable iTunes Search API (Secondary).
+    pub provider_itunes: bool,
+    /// Enable `MusicBrainz` WS/2 + Cover Art Archive (Tertiary).
+    pub provider_musicbrainz: bool,
+    /// Enable station homepage icon extraction (`manifest` / `apple-touch-icon` / `og:image`).
+    pub homepage_icon_fallback: bool,
+    /// Trigger Bluetooth hi-res upgrade when `min(width, height) <= threshold`.
+    pub bt_upgrade_threshold_px: BtUpgradeThresholdPx,
+    /// Time budget for background Bluetooth hi-res upgrade lookups.
+    pub bt_upgrade_timeout_ms: BtUpgradeTimeoutMs,
+    /// TTL in minutes for confirmed `NotFound` negative cache entries.
+    pub negative_cache_ttl_mins: NegativeCacheTtlMins,
+}
+
+impl Default for CoverArtSettings {
+    fn default() -> Self {
+        Self {
+            mpd_track_art_lookup: true,
+            mpd_station_art_lookup: true,
+            bluetooth_hires_upgrade: true,
+            bluetooth_web_art_lookup: true,
+            cover_match_strictness: speaker_cover_art::MatchStrictness::Balanced,
+            provider_deezer: true,
+            provider_itunes: true,
+            provider_musicbrainz: true,
+            homepage_icon_fallback: true,
+            bt_upgrade_threshold_px: BtUpgradeThresholdPx::default(),
+            bt_upgrade_timeout_ms: BtUpgradeTimeoutMs::default(),
+            negative_cache_ttl_mins: NegativeCacheTtlMins::default(),
+        }
+    }
+}
+
+impl CoverArtSettings {
+    /// Projects these persisted settings into a live [`speaker_cover_art::CoverArtConfig`].
+    #[must_use]
+    pub fn to_cover_art_config(&self) -> speaker_cover_art::CoverArtConfig {
+        speaker_cover_art::CoverArtConfig {
+            mpd_track_art_lookup: self.mpd_track_art_lookup,
+            mpd_station_art_lookup: self.mpd_station_art_lookup,
+            bluetooth_hires_upgrade: self.bluetooth_hires_upgrade,
+            bluetooth_web_art_lookup: self.bluetooth_web_art_lookup,
+            match_strictness: self.cover_match_strictness,
+            provider_deezer: self.provider_deezer,
+            provider_itunes: self.provider_itunes,
+            provider_musicbrainz: self.provider_musicbrainz,
+            homepage_icon_fallback: self.homepage_icon_fallback,
+            bt_upgrade_threshold_px: self.bt_upgrade_threshold_px.value(),
+            bt_upgrade_timeout_ms: self.bt_upgrade_timeout_ms.value(),
+            negative_cache_ttl_mins: self.negative_cache_ttl_mins.value(),
+            user_agent: Box::from(speaker_cover_art::config::DEFAULT_USER_AGENT),
+        }
+    }
 }
 
 impl Default for CoreConfig {
@@ -731,6 +954,7 @@ impl Default for CoreConfig {
             visualizer_auto_start: true,
             visualizer_auto_start_secs: VisualizerAutoStartSecs::default(),
             default_visualizer: VisualizerMode::default(),
+            cover_art: CoverArtSettings::default(),
         }
     }
 }

@@ -516,7 +516,7 @@ pub fn spawn_bt_bootstrap_worker(
     running: &Arc<AtomicBool>,
     connected: &Arc<AtomicBool>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
-    spawn_bt_bootstrap_worker_with_retry(
+    spawn_bt_bootstrap_worker_with_retry_and_cover(
         connect,
         shared,
         commands,
@@ -524,6 +524,37 @@ pub fn spawn_bt_bootstrap_worker(
         running,
         connected,
         BT_BOOTSTRAP_RETRY,
+        None,
+    )
+}
+
+/// [`spawn_bt_bootstrap_worker`] with an attached [`speaker_cover_art::CoverArtResolver`]
+/// for perceptually verified hi-res Bluetooth cover-art upgrades and non-BIP fallback.
+///
+/// # Errors
+/// Returns the underlying thread-spawn I/O error when the OS refuses to
+/// create the worker thread.
+#[cfg(feature = "ui")]
+pub fn spawn_bt_bootstrap_worker_with_cover_resolver(
+    connect: impl Fn() -> Result<speaker_bluetooth::BluetoothDevice, speaker_bluetooth::BtError>
+    + Send
+    + 'static,
+    shared: &Arc<Mutex<BtSharedUpdate>>,
+    commands: &speaker_bluetooth::TransportCommandQueue,
+    device_commands: &speaker_bluetooth::DeviceCommandQueue,
+    running: &Arc<AtomicBool>,
+    connected: &Arc<AtomicBool>,
+    cover_resolver: speaker_cover_art::CoverArtResolver,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    spawn_bt_bootstrap_worker_with_retry_and_cover(
+        connect,
+        shared,
+        commands,
+        device_commands,
+        running,
+        connected,
+        BT_BOOTSTRAP_RETRY,
+        Some(cover_resolver),
     )
 }
 
@@ -560,6 +591,35 @@ pub fn spawn_bt_bootstrap_worker_with_retry(
     connected: &Arc<AtomicBool>,
     retry: Duration,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
+    spawn_bt_bootstrap_worker_with_retry_and_cover(
+        connect,
+        shared,
+        commands,
+        device_commands,
+        running,
+        connected,
+        retry,
+        None,
+    )
+}
+
+#[cfg(feature = "ui")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal bootstrap helper forwarding test retry and optional cover resolver"
+)]
+fn spawn_bt_bootstrap_worker_with_retry_and_cover(
+    connect: impl Fn() -> Result<speaker_bluetooth::BluetoothDevice, speaker_bluetooth::BtError>
+    + Send
+    + 'static,
+    shared: &Arc<Mutex<BtSharedUpdate>>,
+    commands: &speaker_bluetooth::TransportCommandQueue,
+    device_commands: &speaker_bluetooth::DeviceCommandQueue,
+    running: &Arc<AtomicBool>,
+    connected: &Arc<AtomicBool>,
+    retry: Duration,
+    cover_resolver: Option<speaker_cover_art::CoverArtResolver>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
     let shared = Arc::clone(shared);
     let commands = commands.clone();
     let device_commands = device_commands.clone();
@@ -576,7 +636,14 @@ pub fn spawn_bt_bootstrap_worker_with_retry(
                         // playback/link snapshots into the shared update channel;
                         // the render thread applies them — no D-Bus round trip
                         // ever runs on the UI thread.
-                        bt_monitor_loop(&bt, &shared, &commands, &device_commands, &running);
+                        bt_monitor_loop(
+                            &bt,
+                            &shared,
+                            &commands,
+                            &device_commands,
+                            &running,
+                            cover_resolver,
+                        );
                         return;
                     }
                     Err(e) => {
@@ -1072,6 +1139,221 @@ struct BuiltDeviceRows {
 }
 
 /// Host-testable state machine for the `bt-monitor` worker loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BtWebArtKey {
+    artist: Box<str>,
+    title: Box<str>,
+    album: Option<Box<str>>,
+    cover_path: Option<Box<str>>,
+}
+
+impl BtWebArtKey {
+    fn from_pb(pb: &speaker_bluetooth::BtPlaybackState) -> Option<Self> {
+        let artist = pb.artist.trim();
+        let title = pb.title.trim();
+        if artist.is_empty() || title.is_empty() {
+            return None;
+        }
+        let album = pb.album.trim();
+        Some(Self {
+            artist: Box::from(artist),
+            title: Box::from(title),
+            album: (!album.is_empty()).then(|| Box::from(album)),
+            cover_path: pb.cover_art_path.clone(),
+        })
+    }
+}
+
+#[cfg(feature = "ui")]
+#[derive(Debug)]
+enum BtWebArtOutcome {
+    Hit(CoverPixelBuffer, Option<u32>),
+    NotFound,
+    TransientError,
+}
+
+/// Non-blocking background tracker for Bluetooth perceptually verified hi-res
+/// cover-art upgrades and non-BIP web art fallback.
+#[cfg(feature = "ui")]
+#[derive(Debug)]
+pub struct BtWebArtTracker {
+    resolver: speaker_cover_art::CoverArtResolver,
+    rt: Option<tokio::runtime::Runtime>,
+    last_key: Option<BtWebArtKey>,
+    last_failed: Option<(BtWebArtKey, Instant)>,
+    published_non_bip: bool,
+    in_flight: Option<(BtWebArtKey, tokio::task::JoinHandle<BtWebArtOutcome>)>,
+}
+
+#[cfg(feature = "ui")]
+impl BtWebArtTracker {
+    /// Creates a [`BtWebArtTracker`] backed by `resolver`.
+    #[must_use]
+    pub fn new(resolver: speaker_cover_art::CoverArtResolver) -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .ok();
+        Self {
+            resolver,
+            rt,
+            last_key: None,
+            last_failed: None,
+            published_non_bip: false,
+            in_flight: None,
+        }
+    }
+
+    /// Polls any completed background lookup and schedules a new one if the
+    /// active Bluetooth track or cover path changed.
+    pub fn poll_and_schedule(
+        &mut self,
+        pb: Option<&speaker_bluetooth::BtPlaybackState>,
+        update: &mut BtSharedUpdate,
+    ) {
+        self.collect_finished(update);
+
+        let Some(pb) = pb else {
+            self.reset_state(update);
+            return;
+        };
+        if pb.has_no_track() || pb.status.eq_ignore_ascii_case("stopped") {
+            self.reset_state(update);
+            return;
+        }
+        if pb.cover_art_path.is_some() {
+            self.published_non_bip = false;
+        }
+        let Some(key) = BtWebArtKey::from_pb(pb) else {
+            self.reset_state(update);
+            return;
+        };
+        let retry_due = self
+            .last_failed
+            .as_ref()
+            .is_some_and(|(fk, at)| fk == &key && at.elapsed() >= COVER_DECODE_RETRY);
+        if (self.last_key.as_ref() == Some(&key) && !retry_due)
+            || self.in_flight.as_ref().is_some_and(|(k, _)| k == &key)
+        {
+            return;
+        }
+
+        if self.last_key.as_ref() != Some(&key) && key.cover_path.is_none() {
+            self.clear_non_bip_if_needed(update);
+        }
+        self.cancel_in_flight();
+        self.last_key = Some(key.clone());
+
+        let Some(ref rt) = self.rt else {
+            return;
+        };
+        let resolver = self.resolver.clone();
+        let key_clone = key.clone();
+        let has_image_handle = pb.image_handle.is_some();
+        let handle = rt.spawn(run_bt_web_art_task(resolver, key_clone, has_image_handle));
+        self.in_flight = Some((key, handle));
+    }
+
+    fn collect_finished(&mut self, update: &mut BtSharedUpdate) {
+        let finished = if self
+            .in_flight
+            .as_ref()
+            .is_some_and(|(_, handle)| handle.is_finished())
+        {
+            self.in_flight.take()
+        } else {
+            None
+        };
+        if let Some((finished_key, handle)) = finished
+            && let Some(ref rt) = self.rt
+        {
+            match rt.block_on(handle) {
+                Ok(BtWebArtOutcome::Hit(buffer, seed)) => {
+                    self.last_failed = None;
+                    if finished_key.cover_path.is_none() {
+                        self.published_non_bip = true;
+                    }
+                    update.cover = Some(Some(buffer));
+                    update.cover_seed = Some(seed);
+                }
+                Ok(BtWebArtOutcome::TransientError) => {
+                    self.last_failed = Some((finished_key, Instant::now()));
+                }
+                Ok(BtWebArtOutcome::NotFound) | Err(_) => {}
+            }
+        }
+    }
+
+    fn reset_state(&mut self, update: &mut BtSharedUpdate) {
+        self.clear_non_bip_if_needed(update);
+        self.cancel_in_flight();
+        self.last_key = None;
+        self.last_failed = None;
+    }
+
+    fn clear_non_bip_if_needed(&mut self, update: &mut BtSharedUpdate) {
+        if self.published_non_bip {
+            self.published_non_bip = false;
+            if update.cover.is_none() {
+                update.cover = Some(None);
+                update.cover_seed = Some(None);
+            }
+        }
+    }
+
+    fn cancel_in_flight(&mut self) {
+        if let Some((_, handle)) = self.in_flight.take() {
+            handle.abort();
+        }
+    }
+}
+
+#[cfg(feature = "ui")]
+async fn run_bt_web_art_task(
+    resolver: speaker_cover_art::CoverArtResolver,
+    key: BtWebArtKey,
+    has_image_handle: bool,
+) -> BtWebArtOutcome {
+    let outcome = if let Some(ref path) = key.cover_path {
+        let Ok(bt_bytes) = tokio::fs::read(path.as_ref()).await else {
+            return BtWebArtOutcome::NotFound;
+        };
+        resolver
+            .resolve_bluetooth_hires_upgrade(
+                Some(key.artist.as_ref()),
+                Some(key.title.as_ref()),
+                key.album.as_deref(),
+                &bt_bytes,
+            )
+            .await
+    } else if !has_image_handle && resolver.config_snapshot().bluetooth_web_art_lookup {
+        resolver
+            .resolve_track_art(
+                Some(key.artist.as_ref()),
+                Some(key.title.as_ref()),
+                key.album.as_deref(),
+                None,
+            )
+            .await
+    } else {
+        return BtWebArtOutcome::NotFound;
+    };
+
+    let bytes = match outcome {
+        speaker_cover_art::LookupOutcome::Hit(b) => b,
+        speaker_cover_art::LookupOutcome::NotFound => return BtWebArtOutcome::NotFound,
+        speaker_cover_art::LookupOutcome::TransientError => {
+            return BtWebArtOutcome::TransientError;
+        }
+    };
+
+    match tokio::task::spawn_blocking(move || decode_cover_bytes(&bytes)).await {
+        Ok(Some((buf, seed))) => BtWebArtOutcome::Hit(buf, seed),
+        Ok(None) | Err(_) => BtWebArtOutcome::NotFound,
+    }
+}
+
 #[cfg(feature = "ui")]
 #[derive(Debug, Default)]
 pub struct BtMonitorState {
@@ -1083,6 +1365,19 @@ pub struct BtMonitorState {
     cover: CoverState,
     settle: Option<SettleWindow>,
     devices: BtDevicesMonitorState,
+    web_art: Option<BtWebArtTracker>,
+}
+
+#[cfg(feature = "ui")]
+impl BtMonitorState {
+    /// Creates a [`BtMonitorState`] with an attached [`speaker_cover_art::CoverArtResolver`].
+    #[must_use]
+    pub fn with_cover_resolver(resolver: speaker_cover_art::CoverArtResolver) -> Self {
+        Self {
+            web_art: Some(BtWebArtTracker::new(resolver)),
+            ..Self::default()
+        }
+    }
 }
 
 #[cfg(all(feature = "ui", feature = "test-util"))]
@@ -1935,6 +2230,10 @@ impl BtMonitorState {
             &mut self.cover,
             &mut self.settle,
         );
+        if let Some(ref mut web_art) = self.web_art {
+            let pb_opt = combined.as_ref().ok().and_then(|s| s.playback.as_ref());
+            web_art.poll_and_schedule(pb_opt, &mut update);
+        }
         // Move the owned link result out (no clone) and reuse the active-device
         // address the combined snapshot already resolved — no second
         // `ActiveDevice` read per tick.
@@ -1994,8 +2293,10 @@ fn bt_monitor_loop(
     commands: &speaker_bluetooth::TransportCommandQueue,
     device_commands: &DeviceCommandQueue,
     running: &AtomicBool,
+    cover_resolver: Option<speaker_cover_art::CoverArtResolver>,
 ) {
-    let mut state = BtMonitorState::default();
+    let mut state =
+        cover_resolver.map_or_else(BtMonitorState::default, BtMonitorState::with_cover_resolver);
 
     while running.load(Ordering::Relaxed) {
         if !state.poll_tick(bt, shared, commands, device_commands, BT_PAIRING_TIMEOUT) {
@@ -2305,7 +2606,7 @@ pub fn spawn_bt_monitor_worker(
     let running = Arc::clone(running);
     std::thread::Builder::new()
         .name("bt-monitor".into())
-        .spawn(move || bt_monitor_loop(&bt, &shared, &commands, &device_commands, &running))
+        .spawn(move || bt_monitor_loop(&bt, &shared, &commands, &device_commands, &running, None))
 }
 
 /// Spawns the dedicated `amp-volume` worker thread.

@@ -467,27 +467,27 @@ fn station_cache_keeps_prior_art_when_new_put_has_no_bytes() {
 }
 
 #[test]
-fn station_cache_oversized_art_falls_back_to_name_only() {
-    let tmp = ScopedTempDir::new("oversized");
+fn station_cache_preserves_large_art_without_size_cap() {
+    let tmp = ScopedTempDir::new("large_art");
     let cache = StationCache::at(tmp.path()).expect("cache dir must open");
 
-    let oversized = StationIdentity {
+    let large_bytes = vec![0xAB; 4 * 1024 * 1024 + 1];
+    let large = StationIdentity {
         display_name: Box::from("Big Logo"),
-        image_bytes: Some(vec![0; 4 * 1024 * 1024 + 1]),
+        image_bytes: Some(large_bytes.clone()),
         name_source: StationNameSource::RadioBrowser,
     };
-    cache.put("u", oversized).expect("put must succeed");
+    cache.put("u", large).expect("put must succeed");
 
     let loaded = cache.get("u").expect("entry must exist");
     assert_eq!(loaded.display_name.as_ref(), "Big Logo");
-    assert!(loaded.image_bytes.is_none());
-    // No blob file was written for the rejected bytes.
+    assert_eq!(loaded.image_bytes, Some(large_bytes));
     let blobs = fs::read_dir(tmp.path())
         .expect("dir readable")
         .filter_map(Result::ok)
         .filter(|e| e.file_name().to_string_lossy().starts_with("art-"))
         .count();
-    assert_eq!(blobs, 0);
+    assert_eq!(blobs, 1);
 }
 
 #[test]

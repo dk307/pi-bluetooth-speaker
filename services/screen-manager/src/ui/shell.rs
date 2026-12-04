@@ -11,6 +11,7 @@ use std::fmt::{self, Debug, Formatter};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
@@ -326,6 +327,7 @@ pub struct AppShell {
     was_bt_connected: Cell<bool>,
     active_cover_seed: Rc<Cell<Option<u32>>>,
     last_theme_colors: Rc<Cell<Option<AppliedThemeColors>>>,
+    cover_art_settings: Arc<Mutex<crate::config::CoverArtSettings>>,
 }
 
 impl Debug for AppShell {
@@ -438,6 +440,7 @@ impl AppShell {
             was_bt_connected: Cell::new(false),
             active_cover_seed: Rc::new(Cell::new(None)),
             last_theme_colors: Rc::new(Cell::new(None)),
+            cover_art_settings: Arc::new(Mutex::new(crate::config::CoverArtSettings::default())),
         };
 
         // One-shot seed, not runtime config: the blur pipeline crops at
@@ -458,6 +461,10 @@ impl AppShell {
     /// title display mode, volume step, Volume HUD timeout/fade durations, and Codec HUD timeout)
     /// to this shell.
     pub fn apply_config(&self, config: &CoreConfig) {
+        *self
+            .cover_art_settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = config.cover_art.clone();
         Self::apply_config_to_window(&self.window, config);
         Self::sync_settings_models_for(&self.window, &self.settings_models);
         self.set_font_scale(config.font_scale.value());
@@ -801,6 +808,7 @@ impl AppShell {
         *self.config_path.borrow_mut() = Some(path.clone());
         let (tx, rx) = std::sync::mpsc::channel::<CoreConfig>();
         let worker_path = path.clone();
+        let cover_art_ref = Arc::clone(&self.cover_art_settings);
         let spawned = std::thread::Builder::new()
             .name("screen-settings-persist".into())
             .spawn(move || {
@@ -809,8 +817,13 @@ impl AppShell {
                 // A failed save is logged by persist_config and dropped: the
                 // worker must survive to persist the next edit.
                 let save = |config: &CoreConfig| {
+                    let mut to_save = config.clone();
+                    to_save.cover_art = cover_art_ref
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let _ = Self::persist_config(config, &worker_path);
+                        let _ = Self::persist_config(&to_save, &worker_path);
                     }));
                     if let Err(p) = result {
                         std::panic::resume_unwind(p);
@@ -852,7 +865,13 @@ impl AppShell {
     /// Builds a [`CoreConfig`] snapshot from the current shell state.
     #[must_use]
     pub fn current_config(&self) -> CoreConfig {
-        Self::config_from_window(&self.window)
+        let mut cfg = Self::config_from_window(&self.window);
+        cfg.cover_art = self
+            .cover_art_settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        cfg
     }
 
     /// Saves the current shell state as JSON to the wired config path.
@@ -892,6 +911,7 @@ impl AppShell {
             visualizer_auto_start: window.get_viz_auto_start(),
             visualizer_auto_start_secs: Self::visualizer_auto_start_secs_from_window(window),
             default_visualizer: VisualizerMode::from_index(window.get_default_visualizer_mode()),
+            cover_art: crate::config::CoverArtSettings::default(),
         }
     }
 

@@ -363,6 +363,15 @@ logo = "/logos/somafm.png"
     assert_ne!(k1, k2);
 }
 
+fn valid_100px_png() -> Vec<u8> {
+    let img = image::RgbImage::from_pixel(100, 100, image::Rgb([40, 120, 200]));
+    let mut buf = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut buf, image::ImageFormat::Png)
+        .expect("encode png");
+    buf.into_inner()
+}
+
 #[tokio::test]
 async fn live_http_icy_stream_and_image_fetch_over_loopback() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
@@ -389,13 +398,13 @@ async fn live_http_icy_stream_and_image_fetch_over_loopback() {
                 let _ = stream.write_all(&[u8::try_from(meta.len() / 16).unwrap()]);
                 let _ = stream.write_all(&meta);
             } else {
-                let body = b"\x89PNG\r\n\x1a\nFAKEPNG";
+                let body = valid_100px_png();
                 let hdr = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = stream.write_all(hdr.as_bytes());
-                let _ = stream.write_all(body);
+                let _ = stream.write_all(&body);
             }
         }
     });
@@ -412,7 +421,7 @@ async fn live_http_icy_stream_and_image_fetch_over_loopback() {
     assert_eq!(res.probed_codec, Some("AAC"));
     assert_eq!(
         res.image_bytes.as_deref(),
-        Some(b"\x89PNG\r\n\x1a\nFAKEPNG".as_slice())
+        Some(valid_100px_png().as_slice())
     );
 
     server.join().expect("server thread");
@@ -497,13 +506,13 @@ async fn live_http_icy_logo_header_and_cache_and_disk_manifest() {
                 );
                 let _ = stream.write_all(hdr.as_bytes());
             } else {
-                let body = b"\x89PNG\r\n\x1a\nLOGO";
+                let body = valid_100px_png();
                 let hdr = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = stream.write_all(hdr.as_bytes());
-                let _ = stream.write_all(body);
+                let _ = stream.write_all(&body);
             }
         }
     });

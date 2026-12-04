@@ -8,6 +8,7 @@ description = "MPD / rmpd async peripheral client, domain models, and mock contr
 
 [dependencies]
 speaker-common = { workspace = true }
+speaker-cover-art = { workspace = true, optional = true }
 mpd_client = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
@@ -23,11 +24,12 @@ toml = { workspace = true, optional = true }
 [features]
 default = []
 test-util = []
-stream-art = ["dep:ureq", "dep:lofty", "dep:m3u8-rs", "dep:lru", "dep:regex", "dep:toml", "dep:serde_json"]
+stream-art = ["dep:speaker-cover-art", "dep:ureq", "dep:lofty", "dep:m3u8-rs", "dep:lru", "dep:regex", "dep:toml", "dep:serde_json"]
 
 [dev-dependencies]
 speaker-mpd = { path = ".", features = ["test-util", "stream-art"] }
 tokio = { workspace = true }
+image = { workspace = true }
 
 [lints]
 workspace = true

@@ -410,6 +410,24 @@ async fn execute_source_command(
     }
 }
 
+/// Opens the shared [`StationCache`] (disk-backed in live mode, in-memory when mocked).
+#[must_use]
+pub fn open_shared_station_cache(mocked: bool) -> Arc<StationCache> {
+    if mocked {
+        Arc::new(StationCache::in_memory(CACHE_CAPACITY))
+    } else {
+        let cache = StationCache::at(DEFAULT_STATION_CACHE_DIR).unwrap_or_else(|e| {
+            tracing::warn!(
+                error = %e,
+                path = DEFAULT_STATION_CACHE_DIR,
+                "Station cache unavailable; caching resolved names in memory only"
+            );
+            StationCache::in_memory(CACHE_CAPACITY)
+        });
+        Arc::new(cache)
+    }
+}
+
 /// Spawns the MPD monitor and transport worker thread.
 ///
 /// # Errors
@@ -420,6 +438,7 @@ pub fn spawn_mpd_monitor_worker(
     commands: &MpdCommandQueue,
     mocked: bool,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let cache = open_shared_station_cache(mocked);
     let (device, resolver) = if mocked {
         (
             MpdDevice::new_mocked().0,
@@ -429,7 +448,7 @@ pub fn spawn_mpd_monitor_worker(
         let manifest = StationManifest::load_or_default(Path::new(DEFAULT_STATIONS_MANIFEST_PATH));
         (MpdDevice::new(), StreamArtResolver::new(manifest))
     };
-    spawn_mpd_monitor_with_resolver(shared, running, commands, device, resolver)
+    spawn_mpd_monitor_with_cache(shared, running, commands, device, resolver, cache)
 }
 
 /// Spawns the MPD monitor worker against an explicit [`MpdDevice`] (useful for tests).
@@ -443,7 +462,14 @@ pub fn spawn_mpd_monitor_with_device(
     device: MpdDevice,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     let resolver = StreamArtResolver::new_mocked(StationManifest::default()).0;
-    spawn_mpd_monitor_with_resolver(shared, running, commands, device, resolver)
+    spawn_mpd_monitor_with_cache(
+        shared,
+        running,
+        commands,
+        device,
+        resolver,
+        Arc::new(StationCache::in_memory(CACHE_CAPACITY)),
+    )
 }
 
 /// Spawns the MPD monitor worker with explicit [`MpdDevice`] and [`StreamArtResolver`].
@@ -456,6 +482,28 @@ pub fn spawn_mpd_monitor_with_resolver(
     commands: &MpdCommandQueue,
     device: MpdDevice,
     resolver: StreamArtResolver,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    spawn_mpd_monitor_with_cache(
+        shared,
+        running,
+        commands,
+        device,
+        resolver,
+        Arc::new(StationCache::in_memory(CACHE_CAPACITY)),
+    )
+}
+
+/// Spawns the MPD monitor worker sharing a [`StationCache`] with the playlist browser.
+///
+/// # Errors
+/// Returns an [`std::io::Error`] if spawning the OS thread fails.
+pub fn spawn_mpd_monitor_with_cache(
+    shared: &Arc<Mutex<BtSharedUpdate>>,
+    running: &Arc<AtomicBool>,
+    commands: &MpdCommandQueue,
+    device: MpdDevice,
+    resolver: StreamArtResolver,
+    station_cache: Arc<StationCache>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     let shared = Arc::clone(shared);
     let running = Arc::clone(running);
@@ -471,7 +519,12 @@ pub fn spawn_mpd_monitor_with_resolver(
                 return;
             };
             rt.block_on(run_mpd_worker(
-                &device, &resolver, &shared, &running, &commands,
+                &device,
+                &resolver,
+                &station_cache,
+                &shared,
+                &running,
+                &commands,
             ));
         })
 }
@@ -546,6 +599,7 @@ impl ArtTracker {
         &mut self,
         device: &MpdDevice,
         resolver: &StreamArtResolver,
+        station_cache: &Arc<StationCache>,
         shared: &Arc<Mutex<BtSharedUpdate>>,
         status: &MpdStatus,
     ) {
@@ -571,10 +625,36 @@ impl ArtTracker {
         self.cancel_in_flight();
         let dev = device.clone();
         let res = resolver.clone();
+        let cache = Arc::clone(station_cache);
         let tr = track.clone();
         let key_clone = key.clone();
         let handle = tokio::spawn(async move {
-            let art = res.resolve_for_track(&tr, &dev).await;
+            let mut art = res.resolve_for_track(&tr, &dev).await;
+            if tr.is_stream_url() {
+                if art.source == speaker_mpd::ArtSource::RadioBrowser
+                    && let Some(ref bytes) = art.image_bytes
+                    && let Some(station) = tr.station_name.as_deref()
+                    && !station.trim().is_empty()
+                {
+                    let identity = speaker_mpd::StationIdentity {
+                        display_name: Box::from(station.trim()),
+                        image_bytes: Some(bytes.clone()),
+                        name_source: StationNameSource::RadioBrowser,
+                    };
+                    let _ = Arc::clone(&cache)
+                        .put_async(tr.file.as_ref(), identity)
+                        .await;
+                } else if matches!(
+                    art.source,
+                    speaker_mpd::ArtSource::DefaultLogo | speaker_mpd::ArtSource::None
+                ) && let Some(cached) =
+                    Arc::clone(&cache).get_async(tr.file.as_ref()).await
+                    && let Some(bytes) = cached.image_bytes
+                {
+                    art.image_bytes = Some(bytes);
+                    art.source = speaker_mpd::ArtSource::RadioBrowser;
+                }
+            }
             let (decoded, decode_failed) = if let Some(bytes) = art.image_bytes {
                 match tokio::task::spawn_blocking(move || decode_cover_bytes(&bytes)).await {
                     Ok(Some(buf_seed)) => (Some(buf_seed), false),
@@ -645,8 +725,9 @@ impl ArtTracker {
 async fn run_mpd_worker(
     device: &MpdDevice,
     resolver: &StreamArtResolver,
+    station_cache: &Arc<StationCache>,
     shared: &Arc<Mutex<BtSharedUpdate>>,
-    running: &AtomicBool,
+    running: &Arc<AtomicBool>,
     commands: &MpdCommandQueue,
 ) {
     let mut backoff = Duration::from_secs(1);
@@ -697,7 +778,7 @@ async fn run_mpd_worker(
         }
 
         if let Ok(st) = device.read_status().await {
-            art.schedule_if_needed(device, resolver, shared, &st);
+            art.schedule_if_needed(device, resolver, station_cache, shared, &st);
             publish_mpd_status(shared, st.clone());
             last_status = Some(st);
         }
@@ -717,7 +798,7 @@ async fn run_mpd_worker(
                             cur_state = execute_mpd_command(device, cmd, cur_state).await;
                         }
                         if let Ok(st) = device.read_status().await {
-                            art.schedule_if_needed(device, resolver, shared, &st);
+                            art.schedule_if_needed(device, resolver, station_cache, shared, &st);
                             publish_mpd_status(shared, st.clone());
                             last_status = Some(st);
                         }
@@ -733,7 +814,7 @@ async fn run_mpd_worker(
                     });
                     if should_poll && let Ok(st) = device.read_status().await {
                         if last_status.as_ref() != Some(&st) || retry_due {
-                            art.schedule_if_needed(device, resolver, shared, &st);
+                            art.schedule_if_needed(device, resolver, station_cache, shared, &st);
                         }
                         if last_status.as_ref() != Some(&st) {
                             publish_mpd_status(shared, st.clone());
@@ -772,7 +853,7 @@ async fn run_mpd_worker(
                         }
                         Some(speaker_mpd::MpdEvent::SubsystemChanged(_)) => {
                             if let Ok(st) = device.read_status().await {
-                                art.schedule_if_needed(device, resolver, shared, &st);
+                                art.schedule_if_needed(device, resolver, station_cache, shared, &st);
                                 publish_mpd_status(shared, st.clone());
                                 last_status = Some(st);
                             }
@@ -852,10 +933,6 @@ pub fn spawn_playlist_worker(
 ///
 /// # Errors
 /// Returns an [`std::io::Error`] if spawning the OS thread fails.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Owned Arc required for thread spawn"
-)]
 pub fn spawn_playlist_worker_with_resources(
     shared: Arc<Mutex<BtSharedUpdate>>,
     running: Arc<AtomicBool>,
@@ -864,7 +941,32 @@ pub fn spawn_playlist_worker_with_resources(
     resolver: StreamArtResolver,
     cache: StationCache,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
-    let cache = Arc::new(cache);
+    spawn_playlist_worker_with_shared_cache(
+        shared,
+        running,
+        commands,
+        device,
+        resolver,
+        Arc::new(cache),
+    )
+}
+
+/// Spawns the playlist browser worker sharing an [`Arc<StationCache>`].
+///
+/// # Errors
+/// Returns an [`std::io::Error`] if spawning the OS thread fails.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Owned Arc required for thread spawn"
+)]
+pub fn spawn_playlist_worker_with_shared_cache(
+    shared: Arc<Mutex<BtSharedUpdate>>,
+    running: Arc<AtomicBool>,
+    commands: &crate::ui::PlaylistCommandQueue,
+    device: MpdDevice,
+    resolver: StreamArtResolver,
+    cache: Arc<StationCache>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
     let commands = commands.clone();
     let running = Arc::clone(&running);
     std::thread::Builder::new()

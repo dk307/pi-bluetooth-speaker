@@ -21,9 +21,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
+use speaker_cover_art::cache::{DISK_TRACK_TTL_SECS, now_unix_secs};
 
 use crate::station_resolve::{StationIdentity, StationNameSource};
-use crate::stream_art::MAX_IMAGE_BYTES;
 
 /// Default on-disk cache directory for resolved station identities.
 pub const DEFAULT_STATION_CACHE_DIR: &str = "/var/cache/speaker-stations";
@@ -51,6 +51,9 @@ struct CacheRecord {
     name_source: StationNameSource,
     /// Blob filename holding the logo bytes, if cached.
     art_file: Option<Box<str>>,
+    /// Unix timestamp (seconds) when this record was written.
+    #[serde(default)]
+    fetched_at: u64,
 }
 
 /// Persistent station identity + artwork cache keyed by stream URL.
@@ -133,7 +136,7 @@ impl StationCache {
     pub fn get(&self, url: &str) -> Option<StationIdentity> {
         // Clone the small index fields and release the lock before the blob
         // read: disk I/O must never serialize other cache users.
-        let (display_name, art_file, name_source) = {
+        let (display_name, art_file, name_source, fetched_at) = {
             let records = self
                 .state
                 .lock()
@@ -143,9 +146,16 @@ impl StationCache {
                 record.display_name.clone(),
                 record.art_file.clone(),
                 record.name_source,
+                record.fetched_at,
             )
         };
-        let image_bytes = art_file.as_deref().and_then(|file| self.read_blob(file));
+        let expired =
+            fetched_at > 0 && now_unix_secs().saturating_sub(fetched_at) > DISK_TRACK_TTL_SECS;
+        let image_bytes = if expired {
+            None
+        } else {
+            art_file.as_deref().and_then(|file| self.read_blob(file))
+        };
         Some(StationIdentity {
             display_name,
             image_bytes,
@@ -242,17 +252,7 @@ impl StationCache {
             name_source,
         } = identity;
         let art_file = match image_bytes {
-            Some(bytes) if !bytes.is_empty() && bytes.len() <= MAX_IMAGE_BYTES => {
-                self.write_blob(url, &bytes)?.map(Box::<str>::from)
-            }
-            Some(bytes) if !bytes.is_empty() => {
-                tracing::warn!(
-                    url = %url,
-                    bytes = bytes.len(),
-                    "Station art exceeds cache limit; caching name only"
-                );
-                existing_art
-            }
+            Some(bytes) if !bytes.is_empty() => self.write_blob(url, &bytes)?.map(Box::<str>::from),
             // No (or empty) new art: keep any previously cached blob.
             _ => existing_art,
         };
@@ -267,6 +267,7 @@ impl StationCache {
             display_name,
             name_source,
             art_file,
+            fetched_at: now_unix_secs(),
         });
         // Only delete blobs AFTER the new index is durable. Deleting first
         // would leave the old on-disk index pointing at removed blobs if the
