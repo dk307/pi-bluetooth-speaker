@@ -78,10 +78,23 @@ fn image_guard_rejects_svg_tiny_banner_corrupt_and_allows_large_hires() {
     // Corrupt / HTML payload
     assert!(validate_image_bytes(b"<html>404</html>".to_vec(), ImageKind::TrackArt).is_none());
 
-    // High-resolution 1600x1600 image must be accepted without upper cap
+    // High-resolution 1600x1600 image must be accepted without artificial downscaling
     let hires = encode_jpeg(1600, 1600, 85, false);
     let validated = validate_image_bytes(hires, ImageKind::TrackArt).expect("1600x1600 valid");
     assert_eq!((validated.width, validated.height), (1600, 1600));
+
+    // Extreme 10001x10001 outlier must be rejected by MAX_IMAGE_DIMENSION (10k x 10k)
+    let mut oversized_png = Vec::new();
+    let tiny_img = RgbImage::from_pixel(1, 1, Rgb([0, 0, 0]));
+    image::DynamicImage::ImageRgb8(tiny_img)
+        .write_to(
+            &mut std::io::Cursor::new(&mut oversized_png),
+            image::ImageFormat::Png,
+        )
+        .expect("encode png");
+    oversized_png[16..20].copy_from_slice(&10_001_u32.to_be_bytes());
+    oversized_png[20..24].copy_from_slice(&10_001_u32.to_be_bytes());
+    assert!(validate_image_bytes(oversized_png, ImageKind::TrackArt).is_none());
 }
 
 #[tokio::test]

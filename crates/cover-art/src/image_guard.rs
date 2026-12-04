@@ -1,14 +1,17 @@
 //! Stage 4: Full raster image validation gate.
 //!
 //! Rejects `image/svg+xml`, HTML error pages masquerading as `image/*`,
-//! 1x1 tracking pixels, tiny icons, extreme banner aspect ratios, and
-//! truncated/corrupt image streams before any payload enters a cache or UI.
-//! Deliberately imposes **no upper byte-size or pixel-dimension cap** so
-//! high-resolution artwork is never discarded or artificially downscaled.
+//! 1x1 tracking pixels, tiny icons, extreme banner aspect ratios, outliers
+//! exceeding `10000x10000`, and truncated/corrupt image streams before any
+//! payload enters a cache or UI.
 
 use std::io::Cursor;
 
 use image::{DynamicImage, ImageReader, Limits};
+
+/// Maximum allowed pixel width or height (`10000` px) to reject decompression
+/// bombs and extreme outliers while preserving high-resolution cover art.
+pub const MAX_IMAGE_DIMENSION: u32 = 10_000;
 
 /// Minimum and aspect-ratio policy for a fetched image category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,15 +81,19 @@ pub fn validate_image_bytes(bytes: Vec<u8>, kind: ImageKind) -> Option<Validated
         return None;
     }
 
+    let mut limits = Limits::no_limits();
+    limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
+    limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
+
     let mut dim_reader = ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()
         .ok()?;
-    dim_reader.limits(Limits::no_limits());
+    dim_reader.limits(limits.clone());
     let (width, height) = dim_reader.into_dimensions().ok()?;
 
     let min_dim = width.min(height);
     let max_dim = width.max(height);
-    if min_dim < kind.min_dimension() || min_dim == 0 {
+    if min_dim < kind.min_dimension() || min_dim == 0 || max_dim > MAX_IMAGE_DIMENSION {
         return None;
     }
     let aspect = f64::from(max_dim) / f64::from(min_dim);
@@ -97,7 +104,7 @@ pub fn validate_image_bytes(bytes: Vec<u8>, kind: ImageKind) -> Option<Validated
     let mut decode_reader = ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()
         .ok()?;
-    decode_reader.limits(Limits::no_limits());
+    decode_reader.limits(limits);
     let decoded = decode_reader.decode().ok()?;
 
     Some(ValidatedImage {
