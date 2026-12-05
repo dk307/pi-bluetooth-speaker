@@ -1,15 +1,15 @@
 //! Shared cover-art retrieval, station-logo discovery, image validation,
 //! caching, and perceptual visual verification for MPD and Bluetooth.
 
-pub mod cache;
-pub mod config;
-pub mod image_guard;
-pub mod providers;
-pub mod resilience;
-pub mod sanitize;
-pub mod scoring;
-pub mod transport;
-pub mod visual_verify;
+pub(crate) mod cache;
+pub(crate) mod config;
+pub(crate) mod image_guard;
+pub(crate) mod providers;
+pub(crate) mod resilience;
+pub(crate) mod sanitize;
+pub(crate) mod scoring;
+pub(crate) mod transport;
+pub(crate) mod visual_verify;
 
 use std::path::Path;
 use std::sync::{Arc, RwLock};
@@ -19,29 +19,44 @@ use cache::{
     BT_UPGRADE_CACHE_CAPACITY, DEFAULT_TRACK_ART_CACHE_DIR, POSITIVE_MEMORY_TTL,
     STATION_CACHE_CAPACITY, TRACK_CACHE_CAPACITY, TrackArtDiskCache, TtlLruCache, content_sha256,
 };
-pub use config::{CoverArtConfig, MatchStrictness, SharedCoverArtConfig};
+#[doc(inline)]
+pub use cache::{DISK_TRACK_TTL_SECS, now_unix_secs};
+#[doc(inline)]
+pub use config::{
+    CoverArtConfig, DEFAULT_BT_UPGRADE_THRESHOLD_PX, DEFAULT_BT_UPGRADE_TIMEOUT_MS,
+    DEFAULT_NEGATIVE_CACHE_TTL_MINS, DEFAULT_USER_AGENT, MatchStrictness, SharedCoverArtConfig,
+};
+#[doc(inline)]
 pub use image_guard::{
     ImageKind, ValidatedImage, is_valid_raster_content_type, validate_image_bytes,
 };
 use providers::deezer::search_deezer;
+#[doc(inline)]
+pub use providers::homepage_icon::fetch_homepage_icon;
 use providers::itunes::search_itunes;
 use providers::musicbrainz::search_musicbrainz;
+#[doc(inline)]
 pub use providers::radio_browser::{
     MirrorPool, StationLookupHit, clean_station_query, lookup_by_url, lookup_station_logo_by_name,
     normalize_stream_url, registrable_domain,
 };
+#[doc(inline)]
 pub use resilience::{InflightDeduper, LookupOutcome, ProviderGuard, ProviderGuards};
+#[doc(inline)]
 pub use sanitize::{
     RequestedVariants, SanitizedTrackQuery, normalize_cache_component, normalize_for_match,
     sanitize_track_query, strip_search_noise,
 };
+#[doc(inline)]
 pub use scoring::{
     CandidateReleaseType, ScoredCandidate, TrackCandidate, TrackProvider, score_candidates,
 };
+#[doc(inline)]
 pub use transport::{
     BodyCap, HttpFetch, HttpResponse, LiveTransport, MockTransport, STATIC_RADIO_BROWSER_MIRRORS,
     Transport, fetch_validated_image,
 };
+#[doc(inline)]
 pub use visual_verify::{VisualVerifyMetrics, VisualVerifyOutcome, verify_cover_match};
 
 const MAX_BT_PREVIEW_CANDIDATES: usize = 5;
@@ -85,9 +100,17 @@ impl CoverArtResolver {
     /// with no disk side effects for hermetic testing.
     #[must_use]
     pub fn new_mocked(config: CoverArtConfig) -> (Self, MockTransport) {
+        Self::new_mocked_shared(Arc::new(RwLock::new(config)))
+    }
+
+    /// Creates a mocked [`CoverArtResolver`] and its companion [`MockTransport`]
+    /// backed by a caller-provided [`SharedCoverArtConfig`] so live config edits
+    /// are observed identically to the hardware resolver.
+    #[must_use]
+    pub fn new_mocked_shared(config: SharedCoverArtConfig) -> (Self, MockTransport) {
         let mock = MockTransport::new();
         let resolver = Self::with_parts(
-            Arc::new(RwLock::new(config)),
+            config,
             Arc::new(mock.clone()),
             Arc::new(TrackArtDiskCache::disabled()),
         );
@@ -161,7 +184,7 @@ impl CoverArtResolver {
         let transport = Arc::clone(&self.transport);
         let url_owned = url.to_string();
         let ua = self.config_snapshot().user_agent;
-        match tokio::task::spawn_blocking(move || {
+        spawn_lookup(move || {
             let (img, transient) =
                 fetch_validated_image(transport.as_ref(), &url_owned, ua.as_ref(), kind, None);
             match img {
@@ -171,11 +194,6 @@ impl CoverArtResolver {
             }
         })
         .await
-        {
-            Ok(res) => res,
-            Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
-            Err(_) => LookupOutcome::TransientError,
-        }
     }
 
     /// Synchronous counterpart to [`Self::resolve_track_art`] for callers already
@@ -258,14 +276,7 @@ impl CoverArtResolver {
         let this = self.clone();
         self.track_inflight
             .run(key.clone(), move || async move {
-                let outcome =
-                    match tokio::task::spawn_blocking(move || this.resolve_track_blocking(&query))
-                        .await
-                    {
-                        Ok(res) => res,
-                        Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
-                        Err(_) => LookupOutcome::TransientError,
-                    };
+                let outcome = spawn_lookup(move || this.resolve_track_blocking(&query)).await;
 
                 self.commit_track_outcome(key, &disk_key, &outcome);
                 outcome
@@ -354,15 +365,8 @@ impl CoverArtResolver {
 
         let bt_owned = bt_bytes.to_vec();
         let this = self.clone();
-        let outcome = match tokio::task::spawn_blocking(move || {
-            this.resolve_bt_upgrade_blocking(&cfg, &query, &bt_owned)
-        })
-        .await
-        {
-            Ok(res) => res,
-            Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
-            Err(_) => LookupOutcome::TransientError,
-        };
+        let outcome =
+            spawn_lookup(move || this.resolve_bt_upgrade_blocking(&cfg, &query, &bt_owned)).await;
 
         let neg_ttl = self.config_snapshot().negative_cache_ttl();
         self.bt_upgrade_cache
@@ -382,7 +386,7 @@ impl CoverArtResolver {
         }
         let this = self.clone();
         let url_owned = stream_url.to_string();
-        match tokio::task::spawn_blocking(move || {
+        spawn_lookup(move || {
             lookup_by_url(
                 this.transport.as_ref(),
                 &this.mirror_pool,
@@ -393,11 +397,6 @@ impl CoverArtResolver {
             )
         })
         .await
-        {
-            Ok(res) => res,
-            Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
-            Err(_) => LookupOutcome::TransientError,
-        }
     }
 
     /// Resolves a validated `>= 64x64` radio station logo by station name via
@@ -418,15 +417,10 @@ impl CoverArtResolver {
         let neg_ttl = cfg.negative_cache_ttl();
         self.station_inflight
             .run(key.clone(), move || async move {
-                let outcome = match tokio::task::spawn_blocking(move || {
+                let outcome = spawn_lookup(move || {
                     this.run_station_logo_blocking(&cfg, &cleaned, hint_owned.as_deref())
                 })
-                .await
-                {
-                    Ok(res) => res,
-                    Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
-                    Err(_) => LookupOutcome::TransientError,
-                };
+                .await;
 
                 self.station_cache
                     .put_outcome(key, &outcome, POSITIVE_MEMORY_TTL, neg_ttl);
@@ -677,6 +671,16 @@ fn enabled_providers(cfg: &CoverArtConfig) -> Vec<TrackProvider> {
         out.push(TrackProvider::MusicBrainz);
     }
     out
+}
+
+async fn spawn_lookup<T: Send + 'static>(
+    f: impl FnOnce() -> LookupOutcome<T> + Send + 'static,
+) -> LookupOutcome<T> {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(res) => res,
+        Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+        Err(_) => LookupOutcome::TransientError,
+    }
 }
 
 const _: () = {

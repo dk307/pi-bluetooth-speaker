@@ -362,21 +362,67 @@ component GenericSettingRow inherits ExpressiveListRow {
     }
 }
 
+component SettingSubScreen inherits Rectangle {
+    in property <[SettingRowItem]> rows;
+    callback setting_step(string, int);
+    callback setting_toggle(string, bool);
+
+    vertical-stretch: 1;
+    background: transparent;
+    clip: true;
+
+    flick := Flickable {
+        width: parent.width - ListRowMetrics.scrollbar_width - ListRowMetrics.scrollbar_margin;
+        height: parent.height;
+        mouse-drag-pan-enabled: true;
+        content-width: self.width;
+        content-height: col.min-height;
+        interactive: self.content-height > self.height;
+
+        col := VerticalLayout {
+            width: parent.width;
+            spacing: ListRowMetrics.row_gap;
+
+            for item in root.rows : GenericSettingRow {
+                item: item;
+                setting_step(id, dir) => { root.setting_step(id, dir); }
+                setting_toggle(id, right) => { root.setting_toggle(id, right); }
+            }
+
+            @children
+        }
+    }
+
+    ThinScrollBar {
+        x: parent.width - self.width - ListRowMetrics.scrollbar_margin;
+        y: 0;
+        width: ListRowMetrics.scrollbar_width;
+        height: parent.height;
+        value: -flick.content_y / 1px;
+        maximum: Math.max(0px, flick.content_height - flick.height) / 1px;
+        page: flick.height / 1px;
+    }
+}
+
 export component SettingsView inherits VerticalLayout {
     in property <bool> cd_enabled: false;
     in-out property <bool> show_themes: false;
+    in-out property <bool> show_cover_art: false;
+    in-out property <bool> show_cover_art_providers: false;
+    in-out property <bool> show_cover_art_advanced: false;
     in-out property <bool> show_visualizer: false;
     in-out property <bool> show_advanced: false;
     in-out property <bool> show_widget_preview: false;
     in-out property <string> speaker_alias: "DietPi Speaker";
     in property <[SettingRowItem]> basic_settings;
+    in property <[SettingRowItem]> cover_art_settings;
+    in property <[SettingRowItem]> cover_art_provider_settings;
+    in property <[SettingRowItem]> cover_art_advanced_settings;
     in property <[SettingRowItem]> visualizer_settings;
     in property <[SettingRowItem]> advanced_settings;
 
     callback bluetooth_clicked();
     callback network_clicked();
-    callback vu_meter_clicked();
-    callback dsp_clicked();
     callback cd_clicked();
     callback select_theme(int);
     callback cycle_theme();
@@ -387,8 +433,8 @@ export component SettingsView inherits VerticalLayout {
     padding: root.show_widget_preview ? 0px : MaterialStyleMetrics.padding_12;
     spacing: MaterialStyleMetrics.spacing_6;
 
-    // View 1: Android-style icon button grid (2 rows so 5-6 tiles fit 800x420 at all TouchScales)
-    if !root.show_themes : VerticalLayout {
+    // View 1: Android-style icon button grid (2 rows so tiles fit 800x420 at all TouchScales)
+    if !root.show_themes && !root.show_cover_art && !root.show_visualizer : VerticalLayout {
         vertical-stretch: 1;
         alignment: center;
         spacing: MaterialStyleMetrics.spacing_16;
@@ -410,9 +456,9 @@ export component SettingsView inherits VerticalLayout {
             }
 
             SettingsIconButton {
-                icon: @image-url("../../../assets/icons/peppymeter.svg");
-                label: "VU Meter";
-                clicked => { root.vu_meter_clicked(); }
+                icon: @image-url("../../../assets/icons/config.svg");
+                label: "Appearance";
+                clicked => { root.show_themes = true; }
             }
         }
 
@@ -421,15 +467,15 @@ export component SettingsView inherits VerticalLayout {
             spacing: MaterialStyleMetrics.spacing_16;
 
             SettingsIconButton {
-                icon: @image-url("../../../assets/icons/equalizer.svg");
-                label: "DSP & EQ";
-                clicked => { root.dsp_clicked(); }
+                icon: @image-url("../../../assets/icons/cover-art.svg");
+                label: "Cover Art";
+                clicked => { root.show_cover_art = true; }
             }
 
             SettingsIconButton {
-                icon: @image-url("../../../assets/icons/config.svg");
-                label: "Screen Settings";
-                clicked => { root.show_themes = true; }
+                icon: @image-url("../../../assets/icons/visualizer-eq.svg");
+                label: "Music Visualizer";
+                clicked => { root.show_visualizer = true; }
             }
 
             if root.cd_enabled : SettingsIconButton {
@@ -441,7 +487,7 @@ export component SettingsView inherits VerticalLayout {
     }
 
     // View 2: Screen Settings — Appearance (Theme presets + Text Size) + Basic
-    // catalog rows + entry points for Visualizer and Advanced sub-screens.
+    // catalog rows + entry point for Advanced sub-screen.
     if root.show_themes && !root.show_advanced && !root.show_visualizer && !root.show_widget_preview : Rectangle {
         vertical-stretch: 1;
         background: transparent;
@@ -527,21 +573,6 @@ export component SettingsView inherits VerticalLayout {
                     background: MaterialPalette.outline_variant;
                 }
 
-                // Explicit entry point to the Visualizer Settings sub-screen.
-                ExpressiveListRow {
-                    title: "Visualizer";
-                    show_leading: false;
-                    clicked => { root.show_visualizer = true; }
-
-                    Image {
-                        source: @image-url("material/ui/icons/chevron_forward.svg");
-                        colorize: MaterialPalette.on_surface_variant;
-                        width: MaterialStyleMetrics.icon_size_24;
-                        height: self.width;
-                        image-fit: contain;
-                    }
-                }
-
                 // Explicit entry point to the Advanced Settings sub-screen.
                 ExpressiveListRow {
                     title: "Advanced";
@@ -570,41 +601,68 @@ export component SettingsView inherits VerticalLayout {
         }
     }
 
-    // View 2c: Dedicated Visualizer Settings sub-screen (catalog rows where tier == Visualizer).
-    if root.show_themes && root.show_visualizer && !root.show_advanced && !root.show_widget_preview : Rectangle {
-        vertical-stretch: 1;
-        background: transparent;
-        clip: true;
+    // View 2c: Dedicated Music Visualizer sub-screen (catalog rows where tier == Visualizer).
+    if root.show_visualizer && !root.show_themes && !root.show_cover_art : SettingSubScreen {
+        rows: root.visualizer_settings;
+        setting_step(id, dir) => { root.setting_step(id, dir); }
+        setting_toggle(id, right) => { root.setting_toggle(id, right); }
+    }
 
-        viz_flick := Flickable {
-            width: parent.width - ListRowMetrics.scrollbar_width - ListRowMetrics.scrollbar_margin;
-            height: parent.height;
-            mouse-drag-pan-enabled: true;
-            content-width: self.width;
-            content-height: viz_col.min-height;
-            interactive: self.content-height > self.height;
+    // View 2d: Cover Art Settings — Basic rows + entry points for Providers and Advanced sub-screens.
+    if root.show_cover_art && !root.show_cover_art_providers && !root.show_cover_art_advanced && !root.show_themes : SettingSubScreen {
+        rows: root.cover_art_settings;
+        setting_step(id, dir) => { root.setting_step(id, dir); }
+        setting_toggle(id, right) => { root.setting_toggle(id, right); }
 
-            viz_col := VerticalLayout {
-                width: parent.width;
-                spacing: ListRowMetrics.row_gap;
+        // Section divider (M3: one divider between groups, none between rows).
+        Rectangle {
+            height: 1px;
+            background: MaterialPalette.outline_variant;
+        }
 
-                for item in root.visualizer_settings : GenericSettingRow {
-                    item: item;
-                    setting_step(id, dir) => { root.setting_step(id, dir); }
-                    setting_toggle(id, right) => { root.setting_toggle(id, right); }
-                }
+        // Explicit entry point to the Online Art Sources sub-screen.
+        ExpressiveListRow {
+            title: "Online Art Sources";
+            show_leading: false;
+            clicked => { root.show_cover_art_providers = true; }
+
+            Image {
+                source: @image-url("material/ui/icons/chevron_forward.svg");
+                colorize: MaterialPalette.on_surface_variant;
+                width: MaterialStyleMetrics.icon_size_24;
+                height: self.width;
+                image-fit: contain;
             }
         }
 
-        ThinScrollBar {
-            x: parent.width - self.width - ListRowMetrics.scrollbar_margin;
-            y: 0;
-            width: ListRowMetrics.scrollbar_width;
-            height: parent.height;
-            value: -viz_flick.content_y / 1px;
-            maximum: Math.max(0px, viz_flick.content_height - viz_flick.height) / 1px;
-            page: viz_flick.height / 1px;
+        // Explicit entry point to the Cover Art Advanced sub-screen.
+        ExpressiveListRow {
+            title: "Advanced";
+            show_leading: false;
+            clicked => { root.show_cover_art_advanced = true; }
+
+            Image {
+                source: @image-url("material/ui/icons/chevron_forward.svg");
+                colorize: MaterialPalette.on_surface_variant;
+                width: MaterialStyleMetrics.icon_size_24;
+                height: self.width;
+                image-fit: contain;
+            }
         }
+    }
+
+    // View 2e: Dedicated Cover Art Providers sub-screen (tier == CoverArtProviders).
+    if root.show_cover_art && root.show_cover_art_providers && !root.show_cover_art_advanced && !root.show_themes : SettingSubScreen {
+        rows: root.cover_art_provider_settings;
+        setting_step(id, dir) => { root.setting_step(id, dir); }
+        setting_toggle(id, right) => { root.setting_toggle(id, right); }
+    }
+
+    // View 2f: Dedicated Cover Art Advanced sub-screen (tier == CoverArtAdvanced).
+    if root.show_cover_art && root.show_cover_art_advanced && !root.show_themes : SettingSubScreen {
+        rows: root.cover_art_advanced_settings;
+        setting_step(id, dir) => { root.setting_step(id, dir); }
+        setting_toggle(id, right) => { root.setting_toggle(id, right); }
     }
 
     // View 2b: Dedicated scrollable Advanced Settings sub-screen (catalog rows where tier == Advanced).

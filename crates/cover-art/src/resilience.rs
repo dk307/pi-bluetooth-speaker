@@ -94,15 +94,18 @@ impl ProviderGuard {
         }
     }
 
+    fn lock(&self) -> std::sync::MutexGuard<'_, GuardState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Checks circuit-breaker state and consumes one rate-limit token, sleeping
     /// briefly if a token will become available soon, or returning `false` if the
     /// circuit is open.
     pub fn acquire_blocking(&self) -> bool {
         let wait = {
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = self.lock();
             let now = Instant::now();
             if let Some(until) = guard.open_until {
                 if now < until {
@@ -140,10 +143,7 @@ impl ProviderGuard {
 
     /// Records a clean response (HTTP 200), resetting consecutive failures.
     pub fn record_success(&self) {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         guard.consecutive_failures = 0;
         guard.open_until = None;
     }
@@ -152,10 +152,7 @@ impl ProviderGuard {
     /// `Retry-After` duration. Trips the circuit breaker when threshold is reached
     /// or immediately when `retry_after` is provided.
     pub fn record_transient_failure(&self, retry_after: Option<Duration>) {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         guard.consecutive_failures = guard.consecutive_failures.saturating_add(1);
         if let Some(ra) = retry_after {
             let until = Instant::now() + ra.max(self.circuit_cooldown);
@@ -168,10 +165,7 @@ impl ProviderGuard {
     /// Returns `true` when the circuit breaker is currently open.
     #[must_use]
     pub fn is_circuit_open(&self) -> bool {
-        let guard = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = self.lock();
         guard.open_until.is_some_and(|until| Instant::now() < until)
     }
 }

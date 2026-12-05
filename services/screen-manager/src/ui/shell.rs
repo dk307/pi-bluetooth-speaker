@@ -209,6 +209,9 @@ fn pcm_bit_depth(format: &str) -> &'static str {
 #[derive(Clone)]
 struct SettingsModels {
     basic: Rc<VecModel<SettingRowItem>>,
+    cover_art: Rc<VecModel<SettingRowItem>>,
+    cover_art_providers: Rc<VecModel<SettingRowItem>>,
+    cover_art_advanced: Rc<VecModel<SettingRowItem>>,
     visualizer: Rc<VecModel<SettingRowItem>>,
     advanced: Rc<VecModel<SettingRowItem>>,
 }
@@ -328,6 +331,7 @@ pub struct AppShell {
     active_cover_seed: Rc<Cell<Option<u32>>>,
     last_theme_colors: Rc<Cell<Option<AppliedThemeColors>>>,
     cover_art_settings: Arc<Mutex<crate::config::CoverArtSettings>>,
+    cover_art_live_config: Rc<RefCell<Option<speaker_cover_art::SharedCoverArtConfig>>>,
 }
 
 impl Debug for AppShell {
@@ -384,6 +388,18 @@ impl AppShell {
                 &default_cfg,
                 SettingTier::Basic,
             ))),
+            cover_art: Rc::new(VecModel::from(Self::build_setting_rows(
+                &default_cfg,
+                SettingTier::CoverArt,
+            ))),
+            cover_art_providers: Rc::new(VecModel::from(Self::build_setting_rows(
+                &default_cfg,
+                SettingTier::CoverArtProviders,
+            ))),
+            cover_art_advanced: Rc::new(VecModel::from(Self::build_setting_rows(
+                &default_cfg,
+                SettingTier::CoverArtAdvanced,
+            ))),
             visualizer: Rc::new(VecModel::from(Self::build_setting_rows(
                 &default_cfg,
                 SettingTier::Visualizer,
@@ -394,6 +410,13 @@ impl AppShell {
             ))),
         };
         window.set_basic_settings(ModelRc::from(Rc::clone(&settings_models.basic)));
+        window.set_cover_art_settings(ModelRc::from(Rc::clone(&settings_models.cover_art)));
+        window.set_cover_art_provider_settings(ModelRc::from(Rc::clone(
+            &settings_models.cover_art_providers,
+        )));
+        window.set_cover_art_advanced_settings(ModelRc::from(Rc::clone(
+            &settings_models.cover_art_advanced,
+        )));
         window.set_visualizer_settings(ModelRc::from(Rc::clone(&settings_models.visualizer)));
         window.set_advanced_settings(ModelRc::from(Rc::clone(&settings_models.advanced)));
 
@@ -441,6 +464,7 @@ impl AppShell {
             active_cover_seed: Rc::new(Cell::new(None)),
             last_theme_colors: Rc::new(Cell::new(None)),
             cover_art_settings: Arc::new(Mutex::new(crate::config::CoverArtSettings::default())),
+            cover_art_live_config: Rc::new(RefCell::new(None)),
         };
 
         // One-shot seed, not runtime config: the blur pipeline crops at
@@ -457,16 +481,28 @@ impl AppShell {
         shell
     }
 
+    /// Binds the shared live [`speaker_cover_art::SharedCoverArtConfig`] so
+    /// edits made on the Cover Art Settings screen take effect immediately
+    /// without restarting the daemon.
+    pub fn wire_cover_config(&self, live: speaker_cover_art::SharedCoverArtConfig) {
+        *self.cover_art_live_config.borrow_mut() = Some(live);
+    }
+
     /// Applies runtime parameters from [`CoreConfig`] (theme, cover theme mode, marquee fps,
     /// title display mode, volume step, Volume HUD timeout/fade durations, and Codec HUD timeout)
     /// to this shell.
     pub fn apply_config(&self, config: &CoreConfig) {
-        *self
-            .cover_art_settings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = config.cover_art.clone();
+        Self::sync_cover_art_state(
+            &self.cover_art_settings,
+            &self.cover_art_live_config,
+            &config.cover_art,
+        );
         Self::apply_config_to_window(&self.window, config);
-        Self::sync_settings_models_for(&self.window, &self.settings_models);
+        Self::sync_settings_models_for(
+            &self.window,
+            &self.settings_models,
+            &self.cover_art_settings,
+        );
         self.set_font_scale(config.font_scale.value());
         let preset = config.theme.unwrap_or_else(|| self.current_theme());
         Self::apply_resolved_theme(
@@ -557,14 +593,46 @@ impl AppShell {
             .collect()
     }
 
-    fn sync_settings_model(&self) {
-        Self::sync_settings_models_for(&self.window, &self.settings_models);
+    fn sync_cover_art_state(
+        cover_art: &Arc<Mutex<crate::config::CoverArtSettings>>,
+        cover_live: &Rc<RefCell<Option<speaker_cover_art::SharedCoverArtConfig>>>,
+        next: &crate::config::CoverArtSettings,
+    ) {
+        *cover_art
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = next.clone();
+        if let Some(live) = cover_live.borrow().as_ref() {
+            *live
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = next.to_cover_art_config();
+        } else {
+            tracing::warn!("Cover art edit not applied live: wire_cover_config was never called");
+        }
     }
 
-    fn sync_settings_models_for(window: &MainWindow, models: &SettingsModels) {
-        let config = Self::config_from_window(window);
+    fn sync_settings_model(&self) {
+        Self::sync_settings_models_for(
+            &self.window,
+            &self.settings_models,
+            &self.cover_art_settings,
+        );
+    }
+
+    fn sync_settings_models_for(
+        window: &MainWindow,
+        models: &SettingsModels,
+        cover_art: &Arc<Mutex<crate::config::CoverArtSettings>>,
+    ) {
+        let mut config = Self::config_from_window(window);
+        config.cover_art = cover_art
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         for (tier, model) in [
             (SettingTier::Basic, &models.basic),
+            (SettingTier::CoverArt, &models.cover_art),
+            (SettingTier::CoverArtProviders, &models.cover_art_providers),
+            (SettingTier::CoverArtAdvanced, &models.cover_art_advanced),
             (SettingTier::Visualizer, &models.visualizer),
             (SettingTier::Advanced, &models.advanced),
         ] {
@@ -988,12 +1056,17 @@ impl AppShell {
     fn persist_window_state(
         window: &MainWindow,
         persist_tx: &Rc<RefCell<Option<std::sync::mpsc::Sender<CoreConfig>>>>,
+        cover_art: &std::sync::Mutex<crate::config::CoverArtSettings>,
     ) {
         let Some(tx) = persist_tx.borrow().as_ref().cloned() else {
             tracing::warn!("Screen settings change not persisted: no config path is wired");
             return;
         };
-        let config = Self::config_from_window(window);
+        let mut config = Self::config_from_window(window);
+        config.cover_art = cover_art
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         if tx.send(config).is_err() {
             tracing::warn!("Screen settings change not persisted: persist worker is gone");
         }
@@ -2329,13 +2402,14 @@ impl AppShell {
         let persist_tx = Rc::clone(&self.persist_tx);
         let cover_seed = Rc::clone(&self.active_cover_seed);
         let last_colors = Rc::clone(&self.last_theme_colors);
+        let cover_art_ref = Arc::clone(&self.cover_art_settings);
         self.window.on_select_theme(move |idx| {
             if let Some(w) = win.upgrade() {
                 let preset = ThemePreset::from_index(idx);
                 let mode =
                     CoverThemeMode::from_index(w.global::<AppTheme>().get_cover_theme_mode());
                 Self::apply_resolved_theme(&w, preset, mode, cover_seed.get(), &last_colors);
-                Self::persist_window_state(&w, &persist_tx);
+                Self::persist_window_state(&w, &persist_tx, &cover_art_ref);
             }
         });
 
@@ -2344,6 +2418,8 @@ impl AppShell {
         let persist_tx = Rc::clone(&self.persist_tx);
         let cover_seed = Rc::clone(&self.active_cover_seed);
         let last_colors = Rc::clone(&self.last_theme_colors);
+        let cover_art_ref = Arc::clone(&self.cover_art_settings);
+        let cover_live_ref = Rc::clone(&self.cover_art_live_config);
         self.window.on_setting_step(move |id, dir| {
             let Some(setting_id) = SettingId::from_key(id.as_str()) else {
                 tracing::warn!(setting_id = %id, "ignoring unknown setting_step id");
@@ -2351,7 +2427,12 @@ impl AppShell {
             };
             if let Some(w) = win.upgrade() {
                 let mut config = Self::config_from_window(&w);
+                config.cover_art = cover_art_ref
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
                 if apply_step(&mut config, setting_id, dir) {
+                    Self::sync_cover_art_state(&cover_art_ref, &cover_live_ref, &config.cover_art);
                     Self::apply_config_to_window(&w, &config);
                     if setting_id == SettingId::CoverThemeMode {
                         let preset =
@@ -2364,8 +2445,8 @@ impl AppShell {
                             &last_colors,
                         );
                     }
-                    Self::sync_settings_models_for(&w, &models);
-                    Self::persist_window_state(&w, &persist_tx);
+                    Self::sync_settings_models_for(&w, &models, &cover_art_ref);
+                    Self::persist_window_state(&w, &persist_tx, &cover_art_ref);
                 }
             }
         });
@@ -2375,6 +2456,8 @@ impl AppShell {
         let persist_tx = Rc::clone(&self.persist_tx);
         let setting_brightness_cmds = Rc::clone(&self.brightness_commands);
         let setting_brightness_settle = Rc::clone(&self.last_brightness_command);
+        let cover_art_ref = Arc::clone(&self.cover_art_settings);
+        let cover_live_ref = Rc::clone(&self.cover_art_live_config);
         self.window.on_setting_toggle(move |id, right_selected| {
             let Some(setting_id) = SettingId::from_key(id.as_str()) else {
                 tracing::warn!(setting_id = %id, "ignoring unknown setting_toggle id");
@@ -2382,10 +2465,15 @@ impl AppShell {
             };
             if let Some(w) = win.upgrade() {
                 let mut config = Self::config_from_window(&w);
+                config.cover_art = cover_art_ref
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
                 if apply_toggle(&mut config, setting_id, right_selected) {
+                    Self::sync_cover_art_state(&cover_art_ref, &cover_live_ref, &config.cover_art);
                     Self::apply_config_to_window(&w, &config);
-                    Self::sync_settings_models_for(&w, &models);
-                    Self::persist_window_state(&w, &persist_tx);
+                    Self::sync_settings_models_for(&w, &models, &cover_art_ref);
+                    Self::persist_window_state(&w, &persist_tx, &cover_art_ref);
                     if setting_id == SettingId::AutoBrightness {
                         Self::push_brightness_command(
                             &setting_brightness_cmds,
@@ -2788,6 +2876,7 @@ impl AppShell {
         let brightness_cmds = Rc::clone(&self.brightness_commands);
         let brightness_settle = Rc::clone(&self.last_brightness_command);
         let brightness_persist_tx = Rc::clone(&self.persist_tx);
+        let brightness_cover_art_ref = Arc::clone(&self.cover_art_settings);
         self.window.on_brightness_changed(move |value| {
             let Some(w) = win.upgrade() else {
                 return;
@@ -2804,7 +2893,7 @@ impl AppShell {
                 &brightness_settle,
                 BrightnessCommand::SetPercent(clamped_f32),
             );
-            Self::persist_window_state(&w, &brightness_persist_tx);
+            Self::persist_window_state(&w, &brightness_persist_tx, &brightness_cover_art_ref);
             tracing::debug!(
                 brightness_percent = clamped_f32,
                 "Manual brightness changed"
@@ -2815,6 +2904,7 @@ impl AppShell {
         let brightness_cmds = Rc::clone(&self.brightness_commands);
         let auto_settle = Rc::clone(&self.last_brightness_command);
         let auto_persist_tx = Rc::clone(&self.persist_tx);
+        let auto_cover_art_ref = Arc::clone(&self.cover_art_settings);
         self.window.on_auto_brightness_toggled(move |enabled| {
             let Some(w) = win.upgrade() else {
                 return;
@@ -2832,12 +2922,13 @@ impl AppShell {
                     BrightnessCommand::ResetBias,
                 );
             }
-            Self::persist_window_state(&w, &auto_persist_tx);
+            Self::persist_window_state(&w, &auto_persist_tx, &auto_cover_art_ref);
             tracing::info!(auto_enabled = enabled, "Auto brightness toggled");
         });
 
         let win = self.window.as_weak();
         let persist_tx = Rc::clone(&self.persist_tx);
+        let font_cover_art_ref = Arc::clone(&self.cover_art_settings);
         self.window.on_font_scale_changed(move |scale| {
             if let Some(w) = win.upgrade() {
                 let clamped = if scale.is_finite() {
@@ -2846,7 +2937,7 @@ impl AppShell {
                     Self::DEFAULT_FONT_SCALE
                 };
                 w.global::<TouchScale>().set_font_scale(clamped);
-                Self::persist_window_state(&w, &persist_tx);
+                Self::persist_window_state(&w, &persist_tx, &font_cover_art_ref);
                 tracing::debug!(font_scale = clamped, "Touch font scale updated");
             }
         });

@@ -18,10 +18,16 @@ export component MainViewport inherits Rectangle {
     in-out property <int> active_tab: 0;
     in property <bool> cd_enabled: false;
     in-out property <bool> show_themes: false;
+    in-out property <bool> show_cover_art: false;
+    in-out property <bool> show_cover_art_providers: false;
+    in-out property <bool> show_cover_art_advanced: false;
     in-out property <bool> show_visualizer: false;
     in-out property <bool> show_advanced: false;
     in-out property <bool> show_widget_preview: false;
     in property <[SettingRowItem]> basic_settings;
+    in property <[SettingRowItem]> cover_art_settings;
+    in property <[SettingRowItem]> cover_art_provider_settings;
+    in property <[SettingRowItem]> cover_art_advanced_settings;
     in property <[SettingRowItem]> visualizer_settings;
     in property <[SettingRowItem]> advanced_settings;
     in-out property <string> speaker_alias: "DietPi Speaker";
@@ -194,17 +200,21 @@ export component MainViewport inherits Rectangle {
         SettingsView {
             cd_enabled: root.cd_enabled;
             show_themes <=> root.show_themes;
+            show_cover_art <=> root.show_cover_art;
+            show_cover_art_providers <=> root.show_cover_art_providers;
+            show_cover_art_advanced <=> root.show_cover_art_advanced;
             show_visualizer <=> root.show_visualizer;
             show_advanced <=> root.show_advanced;
             show_widget_preview <=> root.show_widget_preview;
             speaker_alias <=> root.speaker_alias;
             basic_settings: root.basic_settings;
+            cover_art_settings: root.cover_art_settings;
+            cover_art_provider_settings: root.cover_art_provider_settings;
+            cover_art_advanced_settings: root.cover_art_advanced_settings;
             visualizer_settings: root.visualizer_settings;
             advanced_settings: root.advanced_settings;
             bluetooth_clicked => { root.open_bluetooth_devices(); }
             network_clicked => { root.open_network_settings(); }
-            vu_meter_clicked => { root.visualizer_clicked(); }
-            dsp_clicked => { root.select_tab(4); }
             cd_clicked => { root.select_tab(3); }
             select_theme(idx) => { root.select_theme(idx); }
             cycle_theme => { root.cycle_theme(); }

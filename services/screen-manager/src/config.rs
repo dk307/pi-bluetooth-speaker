@@ -613,12 +613,12 @@ impl VisualizerMode {
             })
     }
 
-    /// Returns the human-readable visualizer name shown in Screen Settings.
+    /// Returns the human-readable visualizer name shown in Music Visualizer settings.
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
-            Self::RadialFft => "Radial FFT",
-            Self::LinearSpectrum => "ERB Spectrum",
+            Self::RadialFft => "Circular Bars",
+            Self::LinearSpectrum => "Spectrum Bars",
         }
     }
 
@@ -782,7 +782,7 @@ bounded_u32_setting!(
     field = "bt_upgrade_threshold_px",
     min = 100,
     max = 400,
-    default = speaker_cover_art::config::DEFAULT_BT_UPGRADE_THRESHOLD_PX
+    default = speaker_cover_art::DEFAULT_BT_UPGRADE_THRESHOLD_PX
 );
 
 bounded_u32_setting!(
@@ -791,7 +791,7 @@ bounded_u32_setting!(
     field = "bt_upgrade_timeout_ms",
     min = 1_000,
     max = 10_000,
-    default = speaker_cover_art::config::DEFAULT_BT_UPGRADE_TIMEOUT_MS
+    default = speaker_cover_art::DEFAULT_BT_UPGRADE_TIMEOUT_MS
 );
 
 bounded_u32_setting!(
@@ -800,7 +800,7 @@ bounded_u32_setting!(
     field = "negative_cache_ttl_mins",
     min = 5,
     max = 120,
-    default = speaker_cover_art::config::DEFAULT_NEGATIVE_CACHE_TTL_MINS
+    default = speaker_cover_art::DEFAULT_NEGATIVE_CACHE_TTL_MINS
 );
 
 /// Persisted cover-art retrieval, verification, and provider settings.
@@ -873,7 +873,7 @@ impl CoverArtSettings {
             bt_upgrade_threshold_px: self.bt_upgrade_threshold_px.value(),
             bt_upgrade_timeout_ms: self.bt_upgrade_timeout_ms.value(),
             negative_cache_ttl_mins: self.negative_cache_ttl_mins.value(),
-            user_agent: Box::from(speaker_cover_art::config::DEFAULT_USER_AGENT),
+            user_agent: Box::from(speaker_cover_art::DEFAULT_USER_AGENT),
         }
     }
 }
