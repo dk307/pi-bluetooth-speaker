@@ -331,13 +331,7 @@ impl Session {
         let shared_cover_cfg = Arc::new(std::sync::RwLock::new(cover_art_cfg));
         shell.wire_cover_config(Arc::clone(&shared_cover_cfg));
         let cover_resolver = if mocked {
-            speaker_cover_art::CoverArtResolver::new_mocked(
-                shared_cover_cfg
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone(),
-            )
-            .0
+            speaker_cover_art::CoverArtResolver::new_mocked_shared(shared_cover_cfg).0
         } else {
             speaker_cover_art::CoverArtResolver::new(shared_cover_cfg)
         };

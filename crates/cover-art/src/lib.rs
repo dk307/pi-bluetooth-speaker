@@ -100,9 +100,17 @@ impl CoverArtResolver {
     /// with no disk side effects for hermetic testing.
     #[must_use]
     pub fn new_mocked(config: CoverArtConfig) -> (Self, MockTransport) {
+        Self::new_mocked_shared(Arc::new(RwLock::new(config)))
+    }
+
+    /// Creates a mocked [`CoverArtResolver`] and its companion [`MockTransport`]
+    /// backed by a caller-provided [`SharedCoverArtConfig`] so live config edits
+    /// are observed identically to the hardware resolver.
+    #[must_use]
+    pub fn new_mocked_shared(config: SharedCoverArtConfig) -> (Self, MockTransport) {
         let mock = MockTransport::new();
         let resolver = Self::with_parts(
-            Arc::new(RwLock::new(config)),
+            config,
             Arc::new(mock.clone()),
             Arc::new(TrackArtDiskCache::disabled()),
         );
