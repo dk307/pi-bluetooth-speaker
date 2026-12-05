@@ -14,7 +14,7 @@ use std::io::{Cursor, Read};
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use lofty::file::TaggedFileExt;
@@ -24,11 +24,14 @@ use lru::LruCache;
 use m3u8_rs::Playlist;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
+use speaker_cover_art::{
+    CoverArtConfig, CoverArtResolver, ImageKind, LookupOutcome, clean_station_query,
+    is_valid_raster_content_type, validate_image_bytes,
+};
 
 use crate::client::{MpdDevice, MpdError, MpdTrack, codec_from_mime};
 use crate::station_resolve::{
-    StationIdentity, StationNameSource, host_display, parse_radio_browser_by_url,
-    unescape_regex_literal,
+    StationIdentity, StationNameSource, host_display, unescape_regex_literal,
 };
 
 /// Default path for the station logo manifest.
@@ -43,17 +46,9 @@ const MAX_ICY_METADATA_BLOCKS: usize = 3;
 /// Single source of truth for the HTTP `User-Agent`; the version tracks the
 /// crate version so it cannot drift when the appliance is bumped.
 const USER_AGENT: &str = concat!("pi-bluetooth-speaker/", env!("CARGO_PKG_VERSION"));
-/// Verified-live Radio-Browser node. The generic `api.radio-browser.info`
-/// name currently resolves to a Netlify 404 page, so it must not be used.
-const RADIO_BROWSER_SEARCH_URL: &str = "https://de1.api.radio-browser.info/json/stations/search";
-/// Exact by-URL endpoint. `/json/stations/search?url=…` is a fuzzy match and
-/// can return an unrelated station for an unregistered stream URL.
-const RADIO_BROWSER_BY_URL: &str = "https://de1.api.radio-browser.info/json/stations/byurl";
 const ART_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
-const TRACK_LOOKUP_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 
 type ArtCache = Mutex<LruCache<(Box<str>, Box<str>), Vec<u8>>>;
-type TrackLookupCache = Mutex<LruCache<(Box<str>, Box<str>), Option<Vec<u8>>>>;
 
 /// Cache/trigger key identifying the current MPD track and stream metadata.
 ///
@@ -583,7 +578,7 @@ enum ResolverBackend {
     Live {
         agent: ureq::Agent,
         art_cache: ArtCache,
-        track_cache: TrackLookupCache,
+        cover_resolver: Box<CoverArtResolver>,
     },
     Mock(Arc<Mutex<MockArtState>>),
 }
@@ -599,6 +594,17 @@ impl StreamArtResolver {
     /// Creates a live HTTP/disk-backed [`StreamArtResolver`] using `manifest`.
     #[must_use]
     pub fn new(manifest: StationManifest) -> Self {
+        let cover_resolver =
+            CoverArtResolver::new(Arc::new(RwLock::new(CoverArtConfig::default())));
+        Self::with_cover_resolver(manifest, cover_resolver)
+    }
+
+    /// Creates a live [`StreamArtResolver`] sharing an existing [`CoverArtResolver`].
+    #[must_use]
+    pub fn with_cover_resolver(
+        manifest: StationManifest,
+        cover_resolver: CoverArtResolver,
+    ) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(DEFAULT_HTTP_TIMEOUT))
             .max_redirects(3)
@@ -609,7 +615,7 @@ impl StreamArtResolver {
             backend: Arc::new(ResolverBackend::Live {
                 agent,
                 art_cache: Mutex::new(LruCache::new(ART_CACHE_CAPACITY)),
-                track_cache: Mutex::new(LruCache::new(TRACK_LOOKUP_CACHE_CAPACITY)),
+                cover_resolver: Box::new(cover_resolver),
             }),
         }
     }
@@ -706,9 +712,12 @@ impl StreamArtResolver {
     /// stronger name source (e.g. the offline manifest) untouched.
     fn radio_browser_favicon(&self, url: &str) -> Option<Vec<u8>> {
         match &*self.backend {
-            ResolverBackend::Live { agent, .. } => fetch_radio_browser_by_url(agent, url)
-                .and_then(|(_, favicon)| favicon)
-                .and_then(|favicon| fetch_image_bytes(agent, favicon.as_ref())),
+            ResolverBackend::Live { cover_resolver, .. } => {
+                match cover_resolver.resolve_station_by_url_sync(url) {
+                    LookupOutcome::Hit(hit) => hit.image_bytes,
+                    LookupOutcome::NotFound | LookupOutcome::TransientError => None,
+                }
+            }
             ResolverBackend::Mock(mock) => mock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -747,14 +756,12 @@ impl StreamArtResolver {
         // Tier 2: Radio-Browser by-URL lookup (name + favicon in one call).
         if station_lookup_enabled {
             match &*self.backend {
-                ResolverBackend::Live { agent, .. } => {
-                    if let Some((name, favicon)) = fetch_radio_browser_by_url(agent, url) {
-                        let image_bytes = favicon
-                            .as_deref()
-                            .and_then(|favicon_url| fetch_image_bytes(agent, favicon_url));
+                ResolverBackend::Live { cover_resolver, .. } => {
+                    if let LookupOutcome::Hit(hit) = cover_resolver.resolve_station_by_url_sync(url)
+                    {
                         return StationIdentity {
-                            display_name: Box::from(name),
-                            image_bytes,
+                            display_name: hit.name,
+                            image_bytes: hit.image_bytes,
                             name_source: StationNameSource::RadioBrowser,
                         };
                     }
@@ -823,7 +830,7 @@ impl StreamArtResolver {
             .station_art_lookup_enabled();
         if station_lookup_enabled
             && let Some(station) = station_name.filter(|s| !s.trim().is_empty())
-            && let Some(bytes) = self.lookup_station_artwork(station)
+            && let (Some(bytes), _) = self.lookup_station_artwork(station, Some(url))
         {
             return StreamArtResult {
                 image_bytes: Some(bytes),
@@ -859,6 +866,8 @@ impl StreamArtResolver {
             return broadcast;
         }
 
+        let mut saw_transient = broadcast.transient_error;
+
         // Tier 3: Track metadata artwork lookup `(artist, title)`.
         let (track_lookup_enabled, station_lookup_enabled) = {
             let m = self
@@ -867,16 +876,17 @@ impl StreamArtResolver {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             (m.track_art_lookup_enabled(), m.station_art_lookup_enabled())
         };
-        if track_lookup_enabled
-            && let (Some(artist), Some(title)) = track.resolved_artist_title()
-            && let Some(bytes) = self.lookup_track_artwork(artist, title)
-        {
-            return StreamArtResult {
-                image_bytes: Some(bytes),
-                probed_codec,
-                source: ArtSource::TrackLookup,
-                transient_error: false,
-            };
+        if track_lookup_enabled {
+            let (track_bytes, track_transient) = self.lookup_track_artwork(track);
+            saw_transient |= track_transient;
+            if let Some(bytes) = track_bytes {
+                return StreamArtResult {
+                    image_bytes: Some(bytes),
+                    probed_codec,
+                    source: ArtSource::TrackLookup,
+                    transient_error: false,
+                };
+            }
         }
 
         // Tier 4: Station manifest rule match.
@@ -891,29 +901,37 @@ impl StreamArtResolver {
                 .station_name
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-            && let Some(bytes) = self.lookup_station_artwork(station)
         {
-            return StreamArtResult {
-                image_bytes: Some(bytes),
-                probed_codec,
-                source: ArtSource::RadioBrowser,
-                transient_error: false,
-            };
+            let (station_bytes, station_transient) =
+                self.lookup_station_artwork(station, Some(track.file.as_ref()));
+            saw_transient |= station_transient;
+            if let Some(bytes) = station_bytes {
+                return StreamArtResult {
+                    image_bytes: Some(bytes),
+                    probed_codec,
+                    source: ArtSource::RadioBrowser,
+                    transient_error: false,
+                };
+            }
         }
 
         // Tier 6: Default logo fallback.
         let mut fallback = self.resolve_default_logo();
         fallback.probed_codec = probed_codec;
-        if fallback.image_bytes.is_none() && broadcast.transient_error {
+        if fallback.image_bytes.is_none() && saw_transient {
             fallback.transient_error = true;
         }
         fallback
     }
 
-    fn lookup_station_artwork(&self, station_name: &str) -> Option<Vec<u8>> {
+    fn lookup_station_artwork(
+        &self,
+        station_name: &str,
+        stream_url_hint: Option<&str>,
+    ) -> (Option<Vec<u8>>, bool) {
         let cleaned = clean_station_query(station_name);
         if cleaned.is_empty() {
-            return None;
+            return (None, false);
         }
         let key: (Box<str>, Box<str>) = (
             Box::from("__station__"),
@@ -932,56 +950,51 @@ impl StreamArtResolver {
                     let _ = gate.entered.send(());
                     let _ = gate.release.recv();
                 }
-                found
+                (found, false)
             }
-            ResolverBackend::Live {
-                agent, track_cache, ..
-            } => {
-                if let Some(cached) = track_cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(&key)
-                {
-                    return cached.clone();
+            ResolverBackend::Live { cover_resolver, .. } => {
+                match cover_resolver.resolve_station_logo_sync(&cleaned, stream_url_hint) {
+                    LookupOutcome::Hit(bytes) => (Some(bytes), false),
+                    LookupOutcome::NotFound => (None, false),
+                    LookupOutcome::TransientError => (None, true),
                 }
-                let fetched = fetch_radio_browser_favicon(agent, &cleaned);
-                track_cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .put(key, fetched.clone());
-                fetched
             }
         }
     }
 
-    fn lookup_track_artwork(&self, artist: &str, title: &str) -> Option<Vec<u8>> {
-        let key = (
-            Box::from(artist.trim().to_ascii_lowercase()),
-            Box::from(title.trim().to_ascii_lowercase()),
-        );
+    fn lookup_track_artwork(&self, track: &MpdTrack) -> (Option<Vec<u8>>, bool) {
         match &*self.backend {
-            ResolverBackend::Mock(mock) => mock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .track_lookup
-                .get(&key)
-                .cloned(),
-            ResolverBackend::Live {
-                agent, track_cache, ..
-            } => {
-                if let Some(cached) = track_cache
+            ResolverBackend::Mock(mock) => {
+                let (artist, title) = track.resolved_artist_title();
+                let (Some(artist), Some(title)) = (artist, title) else {
+                    return (None, false);
+                };
+                let key = (
+                    Box::from(artist.trim().to_ascii_lowercase()),
+                    Box::from(title.trim().to_ascii_lowercase()),
+                );
+                let found = mock
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .track_lookup
                     .get(&key)
-                {
-                    return cached.clone();
+                    .cloned();
+                (found, false)
+            }
+            ResolverBackend::Live { cover_resolver, .. } => {
+                if !cover_resolver.config_snapshot().mpd_track_art_lookup {
+                    return (None, false);
                 }
-                let fetched = fetch_itunes_artwork(agent, artist, title);
-                track_cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .put(key, fetched.clone());
-                fetched
+                match cover_resolver.resolve_track_art_sync(
+                    track.artist.as_deref(),
+                    track.title.as_deref(),
+                    track.album.as_deref(),
+                    track.station_name.as_deref(),
+                ) {
+                    LookupOutcome::Hit(bytes) => (Some(bytes), false),
+                    LookupOutcome::NotFound => (None, false),
+                    LookupOutcome::TransientError => (None, true),
+                }
             }
         }
     }
@@ -1260,13 +1273,13 @@ fn fetch_cached_image(
 }
 
 fn fetch_image_bytes(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
+    const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
     let mut resp = agent.get(url).call().ok()?;
-    let is_image = resp
+    let ct = resp
         .headers()
         .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.trim().to_ascii_lowercase().starts_with("image/"));
-    if !is_image {
+        .and_then(|v| v.to_str().ok());
+    if !is_valid_raster_content_type(ct) {
         return None;
     }
     let mut bytes = Vec::new();
@@ -1275,99 +1288,10 @@ fn fetch_image_bytes(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
         .take((MAX_IMAGE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+    if bytes.len() > MAX_IMAGE_BYTES {
         return None;
     }
-    Some(bytes)
-}
-
-#[derive(Deserialize)]
-struct ItunesSearchResponse {
-    results: Vec<ItunesTrackResult>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ItunesTrackResult {
-    artwork_url100: Option<String>,
-}
-
-fn fetch_itunes_artwork(agent: &ureq::Agent, artist: &str, title: &str) -> Option<Vec<u8>> {
-    let query = format!("{artist} {title}");
-    let mut resp = agent
-        .get("https://itunes.apple.com/search")
-        .query("term", &query)
-        .query("entity", "song")
-        .query("limit", "1")
-        .call()
-        .ok()?;
-    let reader = resp.body_mut().as_reader().take(256 * 1024);
-    let parsed: ItunesSearchResponse = serde_json::from_reader(reader).ok()?;
-    let art_100 = parsed.results.first()?.artwork_url100.as_deref()?;
-    let hi_res = art_100.replace("100x100bb", "600x600bb");
-    fetch_image_bytes(agent, &hi_res).or_else(|| fetch_image_bytes(agent, art_100))
-}
-
-#[derive(Deserialize)]
-struct RadioBrowserStation {
-    favicon: Option<String>,
-}
-
-fn clean_station_query(raw: &str) -> String {
-    // Strip parenthesized/bracketed format suffixes like "(HLS)" or "[SomaFM]".
-    let before_paren = raw.split(['(', '[']).next().unwrap_or(raw);
-    before_paren
-        .split(':')
-        .next()
-        .unwrap_or(before_paren)
-        .trim()
-        .to_string()
-}
-
-/// Fetches a station's name and favicon URL from Radio-Browser **by stream
-/// URL** (`/json/stations/search?url=…`). Returns `(name, favicon_url)` for
-/// the first non-empty station name, with `favicon_url` filtered to `http(s)`.
-fn fetch_radio_browser_by_url(agent: &ureq::Agent, url: &str) -> Option<(String, Option<String>)> {
-    let mut resp = agent
-        .get(RADIO_BROWSER_BY_URL)
-        .header("User-Agent", USER_AGENT)
-        .query("url", url)
-        .call()
-        .ok()?;
-    let mut bytes = Vec::new();
-    resp.body_mut()
-        .as_reader()
-        .take(256 * 1024)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    parse_radio_browser_by_url(&bytes, url)
-}
-
-fn fetch_radio_browser_favicon(agent: &ureq::Agent, station_name: &str) -> Option<Vec<u8>> {
-    let mut resp = agent
-        .get(RADIO_BROWSER_SEARCH_URL)
-        .header("User-Agent", USER_AGENT)
-        .query("name", station_name)
-        .query("limit", "3")
-        .query("hidebroken", "true")
-        .query("order", "clickcount")
-        .query("reverse", "true")
-        .call()
-        .ok()?;
-    let reader = resp.body_mut().as_reader().take(256 * 1024);
-    let stations: Vec<RadioBrowserStation> = serde_json::from_reader(reader).ok()?;
-    for st in stations {
-        if let Some(url) = st
-            .favicon
-            .as_deref()
-            .map(str::trim)
-            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
-            && let Some(bytes) = fetch_image_bytes(agent, url)
-        {
-            return Some(bytes);
-        }
-    }
-    None
+    validate_image_bytes(bytes, ImageKind::StationLogo).map(|v| v.bytes)
 }
 
 /// Compile-time proof that [`StreamArtResolver`] and [`StreamArtResolverMock`] are `Send + Sync`.

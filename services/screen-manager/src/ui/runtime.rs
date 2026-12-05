@@ -280,7 +280,11 @@ impl Session {
         clippy::too_many_lines,
         reason = "Session initialization handles all worker spawning and wiring"
     )]
-    fn start(init: ShellInit, mocked: bool) -> Self {
+    fn start(
+        init: ShellInit,
+        mocked: bool,
+        cover_art_cfg: speaker_cover_art::CoverArtConfig,
+    ) -> Self {
         let ShellInit {
             shell,
             bt,
@@ -323,17 +327,47 @@ impl Session {
             &source_commands,
             mocked,
         );
-        let mpd_worker = crate::ui::sources_worker::spawn_mpd_monitor_worker(
+        let shared_station_cache = crate::ui::sources_worker::open_shared_station_cache(mocked);
+        let cover_resolver = if mocked {
+            speaker_cover_art::CoverArtResolver::new_mocked(cover_art_cfg).0
+        } else {
+            speaker_cover_art::CoverArtResolver::new(Arc::new(std::sync::RwLock::new(
+                cover_art_cfg,
+            )))
+        };
+        let (mpd_device, mpd_resolver) = if mocked {
+            (
+                speaker_mpd::MpdDevice::new_mocked().0,
+                speaker_mpd::StreamArtResolver::new_mocked(speaker_mpd::StationManifest::default())
+                    .0,
+            )
+        } else {
+            let manifest = speaker_mpd::StationManifest::load_or_default(Path::new(
+                speaker_mpd::DEFAULT_STATIONS_MANIFEST_PATH,
+            ));
+            (
+                speaker_mpd::MpdDevice::new(),
+                speaker_mpd::StreamArtResolver::with_cover_resolver(
+                    manifest,
+                    cover_resolver.clone(),
+                ),
+            )
+        };
+        let mpd_worker = crate::ui::sources_worker::spawn_mpd_monitor_with_cache(
             &shared,
             &bg_running,
             &mpd_commands,
-            mocked,
+            mpd_device.clone(),
+            mpd_resolver.clone(),
+            Arc::clone(&shared_station_cache),
         );
-        let playlist_worker = crate::ui::sources_worker::spawn_playlist_worker(
+        let playlist_worker = crate::ui::sources_worker::spawn_playlist_worker_with_shared_cache(
             Arc::clone(&shared),
             Arc::clone(&bg_running),
             &playlist_commands,
-            mocked,
+            mpd_device,
+            mpd_resolver,
+            shared_station_cache,
         );
         // Raised by the bootstrap worker once the `BlueZ` connect succeeded.
         // The transport callbacks are wired on the render thread (the shell is
@@ -341,13 +375,14 @@ impl Session {
         let bt_connected = Arc::new(AtomicBool::new(false));
         let bt_worker = Some(bt.as_ref().map_or_else(
             || {
-                daemon::spawn_bt_bootstrap_worker(
+                daemon::spawn_bt_bootstrap_worker_with_cover_resolver(
                     speaker_bluetooth::BluetoothDevice::new_blocking,
                     &shared,
                     &commands,
                     &device_commands,
                     &bg_running,
                     &bt_connected,
+                    cover_resolver,
                 )
             },
             |device| {
@@ -517,10 +552,11 @@ fn run_shell_session(
     init: ShellInit,
     mocked: bool,
     preview_secs: Option<u64>,
+    cover_art_cfg: speaker_cover_art::CoverArtConfig,
     phase: &'static str,
     after_loop: impl FnOnce(),
 ) {
-    let session = Session::start(init, mocked);
+    let session = Session::start(init, mocked, cover_art_cfg);
     if let Some(secs) = preview_secs {
         Timer::single_shot(Duration::from_secs(secs), request_quit);
     }
@@ -547,7 +583,14 @@ fn run_shell(
     let Some(init) = init_and_show_shell(main_window, mocked, tab, config, config_path) else {
         return;
     };
-    run_shell_session(init, mocked, preview_secs, "Shell", || {});
+    run_shell_session(
+        init,
+        mocked,
+        preview_secs,
+        config.cover_art.to_cover_art_config(),
+        "Shell",
+        || {},
+    );
 }
 
 /// Appliance flow: one `MainWindow` whose boot checks render as an in-window
@@ -589,7 +632,14 @@ fn run_appliance(
         },
     );
 
-    run_shell_session(init, mocked, preview_secs, "Appliance", || {
-        drain.borrow_mut().abandon_leftover();
-    });
+    run_shell_session(
+        init,
+        mocked,
+        preview_secs,
+        config.cover_art.to_cover_art_config(),
+        "Appliance",
+        || {
+            drain.borrow_mut().abandon_leftover();
+        },
+    );
 }

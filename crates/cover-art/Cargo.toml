@@ -1,0 +1,30 @@
+[package]
+name = "speaker-cover-art"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Reliable multi-provider cover art lookup, Radio-Browser discovery, image validation, caching, and perceptual verification"
+
+[dependencies]
+speaker-common = { workspace = true }
+tokio = { workspace = true }
+ureq = { workspace = true }
+hickory-resolver = { workspace = true }
+image = { workspace = true }
+strsim = { workspace = true }
+unicode-normalization = { workspace = true }
+deunicode = { workspace = true }
+regex = { workspace = true }
+lru = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true
