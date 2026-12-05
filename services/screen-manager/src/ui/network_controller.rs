@@ -346,11 +346,34 @@ async fn refresh_snapshot(
     }
 }
 
-type ActiveCheckpoint = Option<(CheckpointHandle, tokio::time::Instant)>;
+struct CheckpointState {
+    handle: CheckpointHandle,
+    deadline: tokio::time::Instant,
+    tick: tokio::time::Interval,
+}
 
-fn checkpoint_remaining_secs(cp: Option<&(CheckpointHandle, tokio::time::Instant)>) -> Option<u32> {
-    cp.map(|(_, deadline)| {
-        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+impl CheckpointState {
+    fn new(handle: CheckpointHandle) -> Self {
+        let now = tokio::time::Instant::now();
+        let deadline = now + Duration::from_secs(u64::from(handle.timeout_secs));
+        let mut tick =
+            tokio::time::interval_at(now + Duration::from_secs(1), Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        Self {
+            handle,
+            deadline,
+            tick,
+        }
+    }
+}
+
+type ActiveCheckpoint = Option<CheckpointState>;
+
+fn checkpoint_remaining_secs(cp: Option<&CheckpointState>) -> Option<u32> {
+    cp.map(|cp| {
+        let rem = cp
+            .deadline
+            .saturating_duration_since(tokio::time::Instant::now());
         if rem.is_zero() {
             0
         } else {
@@ -372,9 +395,6 @@ async fn run_worker_loop(
     let initial_err =
         refresh_snapshot(&client, &mut current_snap, "initial network snapshot").await;
     let mut active_checkpoint: ActiveCheckpoint = None;
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    tick.tick().await; // consume the immediate first tick before checkpoints start
 
     let _ = ui_tx.send(NetworkUiUpdate {
         snapshot: current_snap.clone(),
@@ -406,10 +426,14 @@ async fn run_worker_loop(
                     ..NetworkUiUpdate::default()
                 });
             }
-            _ = tick.tick(), if active_checkpoint.is_some() => {
+            () = async {
+                if let Some(cp) = active_checkpoint.as_mut() {
+                    cp.tick.tick().await;
+                }
+            }, if active_checkpoint.is_some() => {
                 let remaining = checkpoint_remaining_secs(active_checkpoint.as_ref()).unwrap_or(0);
                 if remaining == 0 {
-                    if let Some((handle_owned, _)) = active_checkpoint.clone() {
+                    if let Some(handle_owned) = active_checkpoint.as_ref().map(|cp| cp.handle.clone()) {
                         match client.revert_checkpoint(&handle_owned).await {
                             Ok(()) => {
                                 active_checkpoint = None;
@@ -557,7 +581,7 @@ async fn handle_checkpoint_or_reset(
 ) {
     match cmd {
         NetworkCommand::KeepCheckpoint => {
-            if let Some((handle, _)) = active_checkpoint.clone() {
+            if let Some(handle) = active_checkpoint.as_ref().map(|cp| cp.handle.clone()) {
                 let res = client.keep_checkpoint(&handle).await;
                 let remaining = if res.is_ok() {
                     *active_checkpoint = None;
@@ -577,7 +601,7 @@ async fn handle_checkpoint_or_reset(
             }
         }
         NetworkCommand::RevertCheckpoint => {
-            if let Some((handle, _)) = active_checkpoint.clone() {
+            if let Some(handle) = active_checkpoint.as_ref().map(|cp| cp.handle.clone()) {
                 let res = client.revert_checkpoint(&handle).await;
                 let remaining = if res.is_ok() {
                     *active_checkpoint = None;
@@ -694,8 +718,7 @@ async fn handle_apply_ipv4(
     match res {
         Ok(Some(handle)) => {
             let secs = handle.timeout_secs;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(u64::from(secs));
-            *active_checkpoint = Some((handle, deadline));
+            *active_checkpoint = Some(CheckpointState::new(handle));
             let _ = ui_tx.send(NetworkUiUpdate {
                 snapshot: current_snap.clone(),
                 busy: false,
@@ -705,8 +728,8 @@ async fn handle_apply_ipv4(
             });
         }
         Ok(None) => {
-            if let Some((handle, _)) = active_checkpoint.take() {
-                let _ = client.keep_checkpoint(&handle).await;
+            if let Some(cp) = active_checkpoint.take() {
+                let _ = client.keep_checkpoint(&cp.handle).await;
             }
             let _ = ui_tx.send(NetworkUiUpdate {
                 snapshot: current_snap.clone(),
