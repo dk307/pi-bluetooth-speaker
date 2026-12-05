@@ -328,12 +328,18 @@ impl Session {
             mocked,
         );
         let shared_station_cache = crate::ui::sources_worker::open_shared_station_cache(mocked);
+        let shared_cover_cfg = Arc::new(std::sync::RwLock::new(cover_art_cfg));
         let cover_resolver = if mocked {
-            speaker_cover_art::CoverArtResolver::new_mocked(cover_art_cfg).0
+            speaker_cover_art::CoverArtResolver::new_mocked(
+                shared_cover_cfg
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            )
+            .0
         } else {
-            speaker_cover_art::CoverArtResolver::new(Arc::new(std::sync::RwLock::new(
-                cover_art_cfg,
-            )))
+            shell.wire_cover_config(Arc::clone(&shared_cover_cfg));
+            speaker_cover_art::CoverArtResolver::new(shared_cover_cfg)
         };
         let (mpd_device, mpd_resolver) = if mocked {
             (

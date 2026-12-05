@@ -78,6 +78,27 @@ impl MatchStrictness {
             Self::Strict => 0.88,
         }
     }
+
+    /// Human-readable label for UI selector rows.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Relaxed => "Relaxed",
+            Self::Balanced => "Balanced",
+            Self::Strict => "Strict",
+        }
+    }
+
+    /// Steps cyclically through `Relaxed -> Balanced -> Strict` (`dir >= 0` advances,
+    /// `dir < 0` goes back).
+    #[must_use]
+    pub const fn step(self, dir: i32) -> Self {
+        match (self, dir < 0) {
+            (Self::Relaxed, false) | (Self::Strict, true) => Self::Balanced,
+            (Self::Balanced, false) | (Self::Relaxed, true) => Self::Strict,
+            (Self::Strict, false) | (Self::Balanced, true) => Self::Relaxed,
+        }
+    }
 }
 
 /// Runtime configuration for cover-art and station-logo resolution.

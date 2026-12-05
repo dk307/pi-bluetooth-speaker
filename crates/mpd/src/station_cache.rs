@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use speaker_cover_art::cache::{DISK_TRACK_TTL_SECS, now_unix_secs};
+use speaker_cover_art::{DISK_TRACK_TTL_SECS, now_unix_secs};
 
 use crate::station_resolve::{StationIdentity, StationNameSource};
 

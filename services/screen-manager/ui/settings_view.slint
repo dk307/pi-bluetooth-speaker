@@ -365,11 +365,17 @@ component GenericSettingRow inherits ExpressiveListRow {
 export component SettingsView inherits VerticalLayout {
     in property <bool> cd_enabled: false;
     in-out property <bool> show_themes: false;
+    in-out property <bool> show_cover_art: false;
+    in-out property <bool> show_cover_art_providers: false;
+    in-out property <bool> show_cover_art_advanced: false;
     in-out property <bool> show_visualizer: false;
     in-out property <bool> show_advanced: false;
     in-out property <bool> show_widget_preview: false;
     in-out property <string> speaker_alias: "DietPi Speaker";
     in property <[SettingRowItem]> basic_settings;
+    in property <[SettingRowItem]> cover_art_settings;
+    in property <[SettingRowItem]> cover_art_provider_settings;
+    in property <[SettingRowItem]> cover_art_advanced_settings;
     in property <[SettingRowItem]> visualizer_settings;
     in property <[SettingRowItem]> advanced_settings;
 
@@ -387,8 +393,8 @@ export component SettingsView inherits VerticalLayout {
     padding: root.show_widget_preview ? 0px : MaterialStyleMetrics.padding_12;
     spacing: MaterialStyleMetrics.spacing_6;
 
-    // View 1: Android-style icon button grid (2 rows so 5-6 tiles fit 800x420 at all TouchScales)
-    if !root.show_themes : VerticalLayout {
+    // View 1: Android-style icon button grid (2 rows so tiles fit 800x420 at all TouchScales)
+    if !root.show_themes && !root.show_cover_art : VerticalLayout {
         vertical-stretch: 1;
         alignment: center;
         spacing: MaterialStyleMetrics.spacing_16;
@@ -430,6 +436,12 @@ export component SettingsView inherits VerticalLayout {
                 icon: @image-url("../../../assets/icons/config.svg");
                 label: "Screen Settings";
                 clicked => { root.show_themes = true; }
+            }
+
+            SettingsIconButton {
+                icon: @image-url("../../../assets/icons/cover-art.svg");
+                label: "Cover Art";
+                clicked => { root.show_cover_art = true; }
             }
 
             if root.cd_enabled : SettingsIconButton {
@@ -604,6 +616,153 @@ export component SettingsView inherits VerticalLayout {
             value: -viz_flick.content_y / 1px;
             maximum: Math.max(0px, viz_flick.content_height - viz_flick.height) / 1px;
             page: viz_flick.height / 1px;
+        }
+    }
+
+    // View 2d: Cover Art Settings — Basic rows + entry points for Providers and Advanced sub-screens.
+    if root.show_cover_art && !root.show_cover_art_providers && !root.show_cover_art_advanced && !root.show_themes : Rectangle {
+        vertical-stretch: 1;
+        background: transparent;
+        clip: true;
+
+        cover_art_flick := Flickable {
+            width: parent.width - ListRowMetrics.scrollbar_width - ListRowMetrics.scrollbar_margin;
+            height: parent.height;
+            mouse-drag-pan-enabled: true;
+            content-width: self.width;
+            content-height: cover_art_col.min-height;
+            interactive: self.content-height > self.height;
+
+            cover_art_col := VerticalLayout {
+                width: parent.width;
+                spacing: ListRowMetrics.row_gap;
+
+                for item in root.cover_art_settings : GenericSettingRow {
+                    item: item;
+                    setting_step(id, dir) => { root.setting_step(id, dir); }
+                    setting_toggle(id, right) => { root.setting_toggle(id, right); }
+                }
+
+                // Section divider (M3: one divider between groups, none between rows).
+                Rectangle {
+                    height: 1px;
+                    background: MaterialPalette.outline_variant;
+                }
+
+                // Explicit entry point to the Online Art Sources sub-screen.
+                ExpressiveListRow {
+                    title: "Online Art Sources";
+                    show_leading: false;
+                    clicked => { root.show_cover_art_providers = true; }
+
+                    Image {
+                        source: @image-url("material/ui/icons/chevron_forward.svg");
+                        colorize: MaterialPalette.on_surface_variant;
+                        width: MaterialStyleMetrics.icon_size_24;
+                        height: self.width;
+                        image-fit: contain;
+                    }
+                }
+
+                // Explicit entry point to the Cover Art Advanced sub-screen.
+                ExpressiveListRow {
+                    title: "Advanced";
+                    show_leading: false;
+                    clicked => { root.show_cover_art_advanced = true; }
+
+                    Image {
+                        source: @image-url("material/ui/icons/chevron_forward.svg");
+                        colorize: MaterialPalette.on_surface_variant;
+                        width: MaterialStyleMetrics.icon_size_24;
+                        height: self.width;
+                        image-fit: contain;
+                    }
+                }
+            }
+        }
+
+        ThinScrollBar {
+            x: parent.width - self.width - ListRowMetrics.scrollbar_margin;
+            y: 0;
+            width: ListRowMetrics.scrollbar_width;
+            height: parent.height;
+            value: -cover_art_flick.content_y / 1px;
+            maximum: Math.max(0px, cover_art_flick.content_height - cover_art_flick.height) / 1px;
+            page: cover_art_flick.height / 1px;
+        }
+    }
+
+    // View 2e: Dedicated Cover Art Providers sub-screen (tier == CoverArtProviders).
+    if root.show_cover_art && root.show_cover_art_providers && !root.show_cover_art_advanced && !root.show_themes : Rectangle {
+        vertical-stretch: 1;
+        background: transparent;
+        clip: true;
+
+        cover_providers_flick := Flickable {
+            width: parent.width - ListRowMetrics.scrollbar_width - ListRowMetrics.scrollbar_margin;
+            height: parent.height;
+            mouse-drag-pan-enabled: true;
+            content-width: self.width;
+            content-height: cover_providers_col.min-height;
+            interactive: self.content-height > self.height;
+
+            cover_providers_col := VerticalLayout {
+                width: parent.width;
+                spacing: ListRowMetrics.row_gap;
+
+                for item in root.cover_art_provider_settings : GenericSettingRow {
+                    item: item;
+                    setting_step(id, dir) => { root.setting_step(id, dir); }
+                    setting_toggle(id, right) => { root.setting_toggle(id, right); }
+                }
+            }
+        }
+
+        ThinScrollBar {
+            x: parent.width - self.width - ListRowMetrics.scrollbar_margin;
+            y: 0;
+            width: ListRowMetrics.scrollbar_width;
+            height: parent.height;
+            value: -cover_providers_flick.content_y / 1px;
+            maximum: Math.max(0px, cover_providers_flick.content_height - cover_providers_flick.height) / 1px;
+            page: cover_providers_flick.height / 1px;
+        }
+    }
+
+    // View 2f: Dedicated Cover Art Advanced sub-screen (tier == CoverArtAdvanced).
+    if root.show_cover_art && root.show_cover_art_advanced && !root.show_themes : Rectangle {
+        vertical-stretch: 1;
+        background: transparent;
+        clip: true;
+
+        cover_adv_flick := Flickable {
+            width: parent.width - ListRowMetrics.scrollbar_width - ListRowMetrics.scrollbar_margin;
+            height: parent.height;
+            mouse-drag-pan-enabled: true;
+            content-width: self.width;
+            content-height: cover_adv_col.min-height;
+            interactive: self.content-height > self.height;
+
+            cover_adv_col := VerticalLayout {
+                width: parent.width;
+                spacing: ListRowMetrics.row_gap;
+
+                for item in root.cover_art_advanced_settings : GenericSettingRow {
+                    item: item;
+                    setting_step(id, dir) => { root.setting_step(id, dir); }
+                    setting_toggle(id, right) => { root.setting_toggle(id, right); }
+                }
+            }
+        }
+
+        ThinScrollBar {
+            x: parent.width - self.width - ListRowMetrics.scrollbar_margin;
+            y: 0;
+            width: ListRowMetrics.scrollbar_width;
+            height: parent.height;
+            value: -cover_adv_flick.content_y / 1px;
+            maximum: Math.max(0px, cover_adv_flick.content_height - cover_adv_flick.height) / 1px;
+            page: cover_adv_flick.height / 1px;
         }
     }
 

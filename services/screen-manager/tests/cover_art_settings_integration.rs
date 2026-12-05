@@ -186,3 +186,83 @@ fn bt_web_art_tracker_upgrades_low_res_bip_and_supports_non_bip_fallback() {
         "expected combined title with empty artist to resolve via web fallback"
     );
 }
+
+#[cfg(feature = "ui")]
+#[test]
+fn cover_art_settings_screen_navigates_and_updates_live_config() {
+    use std::sync::{Arc, RwLock};
+
+    use screen_manager::ui::{AppShell, Framebuffer, MainWindow};
+    use slint::Model;
+
+    let fb = Framebuffer::new_mocked().0;
+    let _fb_window = fb.init_platform().expect("init mocked platform");
+    let window = MainWindow::new().expect("create main window");
+    let shell = AppShell::new(window);
+    let live_cfg = Arc::new(RwLock::new(CoverArtConfig::default()));
+    shell.wire_cover_config(Arc::clone(&live_cfg));
+
+    // Settings tab -> Cover Art -> Providers / Advanced sub-screens -> back stack
+    shell.window().set_active_tab(5);
+    assert!(!shell.window().get_show_cover_art());
+    shell.window().set_show_cover_art(true);
+    shell.window().set_show_cover_art_providers(true);
+    shell.window().invoke_app_bar_back();
+    assert!(!shell.window().get_show_cover_art_providers());
+    assert!(shell.window().get_show_cover_art());
+
+    shell.window().set_show_cover_art_advanced(true);
+    shell.window().invoke_app_bar_back();
+    assert!(!shell.window().get_show_cover_art_advanced());
+    assert!(shell.window().get_show_cover_art());
+
+    shell.window().invoke_app_bar_back();
+    assert!(!shell.window().get_show_cover_art());
+
+    // CoverArtSettings rows are split cleanly into basic (5), providers (4), and advanced (3)
+    assert_eq!(shell.window().get_cover_art_settings().row_count(), 5);
+    assert_eq!(
+        shell.window().get_cover_art_provider_settings().row_count(),
+        4
+    );
+    assert_eq!(
+        shell.window().get_cover_art_advanced_settings().row_count(),
+        3
+    );
+
+    // Toggle and step cover art settings and verify both CoreConfig & live SharedCoverArtConfig update
+    shell
+        .window()
+        .invoke_setting_toggle("mpd_track_art_lookup".into(), false);
+    shell
+        .window()
+        .invoke_setting_toggle("provider_deezer".into(), false);
+    shell
+        .window()
+        .invoke_setting_step("cover_match_strictness".into(), 1);
+    shell
+        .window()
+        .invoke_setting_step("bt_upgrade_threshold_px".into(), 1);
+    shell
+        .window()
+        .invoke_setting_step("bt_upgrade_timeout_ms".into(), -1);
+    shell
+        .window()
+        .invoke_setting_step("negative_cache_ttl_mins".into(), 1);
+
+    let cfg = shell.current_config().cover_art;
+    assert!(!cfg.mpd_track_art_lookup);
+    assert!(!cfg.provider_deezer);
+    assert_eq!(cfg.cover_match_strictness, MatchStrictness::Strict);
+    assert_eq!(cfg.bt_upgrade_threshold_px.value(), 275);
+    assert_eq!(cfg.bt_upgrade_timeout_ms.value(), 3_500);
+    assert_eq!(cfg.negative_cache_ttl_mins.value(), 35);
+
+    let live = live_cfg.read().expect("read live cover config");
+    assert!(!live.mpd_track_art_lookup);
+    assert!(!live.provider_deezer);
+    assert_eq!(live.match_strictness, MatchStrictness::Strict);
+    assert_eq!(live.bt_upgrade_threshold_px, 275);
+    assert_eq!(live.bt_upgrade_timeout_ms, 3_500);
+    assert_eq!(live.negative_cache_ttl_mins, 35);
+}

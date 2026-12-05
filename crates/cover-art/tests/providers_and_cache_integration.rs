@@ -345,12 +345,9 @@ async fn homepage_icon_manifest_and_og_image_and_sync_apis() {
         "https://station1.test/icon-192.jpg",
         img_ok(manifest_png.clone()),
     );
-    let got_manifest = speaker_cover_art::providers::homepage_icon::fetch_homepage_icon(
-        &mock,
-        "https://station1.test/",
-        "ua",
-    )
-    .expect("manifest icon");
+    let got_manifest =
+        speaker_cover_art::fetch_homepage_icon(&mock, "https://station1.test/", "ua")
+            .expect("manifest icon");
     assert_eq!(got_manifest.bytes, manifest_png);
 
     // 2. Open Graph og:image fallback
@@ -366,12 +363,8 @@ async fn homepage_icon_manifest_and_og_image_and_sync_apis() {
         }),
     );
     mock.set_response("https://station2.test/og.jpg", img_ok(og_jpg.clone()));
-    let got_og = speaker_cover_art::providers::homepage_icon::fetch_homepage_icon(
-        &mock,
-        "https://station2.test/",
-        "ua",
-    )
-    .expect("og image");
+    let got_og = speaker_cover_art::fetch_homepage_icon(&mock, "https://station2.test/", "ua")
+        .expect("og image");
     assert_eq!(got_og.bytes, og_jpg);
 
     // 3. fetch_and_validate_image + sync wrappers + ProviderGuard circuit breaker
