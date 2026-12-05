@@ -582,7 +582,7 @@ export component MainWindow inherits Window {
                     title: root.active_tab == 1 ? "VU Meter" :
                            root.active_tab == 3 ? "CD Player" :
                            root.active_tab == 4 ? "DSP & Tone" :
-                           root.active_tab == 5 ? (root.show_widget_preview ? "Touch Scale Test" : (root.show_cover_art ? (root.show_cover_art_advanced ? "Cover Art Advanced" : (root.show_cover_art_providers ? "Online Art Sources" : "Cover Art Settings")) : (root.show_themes ? (root.show_advanced ? "Advanced Settings" : (root.show_visualizer ? "Visualizer Settings" : "Screen Settings")) : "Settings"))) : "";
+                           root.active_tab == 5 ? (root.show_widget_preview ? "Touch Scale Test" : (root.show_cover_art ? (root.show_cover_art_advanced ? "Cover Art Advanced" : (root.show_cover_art_providers ? "Online Art Sources" : "Cover Art Settings")) : (root.show_visualizer ? "Music Visualizer" : (root.show_themes ? (root.show_advanced ? "Advanced Settings" : "Appearance") : "Settings")))) : "";
                     trailing_icon: @image-url("../../../assets/icons/back.svg");
                     trailing_clicked => { root.app_bar_back(); }
                 }

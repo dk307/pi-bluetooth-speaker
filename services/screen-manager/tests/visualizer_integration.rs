@@ -139,13 +139,13 @@ fn settings_catalog_spectrum_style_and_fps_toggles() {
     assert!(!cfg.visualizer_auto_start);
     assert_eq!(
         row_state(&cfg, find_setting(SettingId::DefaultVisualizer)).value_text,
-        "Radial FFT"
+        "Circular Bars"
     );
     assert!(apply_step(&mut cfg, SettingId::DefaultVisualizer, 1));
     assert_eq!(cfg.default_visualizer, VisualizerMode::LinearSpectrum);
     assert_eq!(
         row_state(&cfg, find_setting(SettingId::DefaultVisualizer)).value_text,
-        "ERB Spectrum"
+        "Spectrum Bars"
     );
     assert!(apply_step(&mut cfg, SettingId::DefaultVisualizer, -1));
     assert_eq!(cfg.default_visualizer, VisualizerMode::RadialFft);

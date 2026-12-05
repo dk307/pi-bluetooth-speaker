@@ -303,7 +303,7 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
     },
     SettingDescriptor {
         id: SettingId::VisualizerAutoStart,
-        label: "Auto-Start Visualizer",
+        label: "Start Automatically",
         tier: SettingTier::Visualizer,
         control: SettingControl::TwoOption {
             left_label: "Off",
@@ -312,7 +312,7 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
     },
     SettingDescriptor {
         id: SettingId::VisualizerAutoStartSecs,
-        label: "Auto-Start Delay",
+        label: "Wait Before Starting",
         tier: SettingTier::Visualizer,
         control: SettingControl::Stepper {
             min: MIN_VISUALIZER_AUTO_START_SECS.cast_signed(),
@@ -323,13 +323,13 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
     },
     SettingDescriptor {
         id: SettingId::DefaultVisualizer,
-        label: "Default Visualizer",
+        label: "Visualizer Style",
         tier: SettingTier::Visualizer,
         control: SettingControl::Selector,
     },
     SettingDescriptor {
         id: SettingId::SpectrumLedMask,
-        label: "24-Band LED Mask",
+        label: "Segmented LED Bars",
         tier: SettingTier::Visualizer,
         control: SettingControl::TwoOption {
             left_label: "Off",
@@ -338,7 +338,7 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
     },
     SettingDescriptor {
         id: SettingId::VisualizerFps,
-        label: "Visualizer FPS",
+        label: "Visualizer Frame Rate",
         tier: SettingTier::Advanced,
         control: SettingControl::TwoOption {
             left_label: "30",

@@ -381,8 +381,6 @@ export component SettingsView inherits VerticalLayout {
 
     callback bluetooth_clicked();
     callback network_clicked();
-    callback vu_meter_clicked();
-    callback dsp_clicked();
     callback cd_clicked();
     callback select_theme(int);
     callback cycle_theme();
@@ -394,7 +392,7 @@ export component SettingsView inherits VerticalLayout {
     spacing: MaterialStyleMetrics.spacing_6;
 
     // View 1: Android-style icon button grid (2 rows so tiles fit 800x420 at all TouchScales)
-    if !root.show_themes && !root.show_cover_art : VerticalLayout {
+    if !root.show_themes && !root.show_cover_art && !root.show_visualizer : VerticalLayout {
         vertical-stretch: 1;
         alignment: center;
         spacing: MaterialStyleMetrics.spacing_16;
@@ -416,9 +414,9 @@ export component SettingsView inherits VerticalLayout {
             }
 
             SettingsIconButton {
-                icon: @image-url("../../../assets/icons/peppymeter.svg");
-                label: "VU Meter";
-                clicked => { root.vu_meter_clicked(); }
+                icon: @image-url("../../../assets/icons/config.svg");
+                label: "Appearance";
+                clicked => { root.show_themes = true; }
             }
         }
 
@@ -427,21 +425,15 @@ export component SettingsView inherits VerticalLayout {
             spacing: MaterialStyleMetrics.spacing_16;
 
             SettingsIconButton {
-                icon: @image-url("../../../assets/icons/equalizer.svg");
-                label: "DSP & EQ";
-                clicked => { root.dsp_clicked(); }
-            }
-
-            SettingsIconButton {
-                icon: @image-url("../../../assets/icons/config.svg");
-                label: "Screen Settings";
-                clicked => { root.show_themes = true; }
-            }
-
-            SettingsIconButton {
                 icon: @image-url("../../../assets/icons/cover-art.svg");
                 label: "Cover Art";
                 clicked => { root.show_cover_art = true; }
+            }
+
+            SettingsIconButton {
+                icon: @image-url("../../../assets/icons/visualizer-eq.svg");
+                label: "Music Visualizer";
+                clicked => { root.show_visualizer = true; }
             }
 
             if root.cd_enabled : SettingsIconButton {
@@ -453,7 +445,7 @@ export component SettingsView inherits VerticalLayout {
     }
 
     // View 2: Screen Settings — Appearance (Theme presets + Text Size) + Basic
-    // catalog rows + entry points for Visualizer and Advanced sub-screens.
+    // catalog rows + entry point for Advanced sub-screen.
     if root.show_themes && !root.show_advanced && !root.show_visualizer && !root.show_widget_preview : Rectangle {
         vertical-stretch: 1;
         background: transparent;
@@ -539,21 +531,6 @@ export component SettingsView inherits VerticalLayout {
                     background: MaterialPalette.outline_variant;
                 }
 
-                // Explicit entry point to the Visualizer Settings sub-screen.
-                ExpressiveListRow {
-                    title: "Visualizer";
-                    show_leading: false;
-                    clicked => { root.show_visualizer = true; }
-
-                    Image {
-                        source: @image-url("material/ui/icons/chevron_forward.svg");
-                        colorize: MaterialPalette.on_surface_variant;
-                        width: MaterialStyleMetrics.icon_size_24;
-                        height: self.width;
-                        image-fit: contain;
-                    }
-                }
-
                 // Explicit entry point to the Advanced Settings sub-screen.
                 ExpressiveListRow {
                     title: "Advanced";
@@ -582,8 +559,8 @@ export component SettingsView inherits VerticalLayout {
         }
     }
 
-    // View 2c: Dedicated Visualizer Settings sub-screen (catalog rows where tier == Visualizer).
-    if root.show_themes && root.show_visualizer && !root.show_advanced && !root.show_widget_preview : Rectangle {
+    // View 2c: Dedicated Music Visualizer sub-screen (catalog rows where tier == Visualizer).
+    if root.show_visualizer && !root.show_themes && !root.show_cover_art : Rectangle {
         vertical-stretch: 1;
         background: transparent;
         clip: true;

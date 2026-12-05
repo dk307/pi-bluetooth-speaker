@@ -1231,6 +1231,15 @@ fn ui_shell_advanced_settings_subscreen_hidden_by_default_and_scrollable() {
 
     shell.window().invoke_app_bar_back();
     assert!(!shell.window().get_show_themes());
+
+    // Music Visualizer opens directly from Settings hub and Back returns to Settings hub.
+    shell.window().set_show_visualizer(true);
+    assert!(
+        fb.render_frame_full_redraw(&window)
+            .expect("render Music Visualizer top-level settings screen")
+    );
+    shell.window().invoke_app_bar_back();
+    assert!(!shell.window().get_show_visualizer());
 }
 
 #[cfg(feature = "ui")]

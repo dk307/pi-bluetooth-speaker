@@ -613,12 +613,12 @@ impl VisualizerMode {
             })
     }
 
-    /// Returns the human-readable visualizer name shown in Screen Settings.
+    /// Returns the human-readable visualizer name shown in Music Visualizer settings.
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
-            Self::RadialFft => "Radial FFT",
-            Self::LinearSpectrum => "ERB Spectrum",
+            Self::RadialFft => "Circular Bars",
+            Self::LinearSpectrum => "Spectrum Bars",
         }
     }
 

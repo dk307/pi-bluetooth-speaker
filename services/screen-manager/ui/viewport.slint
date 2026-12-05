@@ -215,8 +215,6 @@ export component MainViewport inherits Rectangle {
             advanced_settings: root.advanced_settings;
             bluetooth_clicked => { root.open_bluetooth_devices(); }
             network_clicked => { root.open_network_settings(); }
-            vu_meter_clicked => { root.visualizer_clicked(); }
-            dsp_clicked => { root.select_tab(4); }
             cd_clicked => { root.select_tab(3); }
             select_theme(idx) => { root.select_theme(idx); }
             cycle_theme => { root.cycle_theme(); }
