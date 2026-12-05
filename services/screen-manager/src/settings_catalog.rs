@@ -428,8 +428,8 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
         label: "Upgrade Art Smaller Than",
         tier: SettingTier::CoverArtAdvanced,
         control: SettingControl::Stepper {
-            min: 100,
-            max: 400,
+            min: BtUpgradeThresholdPx::MIN.cast_signed(),
+            max: BtUpgradeThresholdPx::MAX.cast_signed(),
             step: 25,
             unit: "px",
         },
@@ -439,8 +439,8 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
         label: "Bluetooth Upgrade Time Limit",
         tier: SettingTier::CoverArtAdvanced,
         control: SettingControl::Stepper {
-            min: 1_000,
-            max: 10_000,
+            min: BtUpgradeTimeoutMs::MIN.cast_signed(),
+            max: BtUpgradeTimeoutMs::MAX.cast_signed(),
             step: 500,
             unit: "ms",
         },
@@ -450,8 +450,8 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
         label: "Retry Missing Art After",
         tier: SettingTier::CoverArtAdvanced,
         control: SettingControl::Stepper {
-            min: 5,
-            max: 120,
+            min: NegativeCacheTtlMins::MIN.cast_signed(),
+            max: NegativeCacheTtlMins::MAX.cast_signed(),
             step: 5,
             unit: "min",
         },
@@ -715,7 +715,23 @@ fn stepper_value(config: &CoreConfig, id: SettingId) -> i32 {
             i32::try_from(config.cover_art.negative_cache_ttl_mins.value())
                 .expect("validated negative_cache_ttl_mins fits in i32")
         }
-        _ => 0,
+        SettingId::CoverThemeMode
+        | SettingId::TitleDisplayMode
+        | SettingId::MarqueeFps
+        | SettingId::AutoBrightness
+        | SettingId::SpectrumLedMask
+        | SettingId::VisualizerAutoStart
+        | SettingId::DefaultVisualizer
+        | SettingId::VisualizerFps
+        | SettingId::MpdTrackArtLookup
+        | SettingId::MpdStationArtLookup
+        | SettingId::BluetoothHiresUpgrade
+        | SettingId::BluetoothWebArtLookup
+        | SettingId::CoverMatchStrictness
+        | SettingId::ProviderDeezer
+        | SettingId::ProviderItunes
+        | SettingId::ProviderMusicbrainz
+        | SettingId::HomepageIconFallback => 0,
     }
 }
 
@@ -763,24 +779,49 @@ fn set_stepper_value(config: &mut CoreConfig, id: SettingId, value: i32) -> bool
             true
         }
         SettingId::BtUpgradeThresholdPx => {
-            let clamped = value.max(0).cast_unsigned().clamp(100, 400);
+            let clamped = value
+                .max(0)
+                .cast_unsigned()
+                .clamp(BtUpgradeThresholdPx::MIN, BtUpgradeThresholdPx::MAX);
             config.cover_art.bt_upgrade_threshold_px =
                 BtUpgradeThresholdPx::try_from(clamped).expect("clamped threshold is in range");
             true
         }
         SettingId::BtUpgradeTimeoutMs => {
-            let clamped = value.max(0).cast_unsigned().clamp(1_000, 10_000);
+            let clamped = value
+                .max(0)
+                .cast_unsigned()
+                .clamp(BtUpgradeTimeoutMs::MIN, BtUpgradeTimeoutMs::MAX);
             config.cover_art.bt_upgrade_timeout_ms =
                 BtUpgradeTimeoutMs::try_from(clamped).expect("clamped timeout is in range");
             true
         }
         SettingId::NegativeCacheTtlMins => {
-            let clamped = value.max(0).cast_unsigned().clamp(5, 120);
+            let clamped = value
+                .max(0)
+                .cast_unsigned()
+                .clamp(NegativeCacheTtlMins::MIN, NegativeCacheTtlMins::MAX);
             config.cover_art.negative_cache_ttl_mins =
                 NegativeCacheTtlMins::try_from(clamped).expect("clamped ttl is in range");
             true
         }
-        _ => false,
+        SettingId::CoverThemeMode
+        | SettingId::TitleDisplayMode
+        | SettingId::MarqueeFps
+        | SettingId::AutoBrightness
+        | SettingId::SpectrumLedMask
+        | SettingId::VisualizerAutoStart
+        | SettingId::DefaultVisualizer
+        | SettingId::VisualizerFps
+        | SettingId::MpdTrackArtLookup
+        | SettingId::MpdStationArtLookup
+        | SettingId::BluetoothHiresUpgrade
+        | SettingId::BluetoothWebArtLookup
+        | SettingId::CoverMatchStrictness
+        | SettingId::ProviderDeezer
+        | SettingId::ProviderItunes
+        | SettingId::ProviderMusicbrainz
+        | SettingId::HomepageIconFallback => false,
     }
 }
 
@@ -800,6 +841,16 @@ fn two_option_is_right(config: &CoreConfig, id: SettingId) -> bool {
         SettingId::ProviderItunes => config.cover_art.provider_itunes,
         SettingId::ProviderMusicbrainz => config.cover_art.provider_musicbrainz,
         SettingId::HomepageIconFallback => config.cover_art.homepage_icon_fallback,
-        _ => false,
+        SettingId::CoverThemeMode
+        | SettingId::VolumeStepPercent
+        | SettingId::VolumeHudTimeoutMs
+        | SettingId::VolumeHudFadeMs
+        | SettingId::CodecHudTimeoutMs
+        | SettingId::VisualizerAutoStartSecs
+        | SettingId::DefaultVisualizer
+        | SettingId::CoverMatchStrictness
+        | SettingId::BtUpgradeThresholdPx
+        | SettingId::BtUpgradeTimeoutMs
+        | SettingId::NegativeCacheTtlMins => false,
     }
 }

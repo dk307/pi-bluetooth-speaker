@@ -191,9 +191,11 @@ fn bt_web_art_tracker_upgrades_low_res_bip_and_supports_non_bip_fallback() {
 #[test]
 fn cover_art_settings_screen_navigates_and_updates_live_config() {
     use std::sync::{Arc, RwLock};
+    use std::time::{Duration, Instant};
 
     use screen_manager::ui::{AppShell, Framebuffer, MainWindow};
     use slint::Model;
+    use speaker_common::diag::ScopedTempDir;
 
     let fb = Framebuffer::new_mocked().0;
     let _fb_window = fb.init_platform().expect("init mocked platform");
@@ -201,6 +203,9 @@ fn cover_art_settings_screen_navigates_and_updates_live_config() {
     let shell = AppShell::new(window);
     let live_cfg = Arc::new(RwLock::new(CoverArtConfig::default()));
     shell.wire_cover_config(Arc::clone(&live_cfg));
+    let dir = ScopedTempDir::new("cover-art-persist");
+    let config_path = dir.path().join("settings.json");
+    shell.wire_config(&config_path);
 
     // Settings tab -> Cover Art -> Providers / Advanced sub-screens -> back stack
     shell.window().set_active_tab(5);
@@ -265,4 +270,30 @@ fn cover_art_settings_screen_navigates_and_updates_live_config() {
     assert_eq!(live.bt_upgrade_threshold_px, 275);
     assert_eq!(live.bt_upgrade_timeout_ms, 3_500);
     assert_eq!(live.negative_cache_ttl_mins, 35);
+
+    // Also trigger a non-cover-art persist (theme change) and verify cover_art
+    // settings are persisted to disk and not overwritten by window-only state.
+    shell.window().invoke_select_theme(1);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let persisted = loop {
+        if let Ok(loaded) = CoreConfig::load(&config_path)
+            && !loaded.cover_art.provider_deezer
+            && loaded.cover_art.bt_upgrade_threshold_px.value() == 275
+            && loaded.theme == Some(screen_manager::ui::ThemePreset::from_index(1))
+        {
+            break loaded;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for cover_art settings to persist to config.json"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(!persisted.cover_art.mpd_track_art_lookup);
+    assert_eq!(
+        persisted.cover_art.cover_match_strictness,
+        MatchStrictness::Strict
+    );
+    assert_eq!(persisted.cover_art.bt_upgrade_timeout_ms.value(), 3_500);
+    assert_eq!(persisted.cover_art.negative_cache_ttl_mins.value(), 35);
 }

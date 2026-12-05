@@ -1059,12 +1059,17 @@ impl AppShell {
     fn persist_window_state(
         window: &MainWindow,
         persist_tx: &Rc<RefCell<Option<std::sync::mpsc::Sender<CoreConfig>>>>,
+        cover_art: &std::sync::Mutex<crate::config::CoverArtSettings>,
     ) {
         let Some(tx) = persist_tx.borrow().as_ref().cloned() else {
             tracing::warn!("Screen settings change not persisted: no config path is wired");
             return;
         };
-        let config = Self::config_from_window(window);
+        let mut config = Self::config_from_window(window);
+        config.cover_art = cover_art
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         if tx.send(config).is_err() {
             tracing::warn!("Screen settings change not persisted: persist worker is gone");
         }
@@ -2400,13 +2405,14 @@ impl AppShell {
         let persist_tx = Rc::clone(&self.persist_tx);
         let cover_seed = Rc::clone(&self.active_cover_seed);
         let last_colors = Rc::clone(&self.last_theme_colors);
+        let cover_art_ref = Arc::clone(&self.cover_art_settings);
         self.window.on_select_theme(move |idx| {
             if let Some(w) = win.upgrade() {
                 let preset = ThemePreset::from_index(idx);
                 let mode =
                     CoverThemeMode::from_index(w.global::<AppTheme>().get_cover_theme_mode());
                 Self::apply_resolved_theme(&w, preset, mode, cover_seed.get(), &last_colors);
-                Self::persist_window_state(&w, &persist_tx);
+                Self::persist_window_state(&w, &persist_tx, &cover_art_ref);
             }
         });
 
@@ -2443,7 +2449,7 @@ impl AppShell {
                         );
                     }
                     Self::sync_settings_models_for(&w, &models, &cover_art_ref);
-                    Self::persist_window_state(&w, &persist_tx);
+                    Self::persist_window_state(&w, &persist_tx, &cover_art_ref);
                 }
             }
         });
@@ -2470,7 +2476,7 @@ impl AppShell {
                     Self::sync_cover_art_state(&cover_art_ref, &cover_live_ref, &config.cover_art);
                     Self::apply_config_to_window(&w, &config);
                     Self::sync_settings_models_for(&w, &models, &cover_art_ref);
-                    Self::persist_window_state(&w, &persist_tx);
+                    Self::persist_window_state(&w, &persist_tx, &cover_art_ref);
                     if setting_id == SettingId::AutoBrightness {
                         Self::push_brightness_command(
                             &setting_brightness_cmds,
@@ -2873,6 +2879,7 @@ impl AppShell {
         let brightness_cmds = Rc::clone(&self.brightness_commands);
         let brightness_settle = Rc::clone(&self.last_brightness_command);
         let brightness_persist_tx = Rc::clone(&self.persist_tx);
+        let brightness_cover_art_ref = Arc::clone(&self.cover_art_settings);
         self.window.on_brightness_changed(move |value| {
             let Some(w) = win.upgrade() else {
                 return;
@@ -2889,7 +2896,7 @@ impl AppShell {
                 &brightness_settle,
                 BrightnessCommand::SetPercent(clamped_f32),
             );
-            Self::persist_window_state(&w, &brightness_persist_tx);
+            Self::persist_window_state(&w, &brightness_persist_tx, &brightness_cover_art_ref);
             tracing::debug!(
                 brightness_percent = clamped_f32,
                 "Manual brightness changed"
@@ -2900,6 +2907,7 @@ impl AppShell {
         let brightness_cmds = Rc::clone(&self.brightness_commands);
         let auto_settle = Rc::clone(&self.last_brightness_command);
         let auto_persist_tx = Rc::clone(&self.persist_tx);
+        let auto_cover_art_ref = Arc::clone(&self.cover_art_settings);
         self.window.on_auto_brightness_toggled(move |enabled| {
             let Some(w) = win.upgrade() else {
                 return;
@@ -2917,12 +2925,13 @@ impl AppShell {
                     BrightnessCommand::ResetBias,
                 );
             }
-            Self::persist_window_state(&w, &auto_persist_tx);
+            Self::persist_window_state(&w, &auto_persist_tx, &auto_cover_art_ref);
             tracing::info!(auto_enabled = enabled, "Auto brightness toggled");
         });
 
         let win = self.window.as_weak();
         let persist_tx = Rc::clone(&self.persist_tx);
+        let font_cover_art_ref = Arc::clone(&self.cover_art_settings);
         self.window.on_font_scale_changed(move |scale| {
             if let Some(w) = win.upgrade() {
                 let clamped = if scale.is_finite() {
@@ -2931,7 +2940,7 @@ impl AppShell {
                     Self::DEFAULT_FONT_SCALE
                 };
                 w.global::<TouchScale>().set_font_scale(clamped);
-                Self::persist_window_state(&w, &persist_tx);
+                Self::persist_window_state(&w, &persist_tx, &font_cover_art_ref);
                 tracing::debug!(font_scale = clamped, "Touch font scale updated");
             }
         });
