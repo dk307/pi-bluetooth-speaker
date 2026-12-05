@@ -492,16 +492,11 @@ impl AppShell {
     /// title display mode, volume step, Volume HUD timeout/fade durations, and Codec HUD timeout)
     /// to this shell.
     pub fn apply_config(&self, config: &CoreConfig) {
-        *self
-            .cover_art_settings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = config.cover_art.clone();
-        if let Some(live) = self.cover_art_live_config.borrow().as_ref() {
-            *live
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                config.cover_art.to_cover_art_config();
-        }
+        Self::sync_cover_art_state(
+            &self.cover_art_settings,
+            &self.cover_art_live_config,
+            &config.cover_art,
+        );
         Self::apply_config_to_window(&self.window, config);
         Self::sync_settings_models_for(
             &self.window,
@@ -610,6 +605,8 @@ impl AppShell {
             *live
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = next.to_cover_art_config();
+        } else {
+            tracing::warn!("Cover art edit not applied live: wire_cover_config was never called");
         }
     }
 
