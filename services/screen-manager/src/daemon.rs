@@ -1284,7 +1284,12 @@ impl BtWebArtTracker {
                     }
                 }
                 Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
-                Ok(BtWebArtOutcome::NotFound) | Err(_) => {}
+                Ok(BtWebArtOutcome::NotFound) => {
+                    if Some(&finished_key) == current_key {
+                        self.last_failed = None;
+                    }
+                }
+                Err(_) => {}
             }
         }
     }
