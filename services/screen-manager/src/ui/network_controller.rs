@@ -369,6 +369,10 @@ impl CheckpointState {
 
 type ActiveCheckpoint = Option<CheckpointState>;
 
+fn active_handle(cp: &ActiveCheckpoint) -> Option<CheckpointHandle> {
+    cp.as_ref().map(|state| state.handle.clone())
+}
+
 fn checkpoint_remaining_secs(cp: Option<&CheckpointState>) -> Option<u32> {
     cp.map(|cp| {
         let rem = cp
@@ -433,7 +437,7 @@ async fn run_worker_loop(
             }, if active_checkpoint.is_some() => {
                 let remaining = checkpoint_remaining_secs(active_checkpoint.as_ref()).unwrap_or(0);
                 if remaining == 0 {
-                    if let Some(handle_owned) = active_checkpoint.as_ref().map(|cp| cp.handle.clone()) {
+                    if let Some(handle_owned) = active_handle(&active_checkpoint) {
                         match client.revert_checkpoint(&handle_owned).await {
                             Ok(()) => {
                                 active_checkpoint = None;
@@ -581,7 +585,7 @@ async fn handle_checkpoint_or_reset(
 ) {
     match cmd {
         NetworkCommand::KeepCheckpoint => {
-            if let Some(handle) = active_checkpoint.as_ref().map(|cp| cp.handle.clone()) {
+            if let Some(handle) = active_handle(active_checkpoint) {
                 let res = client.keep_checkpoint(&handle).await;
                 let remaining = if res.is_ok() {
                     *active_checkpoint = None;
@@ -601,7 +605,7 @@ async fn handle_checkpoint_or_reset(
             }
         }
         NetworkCommand::RevertCheckpoint => {
-            if let Some(handle) = active_checkpoint.as_ref().map(|cp| cp.handle.clone()) {
+            if let Some(handle) = active_handle(active_checkpoint) {
                 let res = client.revert_checkpoint(&handle).await;
                 let remaining = if res.is_ok() {
                     *active_checkpoint = None;
