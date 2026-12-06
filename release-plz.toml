@@ -47,6 +47,7 @@ changelog_include = [
     "screen-manager",
     "speaker-bluetooth",
     "speaker-common",
+    "speaker-cover-art",
     "speaker-diagnostics",
     "speaker-dsp",
     "speaker-hardware",
@@ -61,6 +62,12 @@ version_group = "appliance"
 [[package]]
 name = "speaker-common"
 version_group = "appliance"
+
+# Temporary tag override until a shared vX.Y.Z tag includes speaker-cover-art (see docs/releasing.md).
+[[package]]
+name = "speaker-cover-art"
+version_group = "appliance"
+git_tag_name = "speaker-cover-art-v{{ version }}"
 
 [[package]]
 name = "speaker-diagnostics"
