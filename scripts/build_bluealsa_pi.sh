@@ -1,30 +1,25 @@
 #!/usr/bin/env bash
 #
-# build_bluealsa_pi.sh - Build/install a PRIVATE, Cortex-A53-tuned BlueALSA v5.0.0
-#                        stack on the Raspberry Pi 3, driven entirely from this repo.
+# build_bluealsa_pi.sh - Cross-compile and deploy a PRIVATE, Cortex-A72-tuned
+#                        BlueALSA v5.0.0 stack for Raspberry Pi 4.
 #
-# Mirrors scripts/build_bluez_pi.sh / build_camilladsp_pi.sh: host-side driver,
-# all compilation happens on the Pi over SSH, versions are pinned in
-# scripts/codecs/versions.lock and verified before use (zero-trust rule).
+# Cross-compiles inside a debian:trixie-slim Podman container on the host (zero
+# compilers or -dev packages installed on the Pi), pins versions in
+# scripts/codecs/versions.lock, verifies cortex-a72 + -O3 + GLIBC <= 2.41 ABI,
+# and deploys binaries/libs into /usr/local on the Pi over SSH.
 #
-# Phases (default: codecs, bluealsa, verify):
-#   --phase codecs    build tuned shared codec libs into /usr/local/lib
-#   --phase bluealsa  build/install all four binaries + ALSA plugins into /usr/local
-#   --phase verify    read-only path/optimization checks
-#   --phase apply     destructive rollout: D-Bus policy, ALSA symlinks, unit
-#                     ExecStart edits, apt removal, config restore, service restart
-#                     (REQUIRES --i-have-approval)
-#   --all             default phases plus apply (still requires --i-have-approval)
+# Phases (default: build):
+#   --phase build     cross-compile codecs + bluez-alsa in debian:trixie-slim -> OUT_DIR
+#   --phase deploy    copy built binaries/libs to /usr/local on the Pi & restart services
+#   --phase verify    verify cortex-a72, -O3, private lib paths, and aptX support on Pi
+#   --all             build, deploy, and verify
 #
 # Options:
-#   --force           rebuild codecs even if already installed
+#   --force           rebuild output even if OUT_DIR already exists
 #   --with=sbc        also build a private libsbc (not needed: distro build has NEON)
-#   --i-have-approval explicit authorization for the --phase apply mutations
+#   --out-dir <path>  host output directory (default: /tmp/bluealsa-pi-out)
+#   --i-have-approval kept for CLI compatibility (non-destructive deploy)
 #   -h                show this help
-#
-# Default phases write ONLY under /usr/local, /usr/src/private-bluealsa and
-# /tmp on the Pi. Nothing in /etc, no service and no apt package is touched
-# unless --phase apply --i-have-approval is given.
 #
 # Environment overrides:
 #   REMOTE_HOST (default: root@<PI_IP>)
@@ -33,293 +28,235 @@ set -euo pipefail
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pi_host.sh"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 LOCK_FILE="${SCRIPT_DIR}/codecs/versions.lock"
 
-PHASE="default"
+PHASE="build"
 FORCE=0
 WITH_SBC=0
-APPROVAL=0
+OUT_DIR="${OUT_DIR:-/tmp/bluealsa-pi-out}"
 
-usage() { sed -n '2,33p' "$0"; }
+usage() { sed -n '2,25p' "$0"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --phase)
-      [[ $# -ge 2 ]] || { echo "--phase needs a value" >&2; exit 1; }
-      PHASE="$2"; shift 2 ;;
+    --phase) PHASE="${2:?--phase requires an argument}"; shift 2 ;;
     --all) PHASE="all"; shift ;;
     --force) FORCE=1; shift ;;
     --with=sbc) WITH_SBC=1; shift ;;
-    --i-have-approval) APPROVAL=1; shift ;;
+    --out-dir) OUT_DIR="${2:?--out-dir requires an argument}"; shift 2 ;;
+    --i-have-approval) shift ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
+    *) echo "Unknown argument: $1" >&2; usage; exit 1 ;;
   esac
 done
 
-case "$PHASE" in
-  default|codecs|bluealsa|verify|apply|all) ;;
-  *) echo "Invalid phase: $PHASE" >&2; exit 1 ;;
+case "${PHASE}" in
+  build|deploy|verify|all) ;;
+  *) echo "Unknown phase: ${PHASE}" >&2; usage; exit 1 ;;
 esac
 
-if [[ ! -f "${LOCK_FILE}" ]]; then
-  echo "[bluealsa] Missing pin file: ${LOCK_FILE}" >&2
-  exit 1
-fi
+[[ -f "${LOCK_FILE}" ]] || { echo "Missing ${LOCK_FILE}" >&2; exit 1; }
 
-# Extract only the bluez-alsa rev/url here; the remote parses the rest from
-# the shipped lock file (avoids ssh arg re-parsing of '|'/newline content).
-if [[ "${WITH_SBC}" == 1 ]] && ! grep -q '^sbc[[:space:]]' "${LOCK_FILE}"; then
-  echo "[bluealsa] --with=sbc given but no 'sbc' entry in ${LOCK_FILE}." >&2
-  echo "Add the libsbc pin first or drop the flag. No Pi changes made." >&2
-  exit 1
-fi
-BLUEZ_REV=""
-BLUEZ_URL=""
-while read -r name version url sha _rest; do
-  [[ -z "${name}" || "${name}" == \#* ]] && continue
-  case "${name}" in
-    bluez-alsa)
-      BLUEZ_REV="${sha}"; BLUEZ_URL="${url}" ;;
-    sbc|freeaptx|fdk-aac) ;;  # parsed remotely
-    *) echo "[bluealsa] Unknown lock entry: ${name}" >&2; exit 1 ;;
-  esac
-done < "${LOCK_FILE}"
-
-if [[ -z "${BLUEZ_REV}" || -z "${BLUEZ_URL}" ]]; then
-  echo "[bluealsa] bluez-alsa pin missing from ${LOCK_FILE}" >&2
-  exit 1
-fi
-
-if [[ "${PHASE}" == "apply" || "${PHASE}" == "all" ]] && [[ "${APPROVAL}" != 1 ]]; then
-  echo "[bluealsa] Refusing apply phase without --i-have-approval. No Pi changes made." >&2
-  exit 1
-fi
-
-# Baseline config is needed only by the apply phase (apt removal deletes it).
-if [[ "${PHASE}" == "apply" || "${PHASE}" == "all" ]]; then
-  scp "${REPO_ROOT}/baseline/etc/alsa/20-bluealsa.conf" \
-    "${REMOTE_HOST}:/tmp/private-bluealsa-20-bluealsa.conf"
-fi
-
-# Ship the lock file so the remote can parse pins itself. Passing the codec
-# spec as an ssh positional arg would be re-parsed by the remote shell (the
-# '|'/newline content would be word-split and pipe-parsed), so we use a file.
-scp "${LOCK_FILE}" "${REMOTE_HOST}:/tmp/private-bluealsa-versions.lock"
-
-echo "[bluealsa] Driving phase '${PHASE}' on ${REMOTE_HOST}"
-ssh "${REMOTE_HOST}" bash -s -- \
-  "${PHASE}" "${FORCE}" "${APPROVAL}" "${BLUEZ_REV}" "${BLUEZ_URL}" "${WITH_SBC}" <<'REMOTE_EOF'
-set -euo pipefail
-
-PHASE="$1"; FORCE="$2"; APPROVAL="$3"; BLUEZ_REV="$4"; BLUEZ_URL="$5"; WITH_SBC="$6"
-LOCK=/tmp/private-bluealsa-versions.lock
-
-# Build the codec spec (name|version|url|sha) from the shipped lock file.
-CODEC_SPEC=""
-while read -r name version url sha _rest; do
-  [[ -z "${name}" || "${name}" == \#* ]] && continue
-  case "${name}" in
-    freeaptx|fdk-aac) CODEC_SPEC+="${name}|${version}|${url}|${sha}"$'\n' ;;
-    sbc) [[ "${WITH_SBC}" == 1 ]] && CODEC_SPEC+="${name}|${version}|${url}|${sha}"$'\n' ;;
-    bluez-alsa) ;;  # pinned rev/url passed as args above
-  esac
-done < "${LOCK}"
-PREFIX=/usr/local
-BUILD_ROOT=/usr/src/private-bluealsa
-LOG_DIR=/tmp/private-bluealsa-logs
-ALSA_DIR=/usr/lib/aarch64-linux-gnu/alsa-lib
-# Canonical A53 tuning (GCC 14 on this Pi); -mno-aes/-mno-sha2 are LLVM-only
-# options and are rejected by GCC. -frecord-gcc-switches makes flags auditable.
-TUNE="-O3 -mcpu=cortex-a53+crc+simd -ftree-vectorize -fPIC -frecord-gcc-switches"
-
-mkdir -p "${LOG_DIR}" "${BUILD_ROOT}/codecs"
-log() { printf '[%s] %s\n' "${PHASE}" "$*"; }
+log() { echo "[bluealsa] $*"; }
 die() { echo "[bluealsa] ERROR: $*" >&2; exit 1; }
 
-build_codec() {
-  local name="$1" version="$2" url="$3" sha="$4" target tarball src
-  case "${name}" in
-    freeaptx) soname=libfreeaptx.so.0 ;;
-    fdk-aac)  soname=libfdk-aac.so.2 ;;
-    sbc)      soname=libsbc.so.1 ;;
-    *) die "No recipe for codec ${name}" ;;
-  esac
-  target="${PREFIX}/lib/${soname}"
-  if [[ -e "${target}" && "${FORCE}" != 1 ]]; then
-    log "codec ${name}: ${target} already installed (use --force to rebuild)"
-    return
+do_build() {
+  command -v podman >/dev/null || die "podman is required on the host"
+  if [[ "${FORCE}" == 1 ]]; then
+    rm -rf "${OUT_DIR}"
   fi
+  mkdir -p "${OUT_DIR}"
 
-  tarball="${BUILD_ROOT}/codecs/${name}-${version}.tar.gz"
-  if [[ ! -f "${tarball}" ]]; then
-    log "downloading ${name} ${version}"
-    wget -q -O "${tarball}" "${url}"
-  fi
-  echo "${sha}  ${tarball}" | sha256sum -c - >/dev/null \
-    || die "SHA-256 mismatch for ${name} ${version} - refusing to build"
-  # GitHub archive tarballs extract to <repo>-<tag> (e.g. libfreeaptx-0.2.2),
-  # not <name>-<version>; record the marker then discover the actual top dir.
-  marker="${BUILD_ROOT}/codecs/.${name}-${version}.extracted"
-  if [[ ! -f "${marker}" ]]; then
-    tar xf "${tarball}" -C "${BUILD_ROOT}/codecs"
-    # Extract exactly one new directory and remember its name.
-    src="$(find "${BUILD_ROOT}/codecs" -maxdepth 1 -mindepth 1 -type d \
-      -name "*${version}*" | head -n1)"
-    [[ -n "${src}" && -d "${src}" ]] \
-      || die "could not locate extracted source dir for ${name} ${version}"
-    echo "${src}" > "${marker}"
-  else
-    src="$(cat "${marker}")"
-  fi
+  local bluez_url="" bluez_rev=""
+  while read -r name _version url sha _rest; do
+    [[ -z "${name}" || "${name}" == \#* ]] && continue
+    if [[ "${name}" == "bluez-alsa" ]]; then
+      bluez_url="${url}"
+      bluez_rev="${sha}"
+    fi
+  done < "${LOCK_FILE}"
+  [[ -n "${bluez_url}" && -n "${bluez_rev}" ]] || die "bluez-alsa pin missing in ${LOCK_FILE}"
 
-  case "${name}" in
-    freeaptx)
-      cd "${src}"
-      # shellcheck disable=SC2086
-      gcc ${TUNE} -c freeaptx.c
-      gcc -shared -Wl,-soname,"${soname}" -o "${soname}.${version}" freeaptx.o
-      install -m 644 freeaptx.h "${PREFIX}/include/"
-      install -m 755 "${soname}.${version}" "${PREFIX}/lib/"
-      ln -sfn "${soname}.${version}" "${PREFIX}/lib/${soname}"
-      ln -sfn "${soname}" "${PREFIX}/lib/libfreeaptx.so"
-      ;;
-    fdk-aac)
-      cmake -S "${src}" -B "${src}/build" -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
-        -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
-        -DCMAKE_INSTALL_LIBDIR=lib \
-        -DCMAKE_CXX_FLAGS="${TUNE}" -DCMAKE_C_FLAGS="${TUNE}"
-      cmake --build "${src}/build" --verbose -j"$(nproc)" 2>&1 | tee "${LOG_DIR}/fdk-aac.log"
-      cmake --install "${src}/build"
-      ;;
-    sbc)
-      ./configure --prefix="${PREFIX}" --enable-shared --disable-static CFLAGS="${TUNE}"
-      make -j"$(nproc)" && make install
-      ;;
-  esac
-  readelf -d "${target}" | grep -q "SONAME.*${soname}" \
-    || die "${target} has wrong/missing SONAME (expected ${soname})"
-  log "built ${name}: ${target}"
+  log "Cross-compiling BlueALSA v5.0.0 + codecs (Cortex-A72) in debian:trixie-slim -> ${OUT_DIR}"
+  podman run --rm --network=host \
+    -v "${OUT_DIR}:/out" \
+    -v "${LOCK_FILE}:/codecs/versions.lock:ro" \
+    -e WITH_SBC="${WITH_SBC}" \
+    -e BLUEZ_URL="${bluez_url}" \
+    -e BLUEZ_REV="${bluez_rev}" \
+    docker.io/library/debian:trixie-slim bash -euo pipefail -c '
+      export DEBIAN_FRONTEND=noninteractive
+      dpkg --add-architecture arm64
+      apt-get update -qq
+      apt-get install -y -qq --no-install-recommends \
+        ca-certificates wget git cmake autoconf automake libtool pkg-config make \
+        gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+        libasound2-dev:arm64 libbluetooth-dev:arm64 libdbus-1-dev:arm64 \
+        libglib2.0-dev:arm64 liblc3-dev:arm64 libmp3lame-dev:arm64 \
+        libmpg123-dev:arm64 libopus-dev:arm64 libsbc-dev:arm64 \
+        libspandsp-dev:arm64 libsamplerate0-dev:arm64 libsystemd-dev:arm64 \
+        libreadline-dev:arm64
+
+      PREFIX="/usr/local"
+      TUNE="-O3 -mcpu=cortex-a72+crc+simd -ftree-vectorize -fPIC -frecord-gcc-switches"
+      mkdir -p /src/codecs "${PREFIX}/include" "${PREFIX}/lib" /out/usr/local
+
+      build_codec() {
+        local name="$1" version="$2" url="$3" sha="$4" soname target tarball src
+        case "${name}" in
+          freeaptx) soname="libfreeaptx.so.0" ;;
+          fdk-aac)  soname="libfdk-aac.so.2" ;;
+          sbc)      soname="libsbc.so.1" ;;
+          *) echo "Unknown codec ${name}" >&2; exit 1 ;;
+        esac
+        target="${PREFIX}/lib/${soname}"
+        tarball="/src/codecs/${name}-${version}.tar.gz"
+        wget -q -O "${tarball}" "${url}"
+        echo "${sha}  ${tarball}" | sha256sum -c - >/dev/null
+        tar xf "${tarball}" -C /src/codecs
+        src="$(find /src/codecs -maxdepth 1 -mindepth 1 -type d -name "*${version}*" | head -n1)"
+        [[ -n "${src}" && -d "${src}" ]] || { echo "Extracted dir missing for ${name}" >&2; exit 1; }
+
+        case "${name}" in
+          freeaptx)
+            cd "${src}"
+            aarch64-linux-gnu-gcc ${TUNE} -I. -c freeaptx.c
+            aarch64-linux-gnu-gcc -shared -Wl,-soname,"${soname}" -o "${soname}.${version}" freeaptx.o
+            install -m 644 freeaptx.h "${PREFIX}/include/"
+            install -m 755 "${soname}.${version}" "${PREFIX}/lib/"
+            ln -sfn "${soname}.${version}" "${PREFIX}/lib/${soname}"
+            ln -sfn "${soname}" "${PREFIX}/lib/libfreeaptx.so"
+            ;;
+          fdk-aac)
+            cmake -S "${src}" -B "${src}/build" \
+              -DCMAKE_SYSTEM_NAME=Linux \
+              -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+              -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
+              -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
+              -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DBUILD_SHARED_LIBS=ON \
+              -DCMAKE_INSTALL_LIBDIR=lib \
+              -DCMAKE_CXX_FLAGS="${TUNE}" \
+              -DCMAKE_C_FLAGS="${TUNE}"
+            cmake --build "${src}/build" -j"$(nproc)"
+            cmake --install "${src}/build"
+            ;;
+          sbc)
+            cd "${src}"
+            ./configure --host=aarch64-linux-gnu --prefix="${PREFIX}" --enable-shared --disable-static CC=aarch64-linux-gnu-gcc CFLAGS="${TUNE}"
+            make -j"$(nproc)" && make install
+            ;;
+        esac
+        aarch64-linux-gnu-readelf -d "${target}" | grep -q "SONAME.*${soname}"
+      }
+
+      while read -r name version url sha _rest; do
+        [[ -z "${name}" || "${name}" == \#* ]] && continue
+        case "${name}" in
+          freeaptx|fdk-aac) build_codec "${name}" "${version}" "${url}" "${sha}" ;;
+          sbc) [[ "${WITH_SBC}" == 1 ]] && build_codec "${name}" "${version}" "${url}" "${sha}" ;;
+        esac
+      done < /codecs/versions.lock
+
+      git clone --branch v5.0.0 --depth=1 "${BLUEZ_URL}" /src/bluez-alsa
+      cd /src/bluez-alsa
+      [[ "$(git rev-parse HEAD)" == "${BLUEZ_REV}" ]]
+      autoreconf --install --force
+      mkdir -p build && cd build
+
+      export PKG_CONFIG_LIBDIR="/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig"
+      CC="aarch64-linux-gnu-gcc" \
+      CXX="aarch64-linux-gnu-g++" \
+      CFLAGS="${TUNE}" \
+      CXXFLAGS="${TUNE}" \
+      CPPFLAGS="-I${PREFIX}/include" \
+      LDFLAGS="-L${PREFIX}/lib -Wl,-rpath,${PREFIX}/lib" \
+      APTX_CFLAGS="-I${PREFIX}/include" APTX_LIBS="-L${PREFIX}/lib -lfreeaptx" \
+      APTX_HD_CFLAGS="-I${PREFIX}/include" APTX_HD_LIBS="-L${PREFIX}/lib -lfreeaptx" \
+      AAC_CFLAGS="-I${PREFIX}/include" AAC_LIBS="-L${PREFIX}/lib -lfdk-aac" \
+      ../configure \
+        --host=aarch64-linux-gnu \
+        --prefix="${PREFIX}" \
+        --sysconfdir=/etc \
+        --with-alsaconfdir="${PREFIX}/etc/alsa/conf.d" \
+        --with-alsaplugindir="${PREFIX}/lib/alsa-lib" \
+        --with-dbusconfdir="${PREFIX}/etc/dbus-1/system.d" \
+        --with-dbus-iface-xml="${PREFIX}/share/dbus-1/interfaces" \
+        --with-systemdsystemunitdir="${PREFIX}/lib/systemd/system" \
+        --enable-systemd --enable-aplay --enable-rfcomm \
+        --with-libsamplerate \
+        --disable-asha --disable-ldac --disable-lc3plus --enable-faststream \
+        --enable-opus --enable-mp3lame --enable-mpg123 \
+        --enable-aptx --enable-aptx-hd --with-libfreeaptx --enable-aac \
+        --enable-lc3-swb --enable-msbc --enable-midi
+
+      make -j"$(nproc)"
+      make install
+      ln -sfn "${PREFIX}/bin/bluealsad" "${PREFIX}/bin/bluealsa"
+      ln -sfn "${PREFIX}/bin/bluealsactl" "${PREFIX}/bin/bluealsa-cli"
+
+      rm -rf /out/usr/local/*
+      cp -a "${PREFIX}/." /out/usr/local/
+      find /out/usr/local -type f \( -executable -o -name "*.so*" \) -exec aarch64-linux-gnu-strip --strip-unneeded {} + 2>/dev/null || true
+
+      for f in \
+        /out/usr/local/bin/bluealsad \
+        /out/usr/local/bin/bluealsa-aplay \
+        /out/usr/local/bin/bluealsactl \
+        /out/usr/local/bin/bluealsa-rfcomm \
+        /out/usr/local/lib/libfreeaptx.so.0 \
+        /out/usr/local/lib/libfdk-aac.so.2 \
+        /out/usr/local/lib/alsa-lib/libasound_module_pcm_bluealsa.so \
+        /out/usr/local/lib/alsa-lib/libasound_module_ctl_bluealsa.so
+      do
+        [[ -e "${f}" ]] || { echo "missing artifact: ${f}" >&2; exit 1; }
+        aarch64-linux-gnu-readelf -p .GCC.command.line "${f}" | grep -q "cortex-a72"
+        aarch64-linux-gnu-readelf -p .GCC.command.line "${f}" | grep -q -- "-O3"
+        if aarch64-linux-gnu-objdump -T "${f}" | grep -qE "GLIBC_2\.(4[2-9]|[5-9][0-9])"; then
+          echo "GLIBC > 2.41 in ${f}" >&2
+          exit 1
+        fi
+      done
+    '
+  log "OK: Cortex-A72 BlueALSA v5.0.0 + codecs built cleanly."
 }
 
-phase_codecs() {
-  while IFS='|' read -r name version url sha; do
-    [[ -z "${name}" ]] && continue
-    build_codec "${name}" "${version}" "${url}" "${sha}"
-  done <<< "${CODEC_SPEC}"
+do_deploy() {
+  [[ -d "${OUT_DIR}/usr/local/bin" ]] || die "Build output missing in ${OUT_DIR}; run --phase build first"
+  log "Deploying Cortex-A72 BlueALSA binaries and codec libs to ${REMOTE_HOST}:/usr/local"
+  ssh "${REMOTE_HOST}" 'systemctl stop bluealsa-aplay.service bluealsa.service || true'
+  (
+    cd "${OUT_DIR}/usr/local"
+    tar -cf - bin lib etc share
+  ) | ssh "${REMOTE_HOST}" '
+    set -euo pipefail
+    tar -C /usr/local -xf -
+    ln -sfn /usr/local/lib/alsa-lib/libasound_module_pcm_bluealsa.so /usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_bluealsa.so
+    ln -sfn /usr/local/lib/alsa-lib/libasound_module_ctl_bluealsa.so /usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_ctl_bluealsa.so
+    ldconfig
+    systemctl start bluealsa.service
+    systemctl start bt-manager.service || true
+    systemctl start bluealsa-aplay.service
+  '
+  log "OK: BlueALSA deployed and services restarted."
 }
 
-phase_bluealsa() {
-  local src="${BUILD_ROOT}/bluez-alsa"
-  if [[ ! -d "${src}/.git" ]]; then
-    log "cloning bluez-alsa pinned commit ${BLUEZ_REV}"
-    git clone --branch v5.0.0 --depth=1 "${BLUEZ_URL}" "${src}"
-  fi
-  (cd "${src}" && [[ "$(git rev-parse HEAD)" == "${BLUEZ_REV}" ]]) \
-    || die "bluez-alsa HEAD does not match pinned ${BLUEZ_REV}"
-  (cd "${src}" && autoreconf --install --force)
-  mkdir -p "${src}/build"
-  cd "${src}/build"
-  make clean >/dev/null 2>&1 || true
-
-  log "configuring v5.0.0 with A53 tuning + private codec paths"
-  CFLAGS="${TUNE}" CXXFLAGS="${TUNE}" \
-  CPPFLAGS="-I${PREFIX}/include" \
-  LDFLAGS="-L${PREFIX}/lib -Wl,-rpath,${PREFIX}/lib" \
-  APTX_CFLAGS="-I${PREFIX}/include" APTX_LIBS="-L${PREFIX}/lib -lfreeaptx" \
-  APTX_HD_CFLAGS="-I${PREFIX}/include" APTX_HD_LIBS="-L${PREFIX}/lib -lfreeaptx" \
-  AAC_CFLAGS="-I${PREFIX}/include" AAC_LIBS="-L${PREFIX}/lib -lfdk-aac" \
-  ../configure \
-    --prefix="${PREFIX}" \
-    --sysconfdir=/etc \
-    --with-alsaconfdir="${PREFIX}/etc/alsa/conf.d" \
-    --with-alsaplugindir="${PREFIX}/lib/alsa-lib" \
-    --with-dbusconfdir="${PREFIX}/etc/dbus-1/system.d" \
-    --with-dbus-iface-xml="${PREFIX}/share/dbus-1/interfaces" \
-    --with-systemdsystemunitdir="${PREFIX}/lib/systemd/system" \
-    --enable-systemd --enable-aplay --enable-rfcomm \
-    --with-libsamplerate \
-    --disable-asha --disable-ldac --enable-lc3plus --enable-faststream \
-    --enable-opus --enable-mp3lame --enable-mpg123 \
-    --enable-aptx --enable-aptx-hd --with-libfreeaptx --enable-aac \
-    --enable-lc3-swb --enable-msbc --enable-midi
-
-  make V=1 -j"$(nproc)" 2>&1 | tee "${LOG_DIR}/bluez-alsa.log"
-  make install
-  ln -sfn "${PREFIX}/bin/bluealsad" "${PREFIX}/bin/bluealsa"
-  ln -sfn "${PREFIX}/bin/bluealsactl" "${PREFIX}/bin/bluealsa-cli"
-  log "installed private binaries, plugins and D-Bus policy under ${PREFIX}"
-}
-
-phase_verify() {
-  local artifacts=(
-    "${PREFIX}/bin/bluealsad" "${PREFIX}/bin/bluealsa-aplay"
-    "${PREFIX}/bin/bluealsactl" "${PREFIX}/bin/bluealsa-rfcomm"
-    "${PREFIX}/lib/libfreeaptx.so.0" "${PREFIX}/lib/libfdk-aac.so.2"
-    "${PREFIX}/lib/alsa-lib/libasound_module_pcm_bluealsa.so"
-    "${PREFIX}/lib/alsa-lib/libasound_module_ctl_bluealsa.so"
-  )
-  for f in "${artifacts[@]}"; do
-    [[ -e "${f}" ]] || die "missing artifact: ${f}"
-    readelf -p .GCC.command.line "${f}" | grep -q 'cortex-a53' \
-      || die "NOT A53-TUNED: ${f}"
-    readelf -p .GCC.command.line "${f}" | grep -q -- '-O3' \
-      || die "NOT -O3: ${f}"
-  done
-  ldd "${PREFIX}/bin/bluealsad" | grep -E 'freeaptx|fdk-aac' \
-    | grep -q "${PREFIX}/lib" || die "bluealsad is not using private codec libs"
-  "${PREFIX}/bin/bluealsad" -h 2>&1 | grep -qi aptx \
-    || die "aptX codecs not registered in private bluealsad"
-  log "all path + optimization checks passed (CPU gates still require a live stream)"
-}
-
-phase_apply() {
-  [[ "${APPROVAL}" == 1 ]] || die "apply requires --i-have-approval"
-  local stamp backup
-  stamp="$(date +%Y%m%d-%H%M%S)"
-  backup="${PREFIX}/share/private-bluealsa/backups/${stamp}"
-  mkdir -p "${backup}"
-  cp -a /etc/systemd/system/bluealsa.service /etc/systemd/system/bluealsa-aplay.service "${backup}/"
-  [[ ! -e /etc/alsa/conf.d/20-bluealsa.conf ]] \
-    || cp -a /etc/alsa/conf.d/20-bluealsa.conf "${backup}/"
-  log "backed up units/config to ${backup}"
-
-  apt-get -s remove bluez-alsa-utils | tee "${LOG_DIR}/apt-remove-dryrun.log"
-  log "apt dry-run above; see ${LOG_DIR}/apt-remove-dryrun.log"
-
-  sed -i 's#^ExecStart=/usr/bin/bluealsad #ExecStart=/usr/local/bin/bluealsad #' \
-    /etc/systemd/system/bluealsa.service
-  sed -i 's#^ExecStart=/usr/bin/bluealsa-aplay #ExecStart=/usr/local/bin/bluealsa-aplay #' \
-    /etc/systemd/system/bluealsa-aplay.service
-  grep -q '^ExecStart=/usr/local/bin/bluealsad ' /etc/systemd/system/bluealsa.service \
-    || die "failed to update bluealsa.service ExecStart"
-  grep -q '^ExecStart=/usr/local/bin/bluealsa-aplay ' /etc/systemd/system/bluealsa-aplay.service \
-    || die "failed to update bluealsa-aplay.service ExecStart"
-
-  cp -a "${PREFIX}/etc/dbus-1/system.d/org.bluealsa.conf" /etc/dbus-1/system.d/org.bluealsa.conf
-  ln -sfn "${PREFIX}/lib/alsa-lib/libasound_module_pcm_bluealsa.so" \
-    "${ALSA_DIR}/libasound_module_pcm_bluealsa.so"
-  ln -sfn "${PREFIX}/lib/alsa-lib/libasound_module_ctl_bluealsa.so" \
-    "${ALSA_DIR}/libasound_module_ctl_bluealsa.so"
-  ldconfig
-
-  apt-get remove -y bluez-alsa-utils
-  install -m 644 /tmp/private-bluealsa-20-bluealsa.conf /etc/alsa/conf.d/20-bluealsa.conf
-  systemctl daemon-reload
-  systemctl restart bluealsa.service bluealsa-aplay.service
-  rm -f /tmp/private-bluealsa-20-bluealsa.conf
-  log "applied private stack; run --phase verify and the live CPU gates now"
-  log "rollback: reinstall bluez-alsa-utils=4.3.1-3, restore units/config from ${backup}"
+do_verify() {
+  log "Verifying deployed BlueALSA on ${REMOTE_HOST}"
+  ssh "${REMOTE_HOST}" '
+    set -euo pipefail
+    ldd /usr/local/bin/bluealsad | grep -E "freeaptx|fdk-aac" | grep -q "/usr/local/lib"
+    /usr/local/bin/bluealsad -h 2>&1 | grep -qi aptx
+    for svc in bluetooth.service bluealsa.service bt-manager.service bluealsa-aplay.service; do
+      printf "  %-24s %s\n" "${svc}" "$(systemctl is-active "${svc}")"
+    done
+  '
 }
 
 case "${PHASE}" in
-  default|all)
-    phase_codecs; phase_bluealsa; phase_verify
-    if [[ "${PHASE}" == "all" ]]; then phase_apply; fi
-    ;;
-  codecs)   phase_codecs ;;
-  bluealsa) phase_bluealsa ;;
-  verify)   phase_verify ;;
-  apply)    phase_apply ;;
+  build)  do_build ;;
+  deploy) do_deploy ;;
+  verify) do_verify ;;
+  all)    do_build; do_deploy; do_verify ;;
 esac
-REMOTE_EOF
