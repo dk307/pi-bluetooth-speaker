@@ -187,9 +187,18 @@ Top-level Debian 13 (Trixie) / DietPi `arm64` packages required on the target Ra
 | `fonts-noto-extra` | Extended Noto script coverage |
 | `fonts-symbola` | Unicode symbol glyphs |
 
-### Hardware & Diagnostics
+### Hardware, Display & Diagnostics
 | Package | Purpose |
 | :--- | :--- |
 | `i2c-tools` | `i2cdetect`, `i2cget`, `i2cset` |
 | `gpiod` | `gpioinfo`, `gpioget`, `gpioset` |
 | `evtest` | Input event debugging (`/dev/input/event*`) |
+| `libegl1` | GLVND EGL dispatch (`libEGL.so.1`) for `screen-manager` (`--no-install-recommends`) |
+| `libegl-mesa0` | Mesa EGL runtime for `screen-manager` (`v3d` + `vc4`, `--no-install-recommends`) |
+| `libfontconfig1` | Font discovery for `screen-manager` (`--no-install-recommends`) |
+| `libfreetype6` | Font rasterizer for `screen-manager` (`--no-install-recommends`) |
+| `libgbm1` | Generic Buffer Management for `screen-manager` KMS (`--no-install-recommends`) |
+| `libgl1-mesa-dri` | Mesa DRI drivers (`v3d_dri.so` / `vc4_dri.so`) for `screen-manager` (`--no-install-recommends`) |
+| `libgles2` | OpenGL ES 2 dispatch for `screen-manager` (`--no-install-recommends`) |
+| `libinput10` | Touchscreen & rotary input for `screen-manager` (`--no-install-recommends`) |
+| `libxkbcommon0` | Keymap handling for `screen-manager` (`--no-install-recommends`) |
