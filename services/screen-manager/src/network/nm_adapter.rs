@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use nmrs::models::{
-    ActiveConnection, DeviceState, IpMethod, NetworkEvent, SavedConnection, SettingsChange,
+    ActiveConnection, DeviceState, IpMethod, NetworkEvent, NetworkEventStream, SavedConnection,
     SettingsPatch, SettingsSummary, WifiSecurity,
 };
 use nmrs::raw::zvariant::{OwnedObjectPath, OwnedValue, Value};
@@ -26,9 +26,20 @@ const NM_PATH: &str = "/org/freedesktop/NetworkManager";
 const NM_IFACE: &str = "org.freedesktop.NetworkManager";
 
 /// Live `NetworkManager` D-Bus adapter.
-#[derive(Debug)]
 pub struct NmrsApi {
     nm: NetworkManager,
+    /// Persistent `NetworkManager` event stream reused across `wait_for_change`
+    /// calls so `nmrs` does not spawn detached `tokio::spawn` + `zbus` proxy
+    /// caching tasks on every `AccessPointsChanged` / `select!` wake.
+    event_stream: tokio::sync::Mutex<Option<NetworkEventStream>>,
+}
+
+impl std::fmt::Debug for NmrsApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NmrsApi")
+            .field("nm", &self.nm)
+            .finish_non_exhaustive()
+    }
 }
 
 impl NmrsApi {
@@ -38,7 +49,10 @@ impl NmrsApi {
     /// Returns [`NetworkError`] when the system bus or daemon is unavailable.
     pub async fn connect() -> Result<Self, NetworkError> {
         let nm = NetworkManager::new().await.map_err(map_nm_error)?;
-        Ok(Self { nm })
+        Ok(Self {
+            nm,
+            event_stream: tokio::sync::Mutex::new(None),
+        })
     }
 
     async fn read_state_once(&self) -> Result<NmState, NetworkError> {
@@ -331,36 +345,38 @@ impl NmApi for NmrsApi {
     }
 
     async fn wait_for_change(&self) {
-        let Ok(mut net_stream) = self.nm.network_events().await else {
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let mut guard = self.event_stream.lock().await;
+        if guard.is_none() {
+            if let Ok(stream) = self.nm.network_events().await {
+                *guard = Some(stream);
+            } else {
+                drop(guard);
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                return;
+            }
+        }
+
+        let Some(net_stream) = guard.as_mut() else {
             return;
         };
-        let mut settings_stream = self.nm.settings_events().await.ok();
 
         loop {
-            tokio::select! {
-                ev = net_stream.next() => {
-                    match ev {
-                        Some(
-                            Ok(
-                                NetworkEvent::WirelessEnabledChanged
-                                | NetworkEvent::ConnectivityChanged
-                                | NetworkEvent::ActiveConnectionsChanged
-                                | NetworkEvent::DeviceChanged { .. }
-                                | NetworkEvent::AccessPointsChanged,
-                            )
-                            | Err(_),
-                        )
-                        | None => return,
-                        Some(Ok(_)) => {}
-                    }
+            match net_stream.next().await {
+                Some(Ok(
+                    NetworkEvent::WirelessEnabledChanged
+                    | NetworkEvent::ConnectivityChanged
+                    | NetworkEvent::ActiveConnectionsChanged
+                    | NetworkEvent::DeviceChanged { .. }
+                    | NetworkEvent::AccessPointsChanged
+                    | NetworkEvent::SettingsChanged(_),
+                )) => return,
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => {
+                    *guard = None;
+                    drop(guard);
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    return;
                 }
-                _ev = async {
-                    match settings_stream.as_mut() {
-                        Some(s) => s.next().await,
-                        None => std::future::pending::<Option<nmrs::Result<SettingsChange>>>().await,
-                    }
-                } => return,
             }
         }
     }
