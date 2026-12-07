@@ -48,38 +48,10 @@ modprobe snd-aloop || true
 modprobe i2c-dev || true
 
 # ------------------------------------------------------------------------------
-# 3. Boot Config, Command Line & Device Tree Overlays
+# 3. Boot Firmware Config
 # ------------------------------------------------------------------------------
-echo "==> [3/10] Installing boot firmware configs and device tree overlay..."
-# Overlays
-mkdir -p /boot/firmware/overlays
-cp "${SCRIPT_DIR}/boot/overlays/merus-amp-custom.dtbo" /boot/firmware/overlays/
-
-# Config & cmdline
-cp "${SCRIPT_DIR}/boot/config.txt" /boot/firmware/config.txt
-
-# Ensure console cursor is hidden if not already present
-if ! grep -q "vt.global_cursor_default=0" /boot/firmware/cmdline.txt 2>/dev/null; then
-    sed -i 's/$/ vt.global_cursor_default=0/' /boot/firmware/cmdline.txt
-fi
-
-# Ensure 4M atomic DMA coherent pool and disable 64-bit emulated dwc_otg FIQ/FSM
-# (prevents RTL8761BU command tx timeout wedges under 60 fps visualizer load)
-if [ -f /boot/firmware/cmdline.txt ]; then
-    if grep -qE '(^|[[:space:]])coherent_pool=[^[:space:]]+' /boot/firmware/cmdline.txt; then
-        sed -i -E 's/(^|[[:space:]])coherent_pool=[^[:space:]]+/\1coherent_pool=4M/' /boot/firmware/cmdline.txt
-    else
-        sed -i 's/$/ coherent_pool=4M/' /boot/firmware/cmdline.txt
-    fi
-    for param in dwc_otg.fiq_enable=0 dwc_otg.fiq_fsm_enable=0; do
-        key="${param%%=*}"
-        if grep -qE "(^|[[:space:]])${key}=[^[:space:]]+" /boot/firmware/cmdline.txt; then
-            sed -i -E "s/(^|[[:space:]])${key}=[^[:space:]]+/\\1${param}/" /boot/firmware/cmdline.txt
-        else
-            sed -i "s/$/ ${param}/" /boot/firmware/cmdline.txt
-        fi
-    done
-fi
+echo "==> [3/10] Installing boot firmware config..."
+cp "${SCRIPT_DIR}/boot/firmware/config.txt" /boot/firmware/config.txt
 
 # ------------------------------------------------------------------------------
 # 4. ALSA Configuration & Sound Routing
@@ -94,11 +66,6 @@ if [ -f "${SCRIPT_DIR}/etc/alsa/20-bluealsa.conf" ]; then
     mkdir -p /etc/alsa/conf.d
     cp "${SCRIPT_DIR}/etc/alsa/20-bluealsa.conf" /etc/alsa/conf.d/
 fi
-
-# Restore mixer state if state file exists
-mkdir -p /var/lib/alsa
-cp "${SCRIPT_DIR}/alsa/asound.state" /var/lib/alsa/asound.state
-alsactl restore || true
 
 # ------------------------------------------------------------------------------
 # 5. CamillaDSP Installation (v5.0.0-beta.2)
@@ -159,16 +126,13 @@ ln -sfn /var/lib/bluealsa /usr/var/lib/bluealsa
 chmod 700 /var/lib/bluealsa
 
 # ------------------------------------------------------------------------------
-# 8. Bluetooth & Auto-Trust Headless Agent
+# 8. Bluetooth Configuration & Services
 # ------------------------------------------------------------------------------
-echo "==> [8/10] Configuring Bluetooth stack & auto-trust agent..."
+echo "==> [8/10] Configuring Bluetooth stack..."
 cp "${SCRIPT_DIR}/etc/bluetooth/main.conf" /etc/bluetooth/
-cp "${SCRIPT_DIR}/bin/bt-auto-trust-agent.py" /usr/local/bin/
-chmod +x /usr/local/bin/bt-auto-trust-agent.py
 
 cp "${SCRIPT_DIR}/etc/systemd/system/bluealsa.service" /etc/systemd/system/
 cp "${SCRIPT_DIR}/etc/systemd/system/bluealsa-aplay.service" /etc/systemd/system/
-cp "${SCRIPT_DIR}/etc/systemd/system/bt-agent.service" /etc/systemd/system/
 
 mkdir -p /etc/dbus-1/system.d
 cp "${SCRIPT_DIR}/etc/dbus-1/system.d/"*.conf /etc/dbus-1/system.d/
@@ -198,13 +162,11 @@ echo "==> [10/10] Reloading systemd daemons and enabling audio services..."
 systemctl daemon-reload
 
 systemctl enable bluetooth.service
-systemctl enable bt-agent.service
 systemctl enable bluealsa.service
 systemctl enable bluealsa-aplay.service
 systemctl enable camilladsp.service
 
 systemctl restart bluetooth.service || true
-systemctl restart bt-agent.service || true
 systemctl restart bluealsa.service || true
 systemctl restart camilladsp.service || true
 systemctl restart bluealsa-aplay.service || true

@@ -1,6 +1,6 @@
 # Raspberry Pi Audio Bluetooth Server & DSP Sink — Baseline State Package
 
-This repository folder (`baseline/`) contains a complete, verified snapshot of all configuration files, services, custom device tree overlays, scripts, and provisioning logic required to reproduce the audio Bluetooth receiver and DSP crossover server from scratch on a clean install of **Debian 13 (Trixie) / DietPi (aarch64)**.
+This repository folder (`baseline/`) contains a complete, verified snapshot of all configuration files, services, scripts, and provisioning logic required to reproduce the audio Bluetooth receiver and DSP crossover server from scratch on a clean install of **Debian 13 (Trixie) / DietPi (aarch64)**.
 
 ---
 
@@ -12,11 +12,8 @@ baseline/
 ├── install.sh                     # Automated end-to-end clean installation & provisioning script
 ├── verify.sh                      # Automated 25-point audit & validation test suite
 ├── boot/
-│   ├── config.txt                 # Boot firmware configuration (/boot/firmware/config.txt)
-│   ├── cmdline.txt                # Kernel command line (vt.global_cursor_default=0, coherent_pool=4M, dwc_otg FIQ/FSM disabled)
-│   └── overlays/
-│       ├── merus-amp-custom.dtbo  # Precompiled custom device tree overlay (pinctrl stripped)
-│       └── make_custom_overlay.sh # Script to rebuild custom DTBO from stock merus-amp.dtbo
+│   └── firmware/
+│       └── config.txt             # Boot firmware configuration (/boot/firmware/config.txt)
 ├── etc/
 │   ├── asound.conf                # Direct ALSA Loopback pass-through (plug -> hw:Loopback,0,0, any rate)
 │   ├── alsa/
@@ -33,7 +30,7 @@ baseline/
 │   ├── dbus-1/system.d/
 │   │   ├── org.speaker.Bluetooth.conf # D-Bus policy for active-source arbiter (bt-manager)
 │   │   └── org.speaker.CoverArt.conf  # D-Bus policy for BIP cover-art service (bt-manager)
-│   ├── mpd.conf                   # Streaming & internet-radio MPD v0.25 config (ALSA src_rmpd, mixer_type=null)
+│   ├── mpd.conf                   # Streaming & internet-radio MPD v0.25 config (ALSA src_mpd, mixer_type=null)
 │   ├── speaker/
 │   │   └── stations.toml          # Curated station logo manifest (234 rules from moOde cfg_radio -> /var/lib/speaker/station-logos/)
 │   └── systemd/
@@ -43,15 +40,10 @@ baseline/
 │           ├── bluealsa-aplay.service # Forwarder feeding BlueALSA audio into ALSA default (-S --volume=none --single-audio)
 │           ├── bt-manager.service     # Bluetooth Manager & Cover Art service
 │           ├── mpd.service            # Music Player Daemon v0.25 system service (/usr/local/bin/mpd)
-│           ├── screen-manager.service # Touchscreen Appliance Console & Screen Manager service
-│           └── bt-agent.service       # Legacy standalone agent (superseded by bt-manager.service)
+│           └── screen-manager.service # Touchscreen Appliance Console & Screen Manager service
 ├── patches/
 │   ├── bluez-5.88-mediaplayer-refresh-track.patch
 │   └── bluez-5.88-track-duration.patch
-├── alsa/
-│   └── asound.state               # Persisted MA12070P hardware mixer gains & limiter states
-├── bin/
-│   └── bt-auto-trust-agent.py     # Legacy Python D-Bus auto-trust pairing handler (superseded by bt-manager)
 ├── var/lib/mpd/playlists/
 │   └── stream_art_test.m3u        # Curated MPD stream-art & metadata test playlist (HLS, ICY MP3/AAC/FLAC, Zeno)
 └── scripts/
@@ -73,7 +65,7 @@ baseline/
 
 ## 2. Quick Start: Recreating from Scratch on a Fresh Install
 
-On a fresh Debian 13 (Trixie) or DietPi aarch64 installation on a Raspberry Pi 3:
+On a fresh Debian 13 (Trixie) or DietPi aarch64 installation on a Raspberry Pi 4:
 
 ```bash
 # 1. Clone or copy the baseline folder to the target machine
@@ -84,7 +76,7 @@ ssh root@<rpi-ip>
 
 # 3. Run the automated installer
 cd /root/baseline
-chmod +x install.sh verify.sh boot/overlays/make_custom_overlay.sh
+chmod +x install.sh verify.sh
 sudo ./install.sh
 
 # 4. Reboot to apply device tree overlays and boot parameters
@@ -102,7 +94,7 @@ cd /root/baseline
 ```
 This performs an automated 25-point check across:
 - Kernel modules (`snd-aloop`, `i2c-dev`, `snd_soc_ma120x0p`)
-- Systemd services (`bluetooth`, `bt-manager` [superseding `bt-agent`], `bluealsa`, `bluealsa-aplay`, `camilladsp`, and `mpd` when `/usr/local/bin/mpd` is installed)
+- Systemd services (`bluetooth`, `bt-manager`, `bluealsa`, `bluealsa-aplay`, `camilladsp`, and `mpd` when `/usr/local/bin/mpd` is installed)
 - Listening ports (`1234` for DSP WebSocket, `22` for SSH, and `6600` for MPD when `/usr/local/bin/mpd` is installed)
 - ALSA sound cards (Card 0 Loopback, Card 1 MA12070P Amp)
 - Hardware sensors (I2C address 0x20 amp, 0x23 BH1750 light sensor, 1-Wire DS18B20)
@@ -160,3 +152,37 @@ This performs an automated 25-point check across:
          ▼
   [Physical Speakers]
 ```
+
+---
+
+## 6. APT Package Manifest
+
+Top-level Debian 13 (Trixie) / DietPi `arm64` packages required on the target Raspberry Pi 4 (transitive library dependencies are omitted).
+
+### Audio, Bluetooth & Network
+| Package | Purpose |
+| :--- | :--- |
+| `alsa-utils` | `aplay`, `amixer`, `alsactl` *(installed via `dietpi-config`)* |
+| `liblc3-1` | LC3 codec runtime (`bluealsa`, `--no-install-recommends`) |
+| `libmp3lame0` | MP3 LAME runtime (`bluealsa`, `--no-install-recommends`) |
+| `libmpg123-0t64` | MP3 mpg123 runtime (`bluealsa`, `--no-install-recommends`) |
+| `libopus0` | Opus codec runtime (`bluealsa`, `--no-install-recommends`) |
+| `libsbc1` | SBC codec runtime (`bluealsa`, `--no-install-recommends`) |
+| `libspandsp2t64` | SpanDSP mSBC/CVSD runtime (`bluealsa`, `--no-install-recommends`) |
+| `mpc` | MPD command-line client |
+| `network-manager` | Network management (`nmcli` / `screen-manager` network UI) |
+
+### Fonts (Slint UI)
+| Package | Purpose |
+| :--- | :--- |
+| `fonts-dejavu-core` | Core sans/mono fallback fonts |
+| `fonts-noto-core` | Noto UI & international script fonts |
+| `fonts-noto-extra` | Extended Noto script coverage |
+| `fonts-symbola` | Unicode symbol glyphs |
+
+### Hardware & Diagnostics
+| Package | Purpose |
+| :--- | :--- |
+| `i2c-tools` | `i2cdetect`, `i2cget`, `i2cset` |
+| `gpiod` | `gpioinfo`, `gpioget`, `gpioset` |
+| `evtest` | Input event debugging (`/dev/input/event*`) |
