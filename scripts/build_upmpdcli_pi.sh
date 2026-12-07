@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# build_upmpdcli_pi.sh - Cross-compile and deploy upmpdcli v1.10.1 for Raspberry Pi 3.
+# build_upmpdcli_pi.sh - Cross-compile and deploy upmpdcli v1.10.1 for Raspberry Pi 4.
 #
 # Fetches a pinned Debian 13 Trixie arm64 sysroot, builds libnpupnp 6.3.1,
-# libupnpp 1.0.4, and upmpdcli 1.10.1 with Cortex-A53 tuning via Meson + Ninja,
+# libupnpp 1.0.4, and upmpdcli 1.10.1 with Cortex-A72 tuning via Meson + Ninja,
 # verifies ELF/GLIBC/GLIBCXX/DT_NEEDED ABI compatibility, and (with
 # --phase apply --i-have-approval) installs strictly to /usr/local/bin/upmpdcli,
 # installs missing runtime libraries via apt, installs the /usr/local/share/upmpdcli
@@ -301,10 +301,10 @@ strip = 'aarch64-linux-gnu-strip'
 pkg-config = 'pkg-config'
 
 [built-in options]
-c_args = ['-O3', '-mcpu=cortex-a53+crc+simd', '-ftree-vectorize', '--sysroot=${SYSROOT}']
-cpp_args = ['-O3', '-mcpu=cortex-a53+crc+simd', '-ftree-vectorize', '--sysroot=${SYSROOT}']
-c_link_args = ['--sysroot=${SYSROOT}', '-Wl,--as-needed', '-Wl,--gc-sections', '-Wl,-O1', '-Wl,--allow-shlib-undefined', '-Wl,-rpath-link,${SYSROOT}/usr/lib/aarch64-linux-gnu', '-Wl,-rpath-link,${SYSROOT}/lib/aarch64-linux-gnu']
-cpp_link_args = ['--sysroot=${SYSROOT}', '-Wl,--as-needed', '-Wl,--gc-sections', '-Wl,-O1', '-Wl,--allow-shlib-undefined', '-Wl,-rpath-link,${SYSROOT}/usr/lib/aarch64-linux-gnu', '-Wl,-rpath-link,${SYSROOT}/lib/aarch64-linux-gnu']
+c_args = ['-O3', '-mcpu=cortex-a72+crc+simd', '-ftree-vectorize', '--sysroot=${SYSROOT}']
+cpp_args = ['-O3', '-mcpu=cortex-a72+crc+simd', '-ftree-vectorize', '--sysroot=${SYSROOT}']
+c_link_args = ['--sysroot=${SYSROOT}', '-Wl,--as-needed', '-Wl,--gc-sections', '-Wl,-O1', '-Wl,--allow-shlib-undefined', '-Wl,--wrap=log10f', '-Wl,-rpath-link,${SYSROOT}/usr/lib/aarch64-linux-gnu', '-Wl,-rpath-link,${SYSROOT}/lib/aarch64-linux-gnu']
+cpp_link_args = ['--sysroot=${SYSROOT}', '-Wl,--as-needed', '-Wl,--gc-sections', '-Wl,-O1', '-Wl,--allow-shlib-undefined', '-Wl,--wrap=log10f', '-Wl,-rpath-link,${SYSROOT}/usr/lib/aarch64-linux-gnu', '-Wl,-rpath-link,${SYSROOT}/lib/aarch64-linux-gnu']
 
 [properties]
 sys_root = '${SYSROOT}'
@@ -313,7 +313,7 @@ pkg_config_libdir = '${pc_libdir}'
 [host_machine]
 system = 'linux'
 cpu_family = 'aarch64'
-cpu = 'cortex-a53'
+cpu = 'cortex-a72'
 endian = 'little'
 EOF
 }
@@ -438,6 +438,27 @@ build_upmpdcli() {
   tarball="$(download_and_verify "upmpdcli" "${UPMPDCLI_VERSION}" "${UPMPDCLI_URL}" "${UPMPDCLI_SHA256}" "${SRC_DIR}")"
   src_dir="$(extract_source "${tarball}" "${SRC_DIR}" "upmpdcli" "${UPMPDCLI_VERSION}")"
   build_dir="${MESON_BUILD}"
+
+  # Redirect all log10f calls to log10f@GLIBC_2.17 via -Wl,--wrap=log10f so the
+  # binary runs on Debian 13 Trixie (glibc 2.41) even when built on newer hosts.
+  local main_cxx="${src_dir}/src/main.cxx"
+  if ! grep -q '__wrap_log10f' "${main_cxx}"; then
+    local tmp_main="${main_cxx}.symver"
+    {
+      printf '#if defined(__linux__) && defined(__aarch64__)\n'
+      printf '__asm__(\n'
+      printf '    ".symver __glibc217_log10f, log10f@GLIBC_2.17\\n"\n'
+      printf '    ".global __wrap_log10f\\n"\n'
+      printf '    ".type __wrap_log10f, %%function\\n"\n'
+      printf '    "__wrap_log10f:\\n"\n'
+      printf '    "b __glibc217_log10f\\n"\n'
+      printf ');\n'
+      printf '#endif\n'
+      cat "${main_cxx}"
+    } > "${tmp_main}"
+    mv -f "${tmp_main}" "${main_cxx}"
+    log "Applied __wrap_log10f -> log10f@GLIBC_2.17 trampoline to src/main.cxx."
+  fi
 
   log "Configuring upmpdcli ${UPMPDCLI_VERSION} via Meson..."
   meson_setup "${build_dir}" "${src_dir}" \
