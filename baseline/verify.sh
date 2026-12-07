@@ -39,8 +39,15 @@ check "Service 'bt-manager.service' active" "systemctl is-active --quiet bt-mana
 check "Service 'bluealsa.service' active" "systemctl is-active --quiet bluealsa"
 check "Service 'bluealsa-aplay.service' active" "systemctl is-active --quiet bluealsa-aplay"
 check "Service 'camilladsp.service' active" "systemctl is-active --quiet camilladsp"
+check "Service 'audio-manager.service' active" "systemctl is-active --quiet audio-manager"
 if [ -x /usr/local/bin/mpd ]; then
     check "Service 'mpd.service' active" "systemctl is-active --quiet mpd"
+fi
+if [ -x /usr/local/bin/upmpdcli ]; then
+    check "Service 'upmpdcli.service' active" "systemctl is-active --quiet upmpdcli"
+fi
+if [ -x /usr/local/bin/screen-manager ]; then
+    check "Service 'screen-manager.service' active" "systemctl is-active --quiet screen-manager"
 fi
 
 echo ""
@@ -69,21 +76,19 @@ check "MA12070P Amp present on I2C (addr 0x20)" "i2cdetect -y 1 | grep -E '(20|U
 check "BH1750 Light Sensor present on I2C (addr 0x23)" "i2cdetect -y 1 | grep ' 23 ' >/dev/null"
 check "DS18B20 1-Wire temperature sensor detected" "ls /sys/bus/w1/devices/28-* >/dev/null 2>&1"
 check "Freenove DSI Framebuffer /dev/fb0 exists" "[ -e /dev/fb0 ]"
-check "DSI Touchscreen input device 'raspberrypi-ts' active" "grep -q 'raspberrypi-ts' /proc/bus/input/devices"
-check "Backlight control /sys/class/backlight/rpi_backlight exists" "[ -d /sys/class/backlight/rpi_backlight ]"
+check "DSI Touchscreen input device active" "grep -qE 'raspberrypi-ts|ft5x06' /proc/bus/input/devices"
+check "Backlight control sysfs exists" "[ -d /sys/class/backlight/rpi_backlight ] || [ -d /sys/class/backlight/10-0045 ]"
 check "RTL8761BU firmware override present in /lib/firmware/updates/rtl_bt" "[ -f /lib/firmware/updates/rtl_bt/rtl8761bu_fw.bin ] && [ -f /lib/firmware/updates/rtl_bt/rtl8761bu_config.bin ]"
 check "RTL8761BU active firmware version is 0xddd5c761" "dmesg | grep 'RTL: fw version' | tail -n 1 | grep -q '0xddd5c761'"
 
 echo ""
-echo "--- 6. Diagnostic & Status Scripts in /root/ ---"
-check "/root/read_temp.py present and executable" "[ -f /root/read_temp.py ]"
-check "/root/read_light_level.py present and executable" "[ -f /root/read_light_level.py ]"
-check "/root/test_fan.py present and executable" "[ -f /root/test_fan.py ]"
-check "/root/test_all_encoder.py present and executable" "[ -f /root/test_all_encoder.py ]"
-check "/root/amp/camilladsp-status.py present and executable" "[ -f /root/amp/camilladsp-status.py ]"
-check "/root/amp/ma12070p_status.py present and executable" "[ -f /root/amp/ma12070p_status.py ]"
-check "/root/amp/bt_status.py present and executable" "[ -f /root/amp/bt_status.py ]"
-check "/root/freenove/display_info.py present and executable" "[ -f /root/freenove/display_info.py ]"
+echo "--- 6. Diagnostic CLI Binaries in /usr/local/bin/ ---"
+check "/usr/local/bin/amp-info present and executable" "[ -x /usr/local/bin/amp-info ]"
+check "/usr/local/bin/bt-info present and executable" "[ -x /usr/local/bin/bt-info ]"
+check "/usr/local/bin/dsp-info present and executable" "[ -x /usr/local/bin/dsp-info ]"
+check "/usr/local/bin/encoder-read present and executable" "[ -x /usr/local/bin/encoder-read ]"
+check "/usr/local/bin/light-read present and executable" "[ -x /usr/local/bin/light-read ]"
+check "/usr/local/bin/temp-read present and executable" "[ -x /usr/local/bin/temp-read ]"
 
 echo "================================================================================"
 echo " Audit Complete: ${PASS_COUNT} Passed, ${FAIL_COUNT} Failed."
@@ -94,4 +99,3 @@ else
     echo -e "\e[31m [WARNING] Some components failed verification. Check logs above.\e[0m"
     exit 1
 fi
-================================================================================
