@@ -1,5 +1,5 @@
 # ==============================================================================
-# Cargo Build Configuration for Raspberry Pi 3 (ARM Cortex-A53 / aarch64)
+# Cargo Build Configuration for Raspberry Pi 4 (ARM Cortex-A72 / aarch64)
 # ==============================================================================
 
 [env]
@@ -15,13 +15,13 @@ rustflags = ["-C", "link-arg=-fuse-ld=lld"]
 [target.aarch64-unknown-linux-gnu]
 linker = "aarch64-linux-gnu-gcc"
 rustflags = [
-    # 1. Target the exact in-order dual-issue pipeline of the BCM2837 Cortex-A53
-    "-C", "target-cpu=cortex-a53",
+    # 1. Target the out-of-order 3-wide superscalar pipeline of the BCM2711 Cortex-A72
+    "-C", "target-cpu=cortex-a72",
 
-    # 2. Enable ARM NEON 128-bit vectorization & hardware floating point.
-    # Note: Broadcom BCM2837 omits the optional ARMv8 Crypto Extension (no hardware AES/SHA-1/SHA-2).
-    # LLVM's generic cortex-a53 model enables them by default; explicitly disable -aes,-sha2 to prevent SIGILL.
-    "-C", "target-feature=+neon,-aes,-sha2",
+    # 2. Enable ARM NEON 128-bit vectorization, hardware floating point, and CRC32.
+    # Note: Broadcom BCM2711 omits the optional ARMv8 Crypto Extension (no hardware AES/SHA-1/SHA-2).
+    # Explicitly disable -aes,-sha2 to prevent SIGILL.
+    "-C", "target-feature=+neon,+crc,-aes,-sha2",
 
     # 3. LLVM vectorizer passes for pixel blitting, Slint rasterization & meter math
     "-C", "llvm-args=-vectorize-loops",

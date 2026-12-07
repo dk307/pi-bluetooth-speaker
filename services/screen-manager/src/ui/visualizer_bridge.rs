@@ -7,7 +7,10 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::ui::{MainWindow, MaterialPalette, SpectrumBandItem};
 use crate::visualizer::dsp_math::ERB_BAND_COUNT;
-use crate::visualizer::{RadialFftRenderer, RadialPalette, VisualizerMode, VisualizerOutput};
+use crate::visualizer::{
+    RADIAL_GPU_SIZE, RadialFftRenderer, RadialGpuShared, RadialPalette, VisualizerMode,
+    VisualizerOutput, attach_radial_gpu_notifier,
+};
 
 /// Minimum normalized bar/peak delta (~0.4 px) before pushing a Slint update.
 const SUBPIXEL_DEADBAND: f32 = 0.003;
@@ -16,6 +19,8 @@ const SUBPIXEL_DEADBAND: f32 = 0.003;
 pub struct VisualizerUiState {
     spectrum_bands: Rc<VecModel<SpectrumBandItem>>,
     radial_renderer: RefCell<RadialFftRenderer>,
+    radial_gpu: Rc<RefCell<RadialGpuShared>>,
+    radial_gpu_bound: Cell<bool>,
     last_linear_bars: Cell<[f32; ERB_BAND_COUNT]>,
     last_linear_peaks: Cell<[f32; ERB_BAND_COUNT]>,
     last_radial_bars: Cell<[f32; ERB_BAND_COUNT]>,
@@ -52,6 +57,8 @@ impl VisualizerUiState {
         Self {
             spectrum_bands,
             radial_renderer: RefCell::new(RadialFftRenderer::new()),
+            radial_gpu: Rc::new(RefCell::new(RadialGpuShared::new())),
+            radial_gpu_bound: Cell::new(false),
             last_linear_bars: Cell::new([0.0; ERB_BAND_COUNT]),
             last_linear_peaks: Cell::new([0.0; ERB_BAND_COUNT]),
             last_radial_bars: Cell::new([0.0; ERB_BAND_COUNT]),
@@ -63,6 +70,7 @@ impl VisualizerUiState {
     /// Binds the pre-allocated spectrum model and initial Radial FFT image to `window`.
     pub fn bind_to_window(&self, window: &MainWindow) {
         window.set_viz_spectrum_bands(ModelRc::from(Rc::clone(&self.spectrum_bands)));
+        attach_radial_gpu_notifier(window, &self.radial_gpu);
         let zero = VisualizerOutput::default();
         self.render_radial_to_window(window, &zero, radial_palette(window));
     }
@@ -77,7 +85,10 @@ impl VisualizerUiState {
         match mode {
             VisualizerMode::RadialFft => {
                 let palette = radial_palette(window);
+                let gpu_needs_first_bind =
+                    !self.radial_gpu_bound.get() && self.radial_gpu.borrow().is_ready();
                 if !self.radial_initialized.get()
+                    || gpu_needs_first_bind
                     || self.last_radial_palette.get() != Some(palette)
                     || bars_changed(&self.last_radial_bars.get(), &out.spectrum_bars)
                 {
@@ -120,10 +131,20 @@ impl VisualizerUiState {
         out: &VisualizerOutput,
         palette: RadialPalette,
     ) {
-        let img = self
-            .radial_renderer
+        let gpu_img = self
+            .radial_gpu
             .borrow_mut()
-            .render(&out.spectrum_bars, palette);
+            .queue_frame(&out.spectrum_bars, palette);
+        let img = if let Some(gpu_img) = gpu_img {
+            debug_assert_eq!(gpu_img.size(), [RADIAL_GPU_SIZE, RADIAL_GPU_SIZE].into());
+            self.radial_gpu_bound.set(true);
+            gpu_img
+        } else {
+            self.radial_gpu_bound.set(false);
+            self.radial_renderer
+                .borrow_mut()
+                .render(&out.spectrum_bars, palette)
+        };
         window.set_viz_radial_image(img);
         self.last_radial_bars.set(out.spectrum_bars);
         self.last_radial_palette.set(Some(palette));

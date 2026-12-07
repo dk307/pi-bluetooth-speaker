@@ -112,6 +112,7 @@ slint = { version = "=1.19.0", default-features = false, features = [
 i-slint-core = { version = "=1.19.0", features = ["svg", "image-decoders"] }
 slint-build = "=1.19.0"
 swash = "=0.2.10"
+glow = "=0.18.0"
 
 [workspace.lints.rust]
 ambiguous_negative_literals = "warn"

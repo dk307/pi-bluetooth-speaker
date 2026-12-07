@@ -5124,6 +5124,7 @@ dependencies = [
  "async-trait",
  "config",
  "futures-util",
+ "glow",
  "i-slint-core",
  "image",
  "libblur",

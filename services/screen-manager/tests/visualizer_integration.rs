@@ -398,3 +398,38 @@ fn visualizer_radial_recolors_on_theme_change() {
 
     assert_ne!(mcintosh_bytes, marantz_bytes);
 }
+
+#[test]
+fn radial_gpu_spoke_band_mapping_matches_butterfly_symmetry() {
+    use screen_manager::visualizer::{
+        RADIAL_GPU_SIZE, RadialGpuShared, RadialPalette, spoke_band_index,
+    };
+
+    assert_eq!(RADIAL_GPU_SIZE, 456);
+
+    let mut counts = [0u32; ERB_BAND_COUNT];
+    for spoke in 0..48 {
+        let band = spoke_band_index(spoke);
+        assert!(band < ERB_BAND_COUNT);
+        counts[band] += 1;
+    }
+    assert_eq!(counts, [2; ERB_BAND_COUNT]);
+
+    // Quadrant symmetry: 12->3 (0..11) mirrors 6->9 (24..35); 3->6 (12..23) mirrors 9->12 (36..47).
+    for offset in 0..12 {
+        assert_eq!(spoke_band_index(offset), spoke_band_index(24 + offset));
+        assert_eq!(spoke_band_index(12 + offset), spoke_band_index(36 + offset));
+    }
+    // Bass band 0 sits at 12 o'clock and 6 o'clock; band 1 sits just before 12 and 6.
+    assert_eq!(spoke_band_index(0), 0);
+    assert_eq!(spoke_band_index(24), 0);
+    assert_eq!(spoke_band_index(23), 1);
+    assert_eq!(spoke_band_index(47), 1);
+
+    let mut gpu = RadialGpuShared::new();
+    assert!(!gpu.is_ready());
+    assert!(
+        gpu.queue_frame(&[0.5; ERB_BAND_COUNT], RadialPalette::default())
+            .is_none()
+    );
+}

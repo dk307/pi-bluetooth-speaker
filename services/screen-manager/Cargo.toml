@@ -39,6 +39,7 @@ i-slint-core = { workspace = true, optional = true }
 mcu-material-color = { workspace = true, optional = true }
 slint = { workspace = true, optional = true }
 swash = { workspace = true, optional = true }
+glow = { workspace = true, optional = true }
 
 [features]
 default = ["ui"]
@@ -49,6 +50,7 @@ ui = [
     "dep:libblur",
     "dep:mcu-material-color",
     "dep:swash",
+    "dep:glow",
 ]
 simulator = ["ui", "slint/backend-winit"]
 test-util = ["slint?/renderer-software", "slint?/software-renderer-systemfonts"]
