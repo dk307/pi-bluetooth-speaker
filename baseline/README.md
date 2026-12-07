@@ -44,21 +44,8 @@ baseline/
 ├── patches/
 │   ├── bluez-5.88-mediaplayer-refresh-track.patch
 │   └── bluez-5.88-track-duration.patch
-├── var/lib/mpd/playlists/
-│   └── stream_art_test.m3u        # Curated MPD stream-art & metadata test playlist (HLS, ICY MP3/AAC/FLAC, Zeno)
-└── scripts/
-    ├── read_temp.py               # DS18B20 1-Wire thermal monitor
-    ├── read_light_level.py        # BH1750 ambient light lux reader (I2C)
-    ├── test_fan.py                # 4-pin PWM fan speed control & tachometer RPM counter
-    ├── test_all_encoder.py        # EC12 rotary quadrature encoder, switch & RGB LED tester
-    ├── render_ui.py               # Framebuffer UI graphics renderer
-    ├── amp/
-    │   ├── camilladsp-status.py   # Live DSP load, buffer fill & dBFS level meters
-    │   ├── ma12070p_status.py     # Live MA12070P I2C register diagnostics & fault monitor
-    │   └── bt_status.py           # Bluetooth connection status & adapter query
-    └── freenove/
-        ├── display_info.py        # Freenove 4.3" DSI screen telemetry calibration tool
-        └── display_perf_test.py   # DSI framebuffer FPS and throughput benchmark
+└── var/lib/mpd/playlists/
+    └── stream_art_test.m3u        # Curated MPD stream-art & metadata test playlist (HLS, ICY MP3/AAC/FLAC, Zeno)
 ```
 
 ---

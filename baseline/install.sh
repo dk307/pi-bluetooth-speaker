@@ -139,26 +139,9 @@ cp "${SCRIPT_DIR}/etc/dbus-1/system.d/"*.conf /etc/dbus-1/system.d/
 systemctl reload dbus || true
 
 # ------------------------------------------------------------------------------
-# 9. Hardware Diagnostic & Monitoring Scripts
+# 9. Enable & Activate Services
 # ------------------------------------------------------------------------------
-echo "==> [9/10] Deploying hardware test and monitoring scripts to /root/..."
-cp "${SCRIPT_DIR}/scripts/read_temp.py" /root/
-cp "${SCRIPT_DIR}/scripts/read_light_level.py" /root/
-cp "${SCRIPT_DIR}/scripts/test_fan.py" /root/
-cp "${SCRIPT_DIR}/scripts/test_all_encoder.py" /root/
-if [ -f "${SCRIPT_DIR}/scripts/render_ui.py" ]; then
-    cp "${SCRIPT_DIR}/scripts/render_ui.py" /root/
-fi
-
-mkdir -p /root/amp /root/freenove
-cp -r "${SCRIPT_DIR}/scripts/amp/"* /root/amp/
-cp -r "${SCRIPT_DIR}/scripts/freenove/"* /root/freenove/
-chmod +x /root/*.py /root/amp/*.py /root/freenove/*.py 2>/dev/null || true
-
-# ------------------------------------------------------------------------------
-# 10. Enable & Activate Services
-# ------------------------------------------------------------------------------
-echo "==> [10/10] Reloading systemd daemons and enabling audio services..."
+echo "==> [9/9] Reloading systemd daemons and enabling audio services..."
 systemctl daemon-reload
 
 systemctl enable bluetooth.service
