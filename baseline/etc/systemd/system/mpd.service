@@ -1,5 +1,5 @@
 [Unit]
-Description=Music Player Daemon (Cortex-A53 v0.25)
+Description=Music Player Daemon (Cortex-A72 v0.25)
 Documentation=https://www.musicpd.org/doc/
 After=network-online.target sound.target camilladsp.service
 Wants=network-online.target

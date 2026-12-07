@@ -1,16 +1,16 @@
 # MPD v0.25 (C++ Music Player Daemon) Build & Integration Plan
 
-> Status: **executed & deployed** (2026-11-26) — cross-compiled `MPD v0.25` with
-> Cortex-A53 tuning, verified ABI (`GLIBC <= 2.41`, `GLIBCXX <= 3.4.33`),
-> deployed to `/usr/local/bin/mpd` on `192.168.2.120`, removed all `rmpd`
-> traces, and verified live radio playback through `src_rmpd` → `hw:Loopback,0,1`
+> Status: **updated for Pi 4** (2026-12-07) — cross-compiled `MPD v0.25` with
+> Cortex-A72 tuning (`-mcpu=cortex-a72+crc+simd`) and `ffmpeg=disabled`, verified
+> ABI (`GLIBC <= 2.41`, `GLIBCXX <= 3.4.33`), deployed to `/usr/local/bin/mpd`
+> on Pi 4 (`192.168.2.179`), and verified active with `src_mpd` → `hw:Loopback,0,1`
 > → `camilladsp` → `audio-manager`.
 > Scope: cross-compile latest upstream [`MusicPlayerDaemon/MPD`](https://github.com/MusicPlayerDaemon/MPD)
-> **`v0.25`** (`e411a30052b1417523f8d9032ac9a69596ed098b`) with Cortex-A53 tuning
-> for the Raspberry Pi 3, install strictly to `/usr/local/bin/mpd` (**never**
+> **`v0.25`** (`e411a30052b1417523f8d9032ac9a69596ed098b`) with Cortex-A72 tuning
+> for the Raspberry Pi 4, install strictly to `/usr/local/bin/mpd` (**never**
 > `apt install mpd`), install required runtime libraries + `mpc` via `apt`,
 > configure **internet radio & streaming** via `.m3u`/`.pls`/`.xspf`/`.asx`
-> playlists and M.A.L.P., and route audio through the live `src_rmpd` ALSA
+> playlists and M.A.L.P., and route audio through the live `src_mpd` ALSA
 > Loopback subdevice (`hw:Loopback,0,1`) → CamillaDSP → Merus amp.
 > **Out of scope for this PR:** D-Bus/MPRIS (`dbus=disabled`), mDNS/Zeroconf
 > (`zeroconf=disabled`, deferred), local disk library (`database=false`), HTTP
@@ -22,14 +22,15 @@
 
 Debian 13 Trixie ships `mpd 0.24.4-1`, whereas upstream `MusicPlayerDaemon/MPD`
 is at **`v0.25`** (C++23, Meson + Ninja). Building `v0.25` from source with
-Cortex-A53 optimization (`-O3 -mcpu=cortex-a53+crc+simd`) and installing it to
+Cortex-A72 optimization (`-O3 -mcpu=cortex-a72+crc+simd`) and installing it to
 `/usr/local/bin/mpd` gives us:
 
 - **Latest upstream MPD (`v0.25`)** with native `libasound2` ALSA output
-  (`buffer_time = 500000` µs default, avoiding `cpal` buffer-size issues).
-- **Internet radio & streaming support:** `curl`, `ffmpeg` (HLS/containers),
-  `expat` (`.asx`/`.xspf`/`.rss`), built-in `m3u`/`extm3u`/`pls`, plus `faad`,
-  `mpg123`, `flac`, `opus`, `vorbis`, and `soxr`.
+  (`buffer_time = 100000` µs, avoiding `cpal` buffer-size issues).
+- **Internet radio & streaming support:** `curl`, `expat` (`.asx`/`.xspf`/`.rss`),
+  built-in `m3u`/`extm3u`/`pls`, plus `faad`, `mpg123`, `flac`, `opus`,
+  `vorbis`, and `soxr` (`ffmpeg=disabled` avoids ~85 transitive X11/Cairo/x264
+  packages from `libavcodec61`/`libavformat61`).
 - **Ultra-lean footprint:** `auto_features=disabled` in Meson — local-library
   features (`database=false`, `inotify=false`, `sqlite=disabled`, `pcre=disabled`,
   `cue=false`, `neighbor=false`), `dbus=disabled`, and `zeroconf=disabled` are
@@ -48,14 +49,14 @@ Cortex-A53 optimization (`-O3 -mcpu=cortex-a53+crc+simd`) and installing it to
 | Concern | Choice | Rationale |
 | :--- | :--- | :--- |
 | Upstream source | `MusicPlayerDaemon/MPD` **`v0.25`** (`e411a30052b1417523f8d9032ac9a69596ed098b`, annotated tag `22eafc09863ede452d9817a3367c822a614754d1`) | Latest stable upstream release. |
-| Binary placement | `/usr/local/bin/mpd` (source build only; **never** `apt install mpd`) | Keeps custom Cortex-A53 binary isolated in `/usr/local/bin` with zero apt conflicts or `mpd.socket` overrides. |
+| Binary placement | `/usr/local/bin/mpd` (source build only; **never** `apt install mpd`) | Keeps custom Cortex-A72 binary isolated in `/usr/local/bin` with zero apt conflicts or `mpd.socket` overrides. |
 | Build system | **Host cross-compile** (`meson` 1.10 + `ninja` 1.13 + `aarch64-linux-gnu-g++` 15.2.0, C++23) | Links against a pinned Debian 13 Trixie `arm64` sysroot (`--sysroot` + `-Wl,-rpath-link`) so all `DT_NEEDED` sonames and `GLIBC <= 2.41` match the Pi. |
-| CPU tuning | `-O3 -mcpu=cortex-a53+crc+simd -ftree-vectorize` | Canonical Pi 3 Cortex-A53 tuning for GCC 15. |
-| Meson features | `auto_features=disabled` + `alsa=enabled`, `curl=enabled`, `ffmpeg=enabled`, `expat=enabled`, `faad=enabled`, `mpg123=enabled`, `flac=enabled`, `opus=enabled`, `vorbis=enabled`, `soxr=enabled`, `systemd=enabled`, `tcp=true`, `local_socket=true`; **`database=false`**, `inotify=false`, `cue=false`, `neighbor=false`, `dsd=false`, `sqlite=disabled`, `pcre=disabled`, `dbus=disabled`, `zeroconf=disabled` | Ultra-lean radio/streaming-only build. Note: `database=false` disables `lsinfo`/`find`/`search` (in M.A.L.P., Playlists and direct stream URLs work; Library/Files tabs return `No database`). |
+| CPU tuning | `-O3 -mcpu=cortex-a72+crc+simd -ftree-vectorize` | Canonical Pi 4 BCM2711 Cortex-A72 tuning for GCC 15. |
+| Meson features | `auto_features=disabled` + `alsa=enabled`, `curl=enabled`, `expat=enabled`, `faad=enabled`, `mpg123=enabled`, `flac=enabled`, `opus=enabled`, `vorbis=enabled`, `soxr=enabled`, `systemd=enabled`, `tcp=true`, `local_socket=true`; **`ffmpeg=disabled`**, **`database=false`**, `inotify=false`, `cue=false`, `neighbor=false`, `dsd=false`, `sqlite=disabled`, `pcre=disabled`, `dbus=disabled`, `zeroconf=disabled` | Ultra-lean radio/streaming-only build without FFmpeg/X11 transitive bloat. Note: `database=false` disables `lsinfo`/`find`/`search` (in M.A.L.P., Playlists and direct stream URLs work; Library/Files tabs return `No database`). |
 | CLI companion | `mpc` (`0.35-1+b2` via `apt`) | Lightweight CLI client for SSH control & smoke tests (independent of Debian's `mpd` package). |
 | Service model | **System service** (`baseline/etc/systemd/system/mpd.service`, `Type=notify`, `User=mpd`, `Group=audio`, `SupplementaryGroups=audio`, `StateDirectory=mpd`, `ExecStart=/usr/local/bin/mpd --systemd /etc/mpd.conf`) | Without D-Bus/MPRIS, a system service needs no `systemd-logind` or user lingering. `user` is omitted from `/etc/mpd.conf` because systemd drops privileges directly. |
-| Audio routing | ALSA `device "src_rmpd"` → `hw:Loopback,0,1` → CamillaDSP | Matches live `/etc/asound.conf` (`pcm.src_rmpd`) and live `audio-manager` multi-source routing (§3). |
-| Volume / mixer | `mixer_type "none"` | Matches `bluealsa-aplay --volume=none`. `audio-manager` exclusively owns the Merus `A.Mstr Vol` mixer. |
+| Audio routing | ALSA `device "src_mpd"` → `hw:Loopback,0,1` → CamillaDSP | Matches `/etc/asound.conf` (`pcm.src_mpd`) and `audio-manager` multi-source routing (§3). |
+| Volume / mixer | `mixer_type "null"` | Exposes a virtual 0–100 slider synced bidirectionally with the MA12070P hardware amp by `audio-manager` without software PCM attenuation. |
 | D-Bus / mDNS | **Disabled / deferred** | `dbus=disabled` and `zeroconf=disabled` (`avahi-daemon` not required). |
 
 ---
@@ -120,9 +121,12 @@ audio_output {
 | `libsystemd0` | `257.13-1~deb13u1` | `Type=notify` (`--systemd`) |
 | `libfmt10` | `10.1.1+ds1-4` | Required by `MPD v0.25` core (`libfmt >= 9`) |
 
-**To install via `apt` in `--phase apply` (only 3 packages; never `mpd`):**
-- `libavformat61` — FFmpeg HLS / container demuxer
+**To install via `apt` in `--phase apply` (5 small audio runtime libs + `mpc`, with `--no-install-recommends`; never `mpd`):**
+- `libsoxr0` — SoX resampler (`soxr`)
+- `libflac14` — FLAC / Ogg FLAC decoder
 - `libfaad2` — AAC / HE-AAC decoder
+- `libogg0` — Ogg container runtime
+- `libvorbis0a` — Ogg Vorbis decoder
 - `mpc` — MPD CLI client (`0.35-1+b2`)
 
 ### Host Build Tools & Trixie `arm64` Sysroot
@@ -195,9 +199,9 @@ and never modifies persistent files on the Pi.
 
 ### `baseline/etc/mpd.conf`
 ```text
-# Streaming & internet-radio MPD v0.25 configuration for Raspberry Pi 3 Audio Appliance.
+# Streaming & internet-radio MPD v0.25 configuration for Raspberry Pi 4 Audio Appliance.
 # Privileges are dropped by systemd (User=mpd, SupplementaryGroups=audio).
-# Audio routes through ALSA `src_rmpd` -> hw:Loopback,0,1 -> CamillaDSP.
+# Audio routes through ALSA `src_mpd` -> hw:Loopback,0,1 -> CamillaDSP.
 
 playlist_directory  "/var/lib/mpd/playlists"
 state_file          "/var/lib/mpd/state"
@@ -211,16 +215,11 @@ input {
     plugin "curl"
 }
 
-input {
-    plugin  "ffmpeg"
-    enabled "no"
-}
-
 audio_output {
     type        "alsa"
     name        "ALSA"
-    device      "src_rmpd"
-    mixer_type  "none"
+    device      "src_mpd"
+    mixer_type  "null"
     buffer_time "100000"
 }
 ```
@@ -232,7 +231,7 @@ audio_output {
 ### `baseline/etc/systemd/system/mpd.service`
 ```ini
 [Unit]
-Description=Music Player Daemon (Cortex-A53 v0.25)
+Description=Music Player Daemon (Cortex-A72 v0.25)
 Documentation=https://www.musicpd.org/doc/
 After=network-online.target sound.target camilladsp.service
 Wants=network-online.target
@@ -271,10 +270,9 @@ WantedBy=multi-user.target
   approval-gated deploy script for `MPD v0.25`.
 - `scripts/sysroot_mpd_trixie_arm64.list` — pinned Debian 13 Trixie `arm64`
   `.deb` URLs + SHA-256 checksums for the cross-sysroot.
-- `baseline/etc/mpd.conf` — streaming/radio-only MPD configuration (`device "src_rmpd"`).
+- `baseline/etc/mpd.conf` — streaming/radio-only MPD configuration (`device "src_mpd"`).
 - `baseline/etc/systemd/system/mpd.service` — `Type=notify` unit running `/usr/local/bin/mpd`.
-- `baseline/install.sh` — install runtime packages (`libavformat61`, `libfaad2`, `mpc`;
-  **never** `mpd`), create `mpd` user & `/var/lib/mpd/playlists`, copy `mpd.conf`
+- `baseline/install.sh` — create `mpd` user & `/var/lib/mpd/playlists`, copy `mpd.conf`
   and `mpd.service`, and enable/start `mpd.service` only `if [ -x /usr/local/bin/mpd ]`.
 - `baseline/verify.sh` — gate `mpd.service` active and port `6600` listening
   checks on `if [ -x /usr/local/bin/mpd ]` (matching `install.sh`).

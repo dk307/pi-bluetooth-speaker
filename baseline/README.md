@@ -163,12 +163,17 @@ Top-level Debian 13 (Trixie) / DietPi `arm64` packages required on the target Ra
 | Package | Purpose |
 | :--- | :--- |
 | `alsa-utils` | `aplay`, `amixer`, `alsactl` *(installed via `dietpi-config`)* |
+| `libfaad2` | AAC / HE-AAC decoder runtime (`mpd`, `--no-install-recommends`) |
+| `libflac14` | FLAC / Ogg FLAC decoder runtime (`mpd`, `--no-install-recommends`) |
 | `liblc3-1` | LC3 codec runtime (`bluealsa`, `--no-install-recommends`) |
 | `libmp3lame0` | MP3 LAME runtime (`bluealsa`, `--no-install-recommends`) |
-| `libmpg123-0t64` | MP3 mpg123 runtime (`bluealsa`, `--no-install-recommends`) |
-| `libopus0` | Opus codec runtime (`bluealsa`, `--no-install-recommends`) |
+| `libmpg123-0t64` | MP3 mpg123 runtime (`bluealsa` & `mpd`, `--no-install-recommends`) |
+| `libogg0` | Ogg container runtime (`mpd`, `--no-install-recommends`) |
+| `libopus0` | Opus codec runtime (`bluealsa` & `mpd`, `--no-install-recommends`) |
 | `libsbc1` | SBC codec runtime (`bluealsa`, `--no-install-recommends`) |
+| `libsoxr0` | SoX resampler runtime (`mpd`, `--no-install-recommends`) |
 | `libspandsp2t64` | SpanDSP mSBC/CVSD runtime (`bluealsa`, `--no-install-recommends`) |
+| `libvorbis0a` | Ogg Vorbis decoder runtime (`mpd`, `--no-install-recommends`) |
 | `mpc` | MPD command-line client |
 | `network-manager` | Network management (`nmcli` / `screen-manager` network UI) |
 
