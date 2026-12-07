@@ -40,7 +40,9 @@ baseline/
 │           ├── bluealsa-aplay.service # Forwarder feeding BlueALSA audio into ALSA default (-S --volume=none --single-audio)
 │           ├── bt-manager.service     # Bluetooth Manager & Cover Art service
 │           ├── mpd.service            # Music Player Daemon v0.25 system service (/usr/local/bin/mpd)
-│           └── screen-manager.service # Touchscreen Appliance Console & Screen Manager service
+│           ├── screen-manager.service # Touchscreen Appliance Console & Screen Manager service
+│           └── screen-manager.service.d/
+│               └── mesa-vc4.conf      # Private LLVM-free vc4+v3d Mesa + glibc arena tuning
 ├── patches/
 │   ├── bluez-5.88-mediaplayer-refresh-track.patch
 │   └── bluez-5.88-track-duration.patch

@@ -90,6 +90,12 @@ check "/usr/local/bin/encoder-read present and executable" "[ -x /usr/local/bin/
 check "/usr/local/bin/light-read present and executable" "[ -x /usr/local/bin/light-read ]"
 check "/usr/local/bin/temp-read present and executable" "[ -x /usr/local/bin/temp-read ]"
 
+echo ""
+echo "--- 7. Graphics & Memory Optimization (LLVM-free Mesa) ---"
+check "LLVM-free Mesa installed in /usr/local/lib/mesa-vc4" "ls /usr/local/lib/mesa-vc4/libgallium-*.so >/dev/null 2>&1"
+check "screen-manager systemd drop-in mesa-vc4.conf exists" "[ -s /etc/systemd/system/screen-manager.service.d/mesa-vc4.conf ]"
+check "screen-manager has no libLLVM mapped in memory" "pid=\$(pgrep -x screen-manager) && [ -n \"\${pid}\" ] && ! grep -q LLVM \"/proc/\${pid}/maps\""
+
 echo "================================================================================"
 echo " Audit Complete: ${PASS_COUNT} Passed, ${FAIL_COUNT} Failed."
 if [ "${FAIL_COUNT}" -eq 0 ]; then

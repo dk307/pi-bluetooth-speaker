@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# build_mesa_vc4_pi.sh - Cross-build a minimal vc4-only, LLVM-free Mesa stack
+# build_mesa_vc4_pi.sh - Cross-build a minimal vc4+v3d, LLVM-free Mesa stack
 #                        on the host (via debian:trixie-slim Podman) and deploy
-#                        it privately for screen-manager on the Raspberry Pi 3.
+#                        it privately for screen-manager on the Raspberry Pi 4.
 #
 # Eliminates Debian's monolithic libgallium -> libLLVM.so.19.1 dependency
 # (~42 MB RSS + ~5 MB libgallium delta) while keeping hardware VC4 OpenGL ES.
@@ -85,7 +85,7 @@ sys_root = '\''/'\''
 [host_machine]
 system = '\''linux'\''
 cpu_family = '\''aarch64'\''
-cpu = '\''cortex-a53'\''
+cpu = '\''cortex-a72'\''
 endian = '\''little'\''
 EOF
 
@@ -95,9 +95,9 @@ EOF
       --libdir=lib/aarch64-linux-gnu \
       -Dbuildtype=release \
       -Db_ndebug=true \
-      -Dc_args="-mcpu=cortex-a53" \
-      -Dcpp_args="-mcpu=cortex-a53" \
-      -Dgallium-drivers=vc4 \
+      -Dc_args="-mcpu=cortex-a72" \
+      -Dcpp_args="-mcpu=cortex-a72" \
+      -Dgallium-drivers=vc4,v3d \
       -Dvulkan-drivers= \
       -Dllvm=disabled \
       -Dglx=disabled \
@@ -131,7 +131,7 @@ EOF
     done
   '
 
-  log "OK: vc4-only Mesa built cleanly without LLVM."
+  log "OK: vc4+v3d Mesa built cleanly without LLVM."
 }
 
 do_deploy() {
@@ -165,13 +165,38 @@ systemctl restart screen-manager.service"
 }
 
 do_verify_libs() {
-  log "Verifying deployed VC4 GLES libraries on ${REMOTE_HOST}"
+  log "Verifying deployed VC4/V3D GLES libraries on ${REMOTE_HOST}"
   ssh "${REMOTE_HOST}" "
     set -euo pipefail
-    info=\$(LD_LIBRARY_PATH=${REMOTE_LIB_DIR} GBM_BACKENDS_PATH=${REMOTE_LIB_DIR}/gbm eglinfo -B 2>&1)
-    echo \"\${info}\" | grep -E 'vendor|renderer|version' | sed -n '1,10p'
-    if ! grep -q 'VC4 V3D' <<<\"\${info}\"; then
-      echo 'ERROR: VC4 V3D hardware renderer not detected!' >&2
+    info=\$(LD_LIBRARY_PATH=${REMOTE_LIB_DIR} GBM_BACKENDS_PATH=${REMOTE_LIB_DIR}/gbm python3 - <<'PY'
+import ctypes
+egl = ctypes.CDLL('libEGL.so.1')
+gles = ctypes.CDLL('libGLESv2.so.2')
+egl.eglGetPlatformDisplay.restype = ctypes.c_void_p
+egl.eglGetPlatformDisplay.argtypes = [ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+egl.eglInitialize.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+egl.eglBindAPI.argtypes = [ctypes.c_uint]
+egl.eglChooseConfig.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+egl.eglCreateContext.restype = ctypes.c_void_p
+egl.eglCreateContext.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+egl.eglMakeCurrent.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+gles.glGetString.restype = ctypes.c_char_p
+dpy = egl.eglGetPlatformDisplay(0x31DD, None, None)
+maj, min_ = ctypes.c_int(), ctypes.c_int()
+assert egl.eglInitialize(dpy, ctypes.byref(maj), ctypes.byref(min_)) == 1
+egl.eglBindAPI(0x30A0)
+cfg, num = ctypes.c_void_p(), ctypes.c_int()
+attribs = (ctypes.c_int * 5)(0x3040, 0x40, 0x3033, 0x01, 0x3038)
+assert egl.eglChooseConfig(dpy, attribs, ctypes.byref(cfg), 1, ctypes.byref(num)) == 1 and num.value > 0
+ctx = egl.eglCreateContext(dpy, cfg, None, (ctypes.c_int * 3)(0x3098, 3, 0x3038))
+assert egl.eglMakeCurrent(dpy, None, None, ctx) == 1
+for k, v in [('GL_VENDOR', 0x1F00), ('GL_RENDERER', 0x1F01), ('GL_VERSION', 0x1F02)]:
+    print(f'{k}: {gles.glGetString(v).decode()}')
+PY
+)
+    echo \"\${info}\"
+    if ! grep -Eq 'V3D|VC4' <<<\"\${info}\"; then
+      echo 'ERROR: V3D/VC4 hardware renderer not detected!' >&2
       exit 1
     fi
   "
