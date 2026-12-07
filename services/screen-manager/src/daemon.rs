@@ -2828,8 +2828,8 @@ pub fn run_app(opts: &CoreCliOptions) -> ExitCode {
     let temp_sensor = TempSensor::new();
 
     tracing::info!(
-        target = "arm-cortex-a53",
-        "DietPi Screen Manager Service running on Raspberry Pi 3 (aarch64)"
+        target = "arm-cortex-a72",
+        "DietPi Screen Manager Service running on Raspberry Pi 4 (aarch64)"
     );
     tracing::info!(
         thermal_sensor = %temp_sensor.gpio_info(),

@@ -1,46 +1,45 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Baseline Clean-Install Provisioning Script for Raspberry Pi Audio Server
+# Baseline Clean-Install Provisioning Script for Raspberry Pi 4 Audio Appliance
 # Target Architecture: aarch64 (Debian 13 Trixie / DietPi)
+#
+# Installs runtime dependencies only (--no-install-recommends); all binaries and
+# private stacks (Rust services, BlueZ, BlueALSA, CamillaDSP, MPD, upmpdcli,
+# LLVM-free Mesa) are cross-compiled on the host via scripts/ and deployed over SSH.
 # ==============================================================================
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Verify root privileges
 if [ "$(id -u)" -ne 0 ]; then
     echo "[ERROR] This installation script must be run as root (or via sudo)." >&2
     exit 1
 fi
 
 echo "================================================================================"
-echo " Starting Full Baseline Installation & Provisioning"
+echo " Starting Baseline Installation & Provisioning (Raspberry Pi 4)"
 echo " Source Directory: ${SCRIPT_DIR}"
 echo "================================================================================"
 
 # ------------------------------------------------------------------------------
-# 1. System Package Updates & Dependencies
+# 1. Runtime Package Dependencies (--no-install-recommends)
 # ------------------------------------------------------------------------------
-echo "==> [1/10] Installing system packages and build dependencies..."
+echo "==> [1/8] Installing runtime packages (--no-install-recommends)..."
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    cmake git build-essential autoconf automake libtool pkg-config \
-    device-tree-compiler \
-    alsa-utils libasound2-dev libasound2-plugins \
-    libbluetooth-dev bluez bluez-tools bluez-alsa-utils \
-    libglib2.0-dev libsbc-dev libdbus-1-dev \
-    libfreeaptx-dev libfdk-aac-dev libopus-dev libmp3lame-dev libmpg123-dev \
-    libspandsp-dev liblc3-dev systemd-dev \
-    libavformat61 libfaad2 mpc \
-    python3-pip python3-dbus python3-gi python3-pil python3-spidev python3-rpi.gpio python3-smbus2
-
-# Install pycamilladsp Python API client
-pip3 install --break-system-packages git+https://github.com/HEnquist/pycamilladsp.git
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    alsa-utils bluez \
+    libfaad2 libflac14 libjsoncpp26 liblc3-1 libmicrohttpd12t64 \
+    libmp3lame0 libmpg123-0t64 libogg0 libopus0 libsbc1 libsoxr0 \
+    libspandsp2t64 libvorbis0a mpc network-manager \
+    fonts-dejavu-core fonts-noto-core fonts-noto-extra fonts-symbola \
+    i2c-tools gpiod evtest \
+    libegl1 libegl-mesa0 libfontconfig1 libfreetype6 libgbm1 \
+    libgl1-mesa-dri libgles2 libinput10 libxkbcommon0
 
 # ------------------------------------------------------------------------------
 # 2. Kernel Modules Configuration
 # ------------------------------------------------------------------------------
-echo "==> [2/10] Configuring kernel modules (snd-aloop, i2c-dev)..."
+echo "==> [2/8] Configuring kernel modules (snd-aloop, i2c-dev)..."
 cp "${SCRIPT_DIR}/etc/modules-load.d/snd-aloop.conf" /etc/modules-load.d/
 cp "${SCRIPT_DIR}/etc/modules-load.d/i2c-dev.conf" /etc/modules-load.d/
 
@@ -50,13 +49,13 @@ modprobe i2c-dev || true
 # ------------------------------------------------------------------------------
 # 3. Boot Firmware Config
 # ------------------------------------------------------------------------------
-echo "==> [3/10] Installing boot firmware config..."
+echo "==> [3/8] Installing boot firmware config..."
 cp "${SCRIPT_DIR}/boot/firmware/config.txt" /boot/firmware/config.txt
 
 # ------------------------------------------------------------------------------
 # 4. ALSA Configuration & Sound Routing
 # ------------------------------------------------------------------------------
-echo "==> [4/10] Configuring ALSA routing and loopback definitions..."
+echo "==> [4/8] Configuring ALSA routing and loopback definitions..."
 cp "${SCRIPT_DIR}/etc/asound.conf" /etc/asound.conf
 if [ -f "${SCRIPT_DIR}/etc/modprobe.d/snd-aloop.conf" ]; then
     mkdir -p /etc/modprobe.d
@@ -68,96 +67,50 @@ if [ -f "${SCRIPT_DIR}/etc/alsa/20-bluealsa.conf" ]; then
 fi
 
 # ------------------------------------------------------------------------------
-# 5. CamillaDSP Installation (v5.0.0-beta.2)
+# 5. CamillaDSP Config & Service (binary via scripts/build_camilladsp_pi.sh)
 # ------------------------------------------------------------------------------
-echo "==> [5/10] Setting up CamillaDSP binary, configuration, and service..."
+echo "==> [5/8] Configuring CamillaDSP..."
 mkdir -p /etc/camilladsp /var/log/camilladsp /usr/local/bin
-
-if [ ! -f /usr/local/bin/camilladsp ] || ! /usr/local/bin/camilladsp --version 2>/dev/null | grep -q '5\.0\.0-beta\.2'; then
-    if [ -f /usr/local/bin/camilladsp ] && [ ! -f /usr/local/bin/camilladsp-4.1.3 ]; then
-        cp -a /usr/local/bin/camilladsp /usr/local/bin/camilladsp-4.1.3
-    fi
-    CAMILLADSP_SHA256="f8e8e0b1dee43083eb61ab3f05a43984b41415854dbd7616d890b5a57719ecee"
-    echo "Downloading CamillaDSP v5.0.0-beta.2 aarch64 release (or build from source via scripts/build_camilladsp_pi.sh)..."
-    wget -q https://github.com/HEnquist/camilladsp/releases/download/v5.0.0-beta.2/camilladsp-linux-aarch64.tar.gz -O /tmp/camilladsp.tar.gz
-    echo "${CAMILLADSP_SHA256}  /tmp/camilladsp.tar.gz" | sha256sum -c -
-    tar -xzf /tmp/camilladsp.tar.gz -C /usr/local/bin/
-    chmod +x /usr/local/bin/camilladsp
-    rm -f /tmp/camilladsp.tar.gz
-fi
-
 cp "${SCRIPT_DIR}/etc/camilladsp/crossover.yml" /etc/camilladsp/
 cp "${SCRIPT_DIR}/etc/systemd/system/camilladsp.service" /etc/systemd/system/
 
 # ------------------------------------------------------------------------------
-# 6. Build Sony LDAC Library from Source
+# 6. Bluetooth, Audio, Screen & UpMPD Configuration + Systemd Units
 # ------------------------------------------------------------------------------
-echo "==> [6/10] Building and installing ldacBT from source..."
-mkdir -p /usr/src
-if [ ! -f /usr/lib/aarch64-linux-gnu/libldacBT_enc.so ] && [ ! -f /usr/lib/libldacBT_enc.so ]; then
-    cd /usr/src
-    rm -rf ldacBT
-    git clone --recurse-submodules https://github.com/EHfive/ldacBT.git
-    cd ldacBT
-    mkdir -p build && cd build
-    cmake -DCMAKE_INSTALL_PREFIX=/usr -DLDAC_SOFT_FLOAT=OFF -DINSTALL_LIBDIR=/usr/lib/aarch64-linux-gnu ..
-    make -j"$(nproc)"
-    make install
-    ldconfig
-fi
-
-# ------------------------------------------------------------------------------
-# 7. BlueALSA — bootstrap only (private v5 stack is built separately)
-# ------------------------------------------------------------------------------
-# BlueZ precedent: this script only bootstraps the distro bluez-alsa-utils
-# (already installed in step 1) so audio works on a fresh image. The
-# authoritative, A53-tuned BlueALSA v5.0.0 stack (private binaries + codec
-# libraries under /usr/local, apt package removed) is built by the host-side
-# driver `scripts/build_bluealsa_pi.sh` against the pinned commits in
-# `scripts/codecs/versions.lock`. Run that after this baseline install to
-# replace the bootstrap with the private stack. Keeping the build in one
-# place avoids two divergent recipes (this file previously built v4.3.1).
-echo "==> [7/10] BlueALSA bootstrap (distro package); private v5 via scripts/build_bluealsa_pi.sh"
-
-# BlueALSA runtime state path (survives the later private install)
-mkdir -p /var/lib/bluealsa
-mkdir -p /usr/var/lib
+echo "==> [6/8] Configuring Bluetooth, D-Bus policies, and systemd units..."
+mkdir -p /var/lib/bluealsa /usr/var/lib
 ln -sfn /var/lib/bluealsa /usr/var/lib/bluealsa
 chmod 700 /var/lib/bluealsa
 
-# ------------------------------------------------------------------------------
-# 8. Bluetooth Configuration & Services
-# ------------------------------------------------------------------------------
-echo "==> [8/10] Configuring Bluetooth stack..."
 cp "${SCRIPT_DIR}/etc/bluetooth/main.conf" /etc/bluetooth/
+mkdir -p /etc/systemd/system/bluetooth.service.d
+cp "${SCRIPT_DIR}/etc/systemd/system/bluetooth.service.d/override.conf" /etc/systemd/system/bluetooth.service.d/
 
 cp "${SCRIPT_DIR}/etc/systemd/system/bluealsa.service" /etc/systemd/system/
 cp "${SCRIPT_DIR}/etc/systemd/system/bluealsa-aplay.service" /etc/systemd/system/
+cp "${SCRIPT_DIR}/etc/systemd/system/bt-manager.service" /etc/systemd/system/
+cp "${SCRIPT_DIR}/etc/systemd/system/audio-manager.service" /etc/systemd/system/
+cp "${SCRIPT_DIR}/etc/systemd/system/screen-manager.service" /etc/systemd/system/
+mkdir -p /etc/systemd/system/screen-manager.service.d
+cp "${SCRIPT_DIR}/etc/systemd/system/screen-manager.service.d/mesa-vc4.conf" /etc/systemd/system/screen-manager.service.d/
+
+mkdir -p /etc/speaker
+cp "${SCRIPT_DIR}/etc/speaker/stations.toml" /etc/speaker/
+
+cp "${SCRIPT_DIR}/etc/upmpdcli.conf" /etc/upmpdcli.conf
+cp "${SCRIPT_DIR}/etc/systemd/system/upmpdcli.service" /etc/systemd/system/
+if ! id -u upmpdcli >/dev/null 2>&1; then
+    useradd --system --home-dir /nonexistent --groups audio --shell /usr/sbin/nologin upmpdcli
+fi
 
 mkdir -p /etc/dbus-1/system.d
 cp "${SCRIPT_DIR}/etc/dbus-1/system.d/"*.conf /etc/dbus-1/system.d/
 systemctl reload dbus || true
 
 # ------------------------------------------------------------------------------
-# 9. Enable & Activate Services
+# 7. MPD Config, Playlists & System Service (binary via scripts/build_mpd_pi.sh)
 # ------------------------------------------------------------------------------
-echo "==> [9/9] Reloading systemd daemons and enabling audio services..."
-systemctl daemon-reload
-
-systemctl enable bluetooth.service
-systemctl enable bluealsa.service
-systemctl enable bluealsa-aplay.service
-systemctl enable camilladsp.service
-
-systemctl restart bluetooth.service || true
-systemctl restart bluealsa.service || true
-systemctl restart camilladsp.service || true
-systemctl restart bluealsa-aplay.service || true
-
-# ------------------------------------------------------------------------------
-# 11. MPD System Service & Streaming Config (binary built via scripts/build_mpd_pi.sh)
-# ------------------------------------------------------------------------------
-echo "==> [11/11] Configuring MPD system service & streaming config..."
+echo "==> [7/8] Configuring MPD system service & streaming config..."
 if ! id -u mpd >/dev/null 2>&1; then
     useradd --system --home-dir /var/lib/mpd --groups audio --shell /usr/sbin/nologin mpd
 fi
@@ -165,14 +118,36 @@ if ! id -nG mpd | grep -qw audio; then
     usermod -aG audio mpd
 fi
 install -d -o mpd -g audio -m 755 /var/lib/mpd /var/lib/mpd/playlists
+install -Dm644 -o mpd -g audio "${SCRIPT_DIR}/var/lib/mpd/playlists/stream_art_test.m3u" /var/lib/mpd/playlists/stream_art_test.m3u
 install -Dm644 "${SCRIPT_DIR}/etc/mpd.conf" /etc/mpd.conf
 install -Dm644 "${SCRIPT_DIR}/etc/systemd/system/mpd.service" /etc/systemd/system/mpd.service
+
+# ------------------------------------------------------------------------------
+# 8. Enable & Activate Services (when binaries are deployed)
+# ------------------------------------------------------------------------------
+echo "==> [8/8] Reloading systemd daemons and enabling installed services..."
 systemctl daemon-reload
-if [ -x /usr/local/bin/mpd ]; then
-    systemctl enable --now mpd.service || true
-fi
+systemctl enable bluetooth.service
+systemctl restart bluetooth.service || true
+
+for svc_bin in \
+    "camilladsp:/usr/local/bin/camilladsp" \
+    "bluealsa:/usr/local/bin/bluealsad" \
+    "bluealsa-aplay:/usr/local/bin/bluealsa-aplay" \
+    "bt-manager:/usr/local/bin/bt-manager" \
+    "audio-manager:/usr/local/bin/audio-manager" \
+    "mpd:/usr/local/bin/mpd" \
+    "upmpdcli:/usr/local/bin/upmpdcli" \
+    "screen-manager:/usr/local/bin/screen-manager"
+do
+    svc="${svc_bin%%:*}"
+    bin="${svc_bin#*:}"
+    if [ -x "${bin}" ]; then
+        systemctl enable --now "${svc}.service" || true
+    fi
+done
 
 echo "================================================================================"
-echo " [SUCCESS] Baseline installation and provisioning completed successfully!"
-echo " A reboot is recommended to apply device tree overlays and boot parameters."
+echo " [SUCCESS] Baseline provisioning completed!"
+echo " Next: deploy host cross-compiled binaries via scripts/ and reboot."
 echo "================================================================================"

@@ -541,7 +541,7 @@ PKGS_CSV="$2"
 # python3-pip is required; python3 itself is a runtime dependency of the plugin
 if ! command -v pip3 >/dev/null 2>&1; then
   apt-get update
-  DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 python3-pip
 fi
 
 if [[ -n "${PKGS_CSV}" ]]; then
@@ -851,7 +851,7 @@ trap 'exit 1' HUP INT TERM
 
 # 1. Install missing runtime shared libraries (libmicrohttpd, jsoncpp, libmpdclient, libcurl, expat)
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y \
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
   libmicrohttpd12t64 libjsoncpp26 libmpdclient2t64 libcurl4t64 libexpat1
 
 # 2. Install private libraries (libupnpp, libnpupnp) to /usr/local/lib

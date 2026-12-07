@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# deploy_binaries.sh - Deploy release-built binaries to the Raspberry Pi 3.
+# deploy_binaries.sh - Deploy release-built binaries to the Raspberry Pi 4.
 #
 # Copies binaries built for aarch64-unknown-linux-gnu from the local release
 # build output to /usr/local/bin on the target host (resolved from PI_IP),

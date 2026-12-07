@@ -124,7 +124,7 @@ void main() {
 
     float grad_t = clamp((R_OUTER - radial) / MAX_BAR_LEN, 0.0, 1.0);
     vec3 rgb = sample_gradient(grad_t);
-    frag_color = vec4(rgb * alpha, alpha);
+    frag_color = vec4(rgb, alpha);
 }
 ";
 
@@ -198,6 +198,22 @@ impl RadialGpuShared {
         self.dirty = true;
         Some(images[self.target_slot].clone())
     }
+
+    /// Seeds synthetic ping-pong images for host tests without an OpenGL context.
+    #[cfg(feature = "test-util")]
+    pub fn set_test_slot_images(&mut self, images: [slint::Image; 2]) {
+        self.slot_images = Some(images);
+        self.failed = false;
+    }
+
+    /// Reads and clears the pending dirty frame state (test helper).
+    #[cfg(feature = "test-util")]
+    pub fn take_dirty_for_test(&mut self) -> Option<(usize, [f32; ERB_BAND_COUNT], RadialPalette)> {
+        self.dirty.then(|| {
+            self.dirty = false;
+            (self.target_slot, self.bars, self.palette)
+        })
+    }
 }
 
 struct GlRadialResources {
@@ -217,19 +233,47 @@ impl GlRadialResources {
     fn init(gl: glow::Context) -> Result<(Self, [slint::Image; 2]), String> {
         // SAFETY: Called inside Slint's RenderingSetup with a current OpenGL ES context.
         unsafe {
-            let program = compile_program(&gl, VERTEX_SHADER_SRC, FRAGMENT_SHADER_SRC)?;
-            let vao = gl
-                .create_vertex_array()
-                .map_err(|e| format!("create_vertex_array failed: {e}"))?;
-
             let prev_tex = gl.get_parameter_i32(glow::TEXTURE_BINDING_2D);
             let prev_fbo = gl.get_parameter_i32(glow::FRAMEBUFFER_BINDING);
+            let prev_unpack = gl.get_parameter_i32(glow::PIXEL_UNPACK_BUFFER_BINDING);
+            gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
 
-            let tex0 = create_rgba8_texture(&gl)?;
-            let tex1 = create_rgba8_texture(&gl)?;
-            let fbo0 = create_fbo_for_texture(&gl, tex0)?;
-            let fbo1 = create_fbo_for_texture(&gl, tex1)?;
+            let mut program = None;
+            let mut vao = None;
+            let mut textures = Vec::with_capacity(2);
+            let mut fbos = Vec::with_capacity(2);
 
+            let res = (|| -> Result<([slint::Image; 2],), String> {
+                program = Some(compile_program(
+                    &gl,
+                    VERTEX_SHADER_SRC,
+                    FRAGMENT_SHADER_SRC,
+                )?);
+                vao = Some(
+                    gl.create_vertex_array()
+                        .map_err(|e| format!("create_vertex_array failed: {e}"))?,
+                );
+                let size = [RADIAL_GPU_SIZE, RADIAL_GPU_SIZE].into();
+                for _ in 0..2 {
+                    let tex = create_rgba8_texture(&gl)?;
+                    textures.push(tex);
+                    fbos.push(create_fbo_for_texture(&gl, tex)?);
+                }
+                let images = [
+                    BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(textures[0].0, size)
+                        .origin(BorrowedOpenGLTextureOrigin::TopLeft)
+                        .build(),
+                    BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(textures[1].0, size)
+                        .origin(BorrowedOpenGLTextureOrigin::TopLeft)
+                        .build(),
+                ];
+                Ok((images,))
+            })();
+
+            gl.bind_buffer(
+                glow::PIXEL_UNPACK_BUFFER,
+                NonZeroU32::new(prev_unpack.cast_unsigned()).map(glow::NativeBuffer),
+            );
             gl.bind_texture(
                 glow::TEXTURE_2D,
                 NonZeroU32::new(prev_tex.cast_unsigned()).map(glow::NativeTexture),
@@ -239,14 +283,29 @@ impl GlRadialResources {
                 NonZeroU32::new(prev_fbo.cast_unsigned()).map(glow::NativeFramebuffer),
             );
 
-            let size = [RADIAL_GPU_SIZE, RADIAL_GPU_SIZE].into();
-            let img0 = BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(tex0.0, size)
-                .origin(BorrowedOpenGLTextureOrigin::BottomLeft)
-                .build();
-            let img1 = BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(tex1.0, size)
-                .origin(BorrowedOpenGLTextureOrigin::BottomLeft)
-                .build();
+            let (images,) = match res {
+                Ok(v) => v,
+                Err(err) => {
+                    for f in fbos {
+                        gl.delete_framebuffer(f);
+                    }
+                    for t in textures {
+                        gl.delete_texture(t);
+                    }
+                    if let Some(v) = vao {
+                        gl.delete_vertex_array(v);
+                    }
+                    if let Some(p) = program {
+                        gl.delete_program(p);
+                    }
+                    return Err(err);
+                }
+            };
 
+            let program = program.expect("program initialized");
+            let vao = vao.expect("vao initialized");
+            let fbos = [fbos[0], fbos[1]];
+            let textures = [textures[0], textures[1]];
             let u_bars = gl.get_uniform_location(program, "u_bars");
             let u_base = gl.get_uniform_location(program, "u_base");
             let u_mid = gl.get_uniform_location(program, "u_mid");
@@ -258,15 +317,15 @@ impl GlRadialResources {
                     gl,
                     program,
                     vao,
-                    fbos: [fbo0, fbo1],
-                    textures: [tex0, tex1],
+                    fbos,
+                    textures,
                     u_bars,
                     u_base,
                     u_mid,
                     u_high,
                     u_tip,
                 },
-                [img0, img1],
+                images,
             ))
         }
     }
@@ -281,6 +340,8 @@ impl GlRadialResources {
             let prev_vao = gl.get_parameter_i32(glow::VERTEX_ARRAY_BINDING);
             let mut prev_viewport = [0i32; 4];
             gl.get_parameter_i32_slice(glow::VIEWPORT, &mut prev_viewport);
+            let mut prev_mask = [0i32; 4];
+            gl.get_parameter_i32_slice(glow::COLOR_WRITEMASK, &mut prev_mask);
             let was_blend = gl.is_enabled(glow::BLEND);
             let was_scissor = gl.is_enabled(glow::SCISSOR_TEST);
             let was_depth = gl.is_enabled(glow::DEPTH_TEST);
@@ -288,6 +349,7 @@ impl GlRadialResources {
 
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbos[slot]));
             gl.viewport(0, 0, RADIAL_GPU_SIZE_I32, RADIAL_GPU_SIZE_I32);
+            gl.color_mask(true, true, true, true);
             gl.disable(glow::BLEND);
             gl.disable(glow::SCISSOR_TEST);
             gl.disable(glow::DEPTH_TEST);
@@ -319,6 +381,12 @@ impl GlRadialResources {
                 prev_viewport[2],
                 prev_viewport[3],
             );
+            gl.color_mask(
+                prev_mask[0] != 0,
+                prev_mask[1] != 0,
+                prev_mask[2] != 0,
+                prev_mask[3] != 0,
+            );
             restore_cap(gl, glow::BLEND, was_blend);
             restore_cap(gl, glow::SCISSOR_TEST, was_scissor);
             restore_cap(gl, glow::DEPTH_TEST, was_depth);
@@ -341,6 +409,94 @@ impl GlRadialResources {
     }
 }
 
+fn handle_notifier_event(
+    state: &RenderingState,
+    graphics_api: &GraphicsAPI<'_>,
+    shared_ref: &Rc<RefCell<RadialGpuShared>>,
+    gpu_res: &mut Option<GlRadialResources>,
+) {
+    match state {
+        RenderingState::RenderingSetup => {
+            let GraphicsAPI::NativeOpenGL { get_proc_address } = graphics_api else {
+                return;
+            };
+            // SAFETY: `get_proc_address` is provided by Slint's active OpenGL context.
+            let gl = unsafe { glow::Context::from_loader_function_cstr(get_proc_address) };
+            match GlRadialResources::init(gl) {
+                Ok((resources, images)) => {
+                    let (bars, palette, slot) = {
+                        let mut st = shared_ref.borrow_mut();
+                        st.slot_images = Some(images);
+                        st.dirty = false;
+                        st.failed = false;
+                        (st.bars, st.palette, st.target_slot)
+                    };
+                    resources.render_slot(slot, &bars, &palette);
+                    *gpu_res = Some(resources);
+                    tracing::info!(
+                        size = RADIAL_GPU_SIZE,
+                        "Radial FFT GLES 3.1 FBO renderer initialized"
+                    );
+                }
+                Err(err) => {
+                    shared_ref.borrow_mut().failed = true;
+                    tracing::warn!(
+                        error = %err,
+                        "Radial FFT GPU shader init failed; using CPU fallback"
+                    );
+                }
+            }
+        }
+        RenderingState::BeforeRendering => {
+            let Some(resources) = gpu_res.as_ref() else {
+                return;
+            };
+            let pending = {
+                let mut st = shared_ref.borrow_mut();
+                st.dirty.then(|| {
+                    st.dirty = false;
+                    (st.target_slot, st.bars, st.palette)
+                })
+            };
+            if let Some((slot, bars, palette)) = pending {
+                resources.render_slot(slot, &bars, &palette);
+            }
+        }
+        RenderingState::RenderingTeardown => {
+            if let Some(resources) = gpu_res.take() {
+                resources.teardown();
+            }
+            let mut st = shared_ref.borrow_mut();
+            st.slot_images = None;
+            st.dirty = false;
+        }
+        _ => {}
+    }
+}
+
+/// Exercises `RenderingSetup` → `BeforeRendering` → `RenderingTeardown` against a caller-provided
+/// OpenGL context (test helper).
+#[cfg(feature = "test-util")]
+pub fn exercise_gpu_notifier_with_proc_addr(
+    shared: &Rc<RefCell<RadialGpuShared>>,
+    get_proc_address: &dyn Fn(&core::ffi::CStr) -> *const core::ffi::c_void,
+) {
+    let mut gpu_res = None;
+    let api = GraphicsAPI::NativeOpenGL { get_proc_address };
+    handle_notifier_event(&RenderingState::RenderingSetup, &api, shared, &mut gpu_res);
+    let _ = shared
+        .borrow_mut()
+        .queue_frame(&[0.5; ERB_BAND_COUNT], RadialPalette::default());
+    handle_notifier_event(&RenderingState::BeforeRendering, &api, shared, &mut gpu_res);
+    handle_notifier_event(&RenderingState::BeforeRendering, &api, shared, &mut gpu_res);
+    handle_notifier_event(
+        &RenderingState::RenderingTeardown,
+        &api,
+        shared,
+        &mut gpu_res,
+    );
+}
+
 /// Attaches the GLES 3.1 rendering notifier to `window`.
 ///
 /// On non-OpenGL backends (e.g. test software renderer), `set_rendering_notifier` returns
@@ -351,62 +507,8 @@ pub fn attach_radial_gpu_notifier(window: &MainWindow, shared: &Rc<RefCell<Radia
 
     let res = window
         .window()
-        .set_rendering_notifier(move |state, graphics_api| match state {
-            RenderingState::RenderingSetup => {
-                let GraphicsAPI::NativeOpenGL { get_proc_address } = graphics_api else {
-                    return;
-                };
-                // SAFETY: `get_proc_address` is provided by Slint's active OpenGL context.
-                let gl = unsafe { glow::Context::from_loader_function_cstr(get_proc_address) };
-                match GlRadialResources::init(gl) {
-                    Ok((resources, images)) => {
-                        let (bars, palette, slot) = {
-                            let mut st = shared_ref.borrow_mut();
-                            st.slot_images = Some(images);
-                            st.dirty = false;
-                            st.failed = false;
-                            (st.bars, st.palette, st.target_slot)
-                        };
-                        resources.render_slot(slot, &bars, &palette);
-                        gpu_res = Some(resources);
-                        tracing::info!(
-                            size = RADIAL_GPU_SIZE,
-                            "Radial FFT GLES 3.1 FBO renderer initialized"
-                        );
-                    }
-                    Err(err) => {
-                        shared_ref.borrow_mut().failed = true;
-                        tracing::warn!(
-                            error = %err,
-                            "Radial FFT GPU shader init failed; using CPU fallback"
-                        );
-                    }
-                }
-            }
-            RenderingState::BeforeRendering => {
-                let Some(resources) = gpu_res.as_ref() else {
-                    return;
-                };
-                let pending = {
-                    let mut st = shared_ref.borrow_mut();
-                    st.dirty.then(|| {
-                        st.dirty = false;
-                        (st.target_slot, st.bars, st.palette)
-                    })
-                };
-                if let Some((slot, bars, palette)) = pending {
-                    resources.render_slot(slot, &bars, &palette);
-                }
-            }
-            RenderingState::RenderingTeardown => {
-                if let Some(resources) = gpu_res.take() {
-                    resources.teardown();
-                }
-                let mut st = shared_ref.borrow_mut();
-                st.slot_images = None;
-                st.dirty = false;
-            }
-            _ => {}
+        .set_rendering_notifier(move |state, graphics_api| {
+            handle_notifier_event(&state, graphics_api, &shared_ref, &mut gpu_res);
         });
 
     if let Err(err) = res {

@@ -10,7 +10,7 @@ This repository folder (`baseline/`) contains a complete, verified snapshot of a
 baseline/
 ├── README.md                      # Comprehensive baseline documentation & guide
 ├── install.sh                     # Automated end-to-end clean installation & provisioning script
-├── verify.sh                      # Automated 25-point audit & validation test suite
+├── verify.sh                      # Automated 40-point audit & validation test suite
 ├── boot/
 │   └── firmware/
 │       └── config.txt             # Boot firmware configuration (/boot/firmware/config.txt)
@@ -28,21 +28,27 @@ baseline/
 │   │   ├── snd-aloop.conf         # Autoload ALSA virtual loopback driver
 │   │   └── i2c-dev.conf           # Autoload I2C device nodes
 │   ├── dbus-1/system.d/
+│   │   ├── org.speaker.AudioManager.conf # D-Bus policy for audio-manager
 │   │   ├── org.speaker.Bluetooth.conf # D-Bus policy for active-source arbiter (bt-manager)
 │   │   └── org.speaker.CoverArt.conf  # D-Bus policy for BIP cover-art service (bt-manager)
 │   ├── mpd.conf                   # Streaming & internet-radio MPD v0.25 config (ALSA src_mpd, mixer_type=null)
+│   ├── upmpdcli.conf              # UPnP / OpenHome renderer & radio media server config
 │   ├── speaker/
 │   │   └── stations.toml          # Curated station logo manifest (234 rules from moOde cfg_radio -> /var/lib/speaker/station-logos/)
 │   └── systemd/
 │       └── system/
+│           ├── audio-manager.service  # Hardware volume/mute owner service
 │           ├── camilladsp.service     # CamillaDSP 5.0 engine daemon (-w wait mode, WS on 127.0.0.1:1234)
 │           ├── bluealsa.service       # BlueALSA high-res A2DP audio sink daemon
-│           ├── bluealsa-aplay.service # Forwarder feeding BlueALSA audio into ALSA default (-S --volume=none --single-audio)
+│           ├── bluealsa-aplay.service # Forwarder feeding BlueALSA audio into ALSA src_bluetooth (-S --volume=none --single-audio)
+│           ├── bluetooth.service.d/
+│           │   └── override.conf      # BlueZ --experimental drop-in
 │           ├── bt-manager.service     # Bluetooth Manager & Cover Art service
 │           ├── mpd.service            # Music Player Daemon v0.25 system service (/usr/local/bin/mpd)
 │           ├── screen-manager.service # Touchscreen Appliance Console & Screen Manager service
-│           └── screen-manager.service.d/
-│               └── mesa-vc4.conf      # Private LLVM-free vc4+v3d Mesa + glibc arena tuning
+│           ├── screen-manager.service.d/
+│           │   └── mesa-vc4.conf      # Private LLVM-free vc4+v3d Mesa + glibc arena tuning
+│           └── upmpdcli.service       # UPnP Media Renderer front-end to MPD
 ├── patches/
 │   ├── bluez-5.88-mediaplayer-refresh-track.patch
 │   └── bluez-5.88-track-duration.patch
@@ -81,14 +87,15 @@ Once rebooted, run the included audit script:
 cd /root/baseline
 ./verify.sh
 ```
-This performs an automated 25-point check across:
-- Kernel modules (`snd-aloop`, `i2c-dev`, `snd_soc_ma120x0p`)
-- Systemd services (`bluetooth`, `bt-manager`, `bluealsa`, `bluealsa-aplay`, `camilladsp`, and `mpd` when `/usr/local/bin/mpd` is installed)
-- Listening ports (`1234` for DSP WebSocket, `22` for SSH, and `6600` for MPD when `/usr/local/bin/mpd` is installed)
-- ALSA sound cards (Card 0 Loopback, Card 1 MA12070P Amp)
-- Hardware sensors (I2C address 0x20 amp, 0x23 BH1750 light sensor, 1-Wire DS18B20)
-- Display & Touch (`/dev/fb0`, `raspberrypi-ts` on `/dev/input/event0`)
-- Diagnostic scripts in `/root/`
+This performs an automated 40-point check across:
+- Kernel modules (`snd-aloop`, `i2c-dev`)
+- Systemd services (`bluetooth`, `bt-manager`, `bluealsa`, `bluealsa-aplay`, `camilladsp`, `audio-manager`, `mpd`, `upmpdcli`, `screen-manager`)
+- Listening ports (`1234` for DSP WebSocket, `6600` for MPD, `22` for SSH)
+- ALSA sound cards (`Loopback`, `sndrpihifiberry`)
+- Hardware sensors (I2C address `0x20` amp, `0x23` BH1750 light sensor, 1-Wire DS18B20)
+- Display & Touch (`/dev/fb0`, `raspberrypi-ts|ft5x06`, backlight `rpi_backlight|10-0045`)
+- Diagnostic CLI binaries in `/usr/local/bin/` (`amp-info`, `bt-info`, `dsp-info`, `encoder-read`, `light-read`, `temp-read`)
+- LLVM-free Mesa (`vc4+v3d`) in `/usr/local/lib/mesa-vc4`, `mesa-vc4.conf`, and `screen-manager` free of `libLLVM`
 
 ---
 
@@ -126,7 +133,7 @@ This performs an automated 25-point check across:
   [bluealsa.service (v5.0.0)]
          │
          ▼
-  [bluealsa-aplay.service -S -D default --volume=none --single-audio]
+  [bluealsa-aplay.service -S -D src_bluetooth --volume=none --single-audio]
          │  (100% bit-perfect PCM at native rate; bt-manager -> audio-manager D-Bus volume)
          ▼
   [ALSA Loopback Card 0: plug -> hw:Loopback,0,0 (pcm_notify=1, 44.1-192 kHz)]

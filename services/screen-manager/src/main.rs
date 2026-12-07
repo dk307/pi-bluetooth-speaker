@@ -1,4 +1,4 @@
-//! Touchscreen Appliance Console & Screen Manager service for Raspberry Pi 3.
+//! Touchscreen Appliance Console & Screen Manager service for Raspberry Pi 4.
 //!
 //! The executable binary target is named `screen-manager` in `Cargo.toml`
 //! (`[[bin]] name = "screen-manager"`), matching the `DietPi` systemd unit

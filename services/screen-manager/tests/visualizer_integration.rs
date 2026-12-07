@@ -428,8 +428,138 @@ fn radial_gpu_spoke_band_mapping_matches_butterfly_symmetry() {
 
     let mut gpu = RadialGpuShared::new();
     assert!(!gpu.is_ready());
+    assert!(gpu.take_dirty_for_test().is_none());
     assert!(
         gpu.queue_frame(&[0.5; ERB_BAND_COUNT], RadialPalette::default())
             .is_none()
     );
+
+    let mut b0 = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(1, 1);
+    b0.make_mut_slice()[0] = slint::Rgba8Pixel {
+        r: 1,
+        g: 2,
+        b: 3,
+        a: 255,
+    };
+    let mut b1 = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(1, 1);
+    b1.make_mut_slice()[0] = slint::Rgba8Pixel {
+        r: 4,
+        g: 5,
+        b: 6,
+        a: 255,
+    };
+    gpu.set_test_slot_images([slint::Image::from_rgba8(b0), slint::Image::from_rgba8(b1)]);
+    assert!(gpu.is_ready());
+
+    let palette = RadialPalette {
+        base: [10, 20, 30],
+        mid: [40, 50, 60],
+        high: [70, 80, 90],
+        tip: [100, 110, 120],
+    };
+    let img_a = gpu
+        .queue_frame(&[0.25; ERB_BAND_COUNT], palette)
+        .expect("slot 1 queued");
+    let (slot_a, bars_a, pal_a) = gpu.take_dirty_for_test().expect("dirty after queue");
+    assert_eq!(slot_a, 1);
+    assert!((bars_a[0] - 0.25).abs() < 1e-6);
+    assert_eq!(pal_a, palette);
+    assert!(gpu.take_dirty_for_test().is_none());
+
+    let img_b = gpu
+        .queue_frame(&[0.75; ERB_BAND_COUNT], palette)
+        .expect("slot 0 queued");
+    assert_ne!(img_a, img_b);
+    let (slot_b, _, _) = gpu.take_dirty_for_test().expect("dirty after second queue");
+    assert_eq!(slot_b, 0);
+}
+
+#[test]
+fn radial_gpu_shader_and_fbo_lifecycle_via_surfaceless_egl() {
+    use core::ffi::{CStr, c_void};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    type GetPlatformDisplay = unsafe extern "C" fn(u32, *mut c_void, *const isize) -> *mut c_void;
+    type InitFn = unsafe extern "C" fn(*mut c_void, *mut i32, *mut i32) -> u32;
+    type BindApiFn = unsafe extern "C" fn(u32) -> u32;
+    type ChooseCfgFn =
+        unsafe extern "C" fn(*mut c_void, *const i32, *mut *mut c_void, i32, *mut i32) -> u32;
+    type CreateCtxFn =
+        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *const i32) -> *mut c_void;
+    type MakeCurFn =
+        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> u32;
+    type GetProcFn = unsafe extern "C" fn(*const i8) -> *const c_void;
+    type TerminateFn = unsafe extern "C" fn(*mut c_void) -> u32;
+
+    // SAFETY: Loads system Mesa EGL/GLESv2 only for this surfaceless GLES 3.1 test.
+    unsafe {
+        let egl_lib = libc::dlopen(c"libEGL.so.1".as_ptr(), libc::RTLD_NOW);
+        let gles_lib = libc::dlopen(c"libGLESv2.so.2".as_ptr(), libc::RTLD_NOW);
+        if egl_lib.is_null() || gles_lib.is_null() {
+            return;
+        }
+
+        let sym =
+            |lib: *mut c_void, name: &CStr| -> *mut c_void { libc::dlsym(lib, name.as_ptr()) };
+        let egl_get_platform_display: GetPlatformDisplay =
+            core::mem::transmute(sym(egl_lib, c"eglGetPlatformDisplay"));
+        let egl_initialize: InitFn = core::mem::transmute(sym(egl_lib, c"eglInitialize"));
+        let egl_bind_api: BindApiFn = core::mem::transmute(sym(egl_lib, c"eglBindAPI"));
+        let egl_choose_config: ChooseCfgFn = core::mem::transmute(sym(egl_lib, c"eglChooseConfig"));
+        let egl_create_context: CreateCtxFn =
+            core::mem::transmute(sym(egl_lib, c"eglCreateContext"));
+        let egl_make_current: MakeCurFn = core::mem::transmute(sym(egl_lib, c"eglMakeCurrent"));
+        let egl_get_proc: GetProcFn = core::mem::transmute(sym(egl_lib, c"eglGetProcAddress"));
+        let egl_terminate: TerminateFn = core::mem::transmute(sym(egl_lib, c"eglTerminate"));
+
+        let dpy = egl_get_platform_display(0x31DD, core::ptr::null_mut(), core::ptr::null());
+        if dpy.is_null() {
+            return;
+        }
+        let (mut maj, mut min) = (0, 0);
+        if egl_initialize(dpy, &raw mut maj, &raw mut min) == 0 {
+            return;
+        }
+        egl_bind_api(0x30A0);
+        let cfg_attribs = [0x3040, 0x40, 0x3033, 0x01, 0x3038];
+        let mut cfg = core::ptr::null_mut();
+        let mut num = 0;
+        if egl_choose_config(dpy, cfg_attribs.as_ptr(), &raw mut cfg, 1, &raw mut num) == 0
+            || num == 0
+        {
+            egl_terminate(dpy);
+            return;
+        }
+        let ctx_attribs = [0x3098, 3, 0x3038];
+        let ctx = egl_create_context(dpy, cfg, core::ptr::null_mut(), ctx_attribs.as_ptr());
+        if ctx.is_null()
+            || egl_make_current(dpy, core::ptr::null_mut(), core::ptr::null_mut(), ctx) == 0
+        {
+            egl_terminate(dpy);
+            return;
+        }
+
+        let shared = Rc::new(RefCell::new(
+            screen_manager::visualizer::RadialGpuShared::new(),
+        ));
+        screen_manager::visualizer::radial_gpu::exercise_gpu_notifier_with_proc_addr(
+            &shared,
+            &|name: &CStr| {
+                let p = libc::dlsym(gles_lib, name.as_ptr());
+                if p.is_null() {
+                    egl_get_proc(name.as_ptr())
+                } else {
+                    p
+                }
+            },
+        );
+        egl_make_current(
+            dpy,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        egl_terminate(dpy);
+    }
 }

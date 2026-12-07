@@ -231,13 +231,24 @@ do_deploy() {
     tar -cf - bin lib etc share
   ) | ssh "${REMOTE_HOST}" '
     set -euo pipefail
+    restart_services() {
+      systemctl start bluealsa.service || true
+      systemctl start bt-manager.service || true
+      systemctl start bluealsa-aplay.service || true
+    }
+    trap restart_services EXIT
     tar -C /usr/local -xf -
+    if [[ -f /usr/local/etc/dbus-1/system.d/org.bluealsa.conf ]]; then
+      mkdir -p /etc/dbus-1/system.d
+      cp -a /usr/local/etc/dbus-1/system.d/org.bluealsa.conf /etc/dbus-1/system.d/org.bluealsa.conf
+      systemctl reload dbus || true
+    fi
+    mkdir -p /usr/lib/aarch64-linux-gnu/alsa-lib
     ln -sfn /usr/local/lib/alsa-lib/libasound_module_pcm_bluealsa.so /usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_bluealsa.so
     ln -sfn /usr/local/lib/alsa-lib/libasound_module_ctl_bluealsa.so /usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_ctl_bluealsa.so
     ldconfig
-    systemctl start bluealsa.service
-    systemctl start bt-manager.service || true
-    systemctl start bluealsa-aplay.service
+    trap - EXIT
+    restart_services
   '
   log "OK: BlueALSA deployed and services restarted."
 }
