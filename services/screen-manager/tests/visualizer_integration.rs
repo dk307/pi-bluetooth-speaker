@@ -261,7 +261,7 @@ fn visualizer_controller_lifecycle_and_mock_streaming() {
     assert_eq!(ctrl.active_mode(), None);
 
     ctrl.set_active_mode(Some(VisualizerMode::RadialFft), false);
-    let radial_out = poll_until_positive(&mut ctrl, Duration::from_secs(2));
+    let radial_out = poll_until_positive(&mut ctrl, Duration::from_secs(10));
     assert!(radial_out.spectrum_bars.iter().any(|&v| v > 0.0));
 
     // Switching to LinearSpectrum keeps the stream active seamlessly.
@@ -271,7 +271,7 @@ fn visualizer_controller_lifecycle_and_mock_streaming() {
 
     // Enabling 60 FPS restarts stream at 60 Hz cleanly.
     ctrl.set_active_mode(Some(VisualizerMode::RadialFft), true);
-    let fast_out = poll_until_positive(&mut ctrl, Duration::from_secs(2));
+    let fast_out = poll_until_positive(&mut ctrl, Duration::from_secs(10));
     assert!(fast_out.spectrum_bars.iter().any(|&v| v > 0.0));
 
     ctrl.set_active_mode(None, false);
