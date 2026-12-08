@@ -7,7 +7,7 @@
 > 2. **Volume ownership:** `audio-manager` is the sole amplifier volume owner; bidirectional MPD ↔ `audio-manager` volume sync (`mpd_volume_sync.rs`, gated on `ActiveSource == "rmpd"`, the retained internal `SourceId` for MPD) and `bt-manager`'s `ActiveSource`-gated volume sync are both active.
 > 3. **Reboot persistence:** `last_source`, `pinned_source`, and `auto_switch_policy` are persisted atomically to `/var/lib/speaker/source-state.json` and restored on boot.
 
-## 0. Verified Loopback & Switching Mechanics (Pi 4 `192.168.2.179`)
+## 0. Verified Loopback & Switching Mechanics (Pi 4)
 
 All checks ran non-destructively and restored original Pi state (`hw:Loopback,1,0`, `48000 Hz`, `Paused`):
 

@@ -1,7 +1,7 @@
 # Raspberry Pi Audio Bluetooth Server & DSP Sink — System & Services Report
 
 **Generated:** October 20, 2026  
-**Host IP:** `192.168.2.179`  
+**Host IP:** See [`PI_IP`](../PI_IP)  
 **Hostname:** `DietPi`  
 **Purpose:** Dedicated Headless Bluetooth Audio Sink with Active DSP Crossover Engine, Hardware I2S Amplifier, Freenove 4.3" DSI Touchscreen, and Custom GPIO Peripherals (Encoder, Fan, Light & Temperature Sensors)
 
@@ -25,7 +25,7 @@ The system features:
 | :--- | :--- |
 | **Model** | Raspberry Pi 4 Model B |
 | **OS** | Debian GNU/Linux 13 (trixie) (DietPi `arm64`) |
-| **Primary Network** | `192.168.2.179` |
+| **Primary Network** | Configured via NetworkManager (see [`PI_IP`](../PI_IP)) |
 
 ---
 
@@ -432,19 +432,19 @@ The mapping is **perceptually curved, not linear**: the amp's declared dB range 
 #### 7.6.5. Volume Sync Verification Commands
 ```bash
 # Transport volume + State (10..127; healthy phone-initiated sync tracks this)
-ssh root@192.168.2.179 "busctl get-property org.bluez /org/bluez/hci0/dev_30_E0_44_67_38_A2/fd0 org.bluez.MediaTransport1 State Volume"
+ssh root@$(cat PI_IP) "busctl get-property org.bluez /org/bluez/hci0/dev_30_E0_44_67_38_A2/fd0 org.bluez.MediaTransport1 State Volume"
 
 # SetVolume method must exist on the transport (proves AVRCP TG init succeeded)
-ssh root@192.168.2.179 "busctl introspect org.bluez /org/bluez/hci0/dev_30_E0_44_67_38_A2/fd0 org.bluez.MediaTransport1 | grep -E 'SetVolume|Volume'"
+ssh root@$(cat PI_IP) "busctl introspect org.bluez /org/bluez/hci0/dev_30_E0_44_67_38_A2/fd0 org.bluez.MediaTransport1 | grep -E 'SetVolume|Volume'"
 
 # BlueALSA PCM volume (read natively by bluealsad from AVRCP; SoftVolume must be false)
-ssh root@192.168.2.179 "bluealsa-cli info /org/bluealsa/hci0/dev_30_E0_44_67_38_A2/a2dpsnk/source | grep -E 'Volume|Soft'"
+ssh root@$(cat PI_IP) "bluealsa-cli info /org/bluealsa/hci0/dev_30_E0_44_67_38_A2/a2dpsnk/source | grep -E 'Volume|Soft'"
 
 # audio-manager is sole amp owner: Level (0..100 percent) drives MA12070P 0x40 (168 - raw)
-ssh root@192.168.2.179 "busctl get-property org.speaker.AudioManager /org/speaker/amp org.speaker.AudioManager1 Level"
+ssh root@$(cat PI_IP) "busctl get-property org.speaker.AudioManager /org/speaker/amp org.speaker.AudioManager1 Level"
 
 # MA12070P I2C register state via amp-info
-ssh root@192.168.2.179 "amp-info"
+ssh root@$(cat PI_IP) "amp-info"
 ```
 
 Healthy-state checklist after (re)connection: transport `State = active`; BlueALSA PCM `Volume` follows phone volume keys (bluealsad reads AVRCP natively) with `SoftVolume: false`; `audio-manager` `Level` and the Merus `A.Mstr Vol` mixer track that volume per §7.6.4. `bluealsa-aplay` runs `--volume=none --single-audio` and does **not** write the mixer. If the mixer is stuck after boot, check the `audio-manager` service is active and that its persisted level was restored (not a stale `asound.state` `A.Mstr Vol Volume value 0`). If phone volume keys do nothing, verify `[AVRCP] VolumeCategory = false` survived in `/etc/bluetooth/main.conf` (Rank 0 gate, §7.6.1) and that `bt-manager` volume sync is running.
@@ -467,35 +467,35 @@ udp   0      0      0.0.0.0:68          dhclient (PID 510)
 
 ### Amplifier, Audio & Hardware Telemetry (Rust Diagnostics)
 ```bash
-ssh root@192.168.2.179 "amp-info"
-ssh root@192.168.2.179 "dsp-info"
-ssh root@192.168.2.179 "bt-info"
-ssh root@192.168.2.179 "temp-read"
-ssh root@192.168.2.179 "light-read"
+ssh root@$(cat PI_IP) "amp-info"
+ssh root@$(cat PI_IP) "dsp-info"
+ssh root@$(cat PI_IP) "bt-info"
+ssh root@$(cat PI_IP) "temp-read"
+ssh root@$(cat PI_IP) "light-read"
 ```
 
 ### Quick Non-Interactive Hardware Checks
 ```bash
 # Check Active Touchscreen Input Event Device
-ssh root@192.168.2.179 "cat /proc/bus/input/devices | grep -A 5 'raspberrypi-ts'"
+ssh root@$(cat PI_IP) "cat /proc/bus/input/devices | grep -A 5 'raspberrypi-ts'"
 
 # Check 1-Wire sensor reading directly
-ssh root@192.168.2.179 "cat /sys/bus/w1/devices/28-*/w1_slave"
+ssh root@$(cat PI_IP) "cat /sys/bus/w1/devices/28-*/w1_slave"
 
 # Scan I2C Bus 1 (shows 0x20 amplifier and 0x23 BH1750)
-ssh root@192.168.2.179 "i2cdetect -y 1"
+ssh root@$(cat PI_IP) "i2cdetect -y 1"
 ```
 
 ### Audio Services Status
 ```bash
-ssh root@192.168.2.179 "systemctl status bluetooth bt-manager audio-manager bluealsa bluealsa-aplay camilladsp mpd upmpdcli screen-manager --no-pager"
+ssh root@$(cat PI_IP) "systemctl status bluetooth bt-manager audio-manager bluealsa bluealsa-aplay camilladsp mpd upmpdcli screen-manager --no-pager"
 ```
 
 ### BlueALSA Active Streams & Connected Devices
 ```bash
-ssh root@192.168.2.179 "bluealsactl status"
-ssh root@192.168.2.179 "bluealsactl list-pcms"
-ssh root@192.168.2.179 "bluetoothctl devices"
+ssh root@$(cat PI_IP) "bluealsactl status"
+ssh root@$(cat PI_IP) "bluealsactl list-pcms"
+ssh root@$(cat PI_IP) "bluetoothctl devices"
 ```
 
 ---

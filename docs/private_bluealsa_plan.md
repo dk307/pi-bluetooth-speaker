@@ -10,7 +10,7 @@
 > Platform libraries (glib/gio/dbus-1/libasound/libbluetooth/libsamplerate/
 > libopus) stay on the distro. Private appliance use, **no distribution** →
 > licensing is not a blocker.
-> Target host: `root@192.168.2.179` (Raspberry Pi 4, BCM2711 Cortex-A72, aarch64,
+> Target host: `root@$(cat PI_IP)` (Raspberry Pi 4, BCM2711 Cortex-A72, aarch64,
 > Debian 13 Trixie).
 > **Deployment result:** both units `active` running `/usr/local/bin/bluealsad`
 > / `bluealsa-aplay`; `bluez-alsa-utils` removed; D-Bus policy and ALSA

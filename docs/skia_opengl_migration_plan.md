@@ -54,7 +54,7 @@ Auditing `skia-bindings-0.157.0/build_support/platform/linux.rs:37–62` shows t
 | :--- | :--- | :--- |
 | **Development Host (`x86_64` & `:arm64`)** | `libfreetype-dev:amd64`, `libfreetype-dev:arm64`, `libfontconfig-dev:amd64`, `libfontconfig-dev:arm64`, `libstdc++6:arm64` **all installed** (`2.14.2`, `2.17.1`, `16`). | None on host. |
 | **GitHub Actions CI (`.github/workflows/core-ci.yml`)** | Installs `libfontconfig-dev`, `libfreetype-dev`, and `curl`, and caches `~/.cache/skia-bindings`. | Verified in CI. |
-| **Raspberry Pi 4 (`root@192.168.2.179`)** | `libfreetype6` is a dependency of `libfontconfig1` on Debian 13 (`libstdc++.so.6` is base system). | Verified via `baseline/verify.sh` (zero `libLLVM` mapped). |
+| **Raspberry Pi 4 (`root@$(cat PI_IP)`)** | `libfreetype6` is a dependency of `libfontconfig1` on Debian 13 (`libstdc++.so.6` is base system). | Verified via `baseline/verify.sh` (zero `libLLVM` mapped). |
 
 ### 2.3 VideoCore VI (`V3D 4.2`) OpenGL ES Context & KMS Adapter Flow
 Tracing `i-slint-backend-linuxkms-1.19.0/renderer/skia.rs:149–190` and `i-slint-renderer-skia-1.19.0/opengl_surface.rs:227–520`:
@@ -176,7 +176,7 @@ To achieve maximum rendering performance, minimal CPU usage, and bounded GPU mem
    - Workspace [`Cargo.toml`](../Cargo.toml) uses `"renderer-skia-opengl"` (keeping `"renderer-software"` + `"software-renderer-systemfonts"` for the offscreen test harness).
 2. **GPU Optimizations Shipped:**
    - `cache-rendering-hint: true` on the `360×360` `NowPlayingView` cover-art turntable card and static `TopStatusBar` elements, `TARGET_COVER_SIZE = 360` cover-art sizing alignment, and `swash` marquee strip rasterization.
-   - Live Pi 4 (`192.168.2.179`) runs `V3D 4.2.14.0` / `OpenGL ES 3.1 Mesa 25.0.7` with zero `libLLVM` mapped (~64 MB RSS), verified by `baseline/verify.sh`.
+   - Live Pi 4 runs `V3D 4.2.14.0` / `OpenGL ES 3.1 Mesa 25.0.7` with zero `libLLVM` mapped (~64 MB RSS), verified by `baseline/verify.sh`.
 
 ---
 

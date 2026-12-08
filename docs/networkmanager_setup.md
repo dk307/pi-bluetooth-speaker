@@ -160,7 +160,7 @@ Observed values on this Pi's `wlan0`:
 - `DHCP4.OPTION[2]: dhcp_client_identifier = 01:b8:27:eb:19:35:84`
 - `DHCP6.OPTION[1]: dhcp6_client_id = 00:03:00:01:b8:27:eb:19:35:84`
 - `DHCP6.OPTION[4]: iaid = eb:19:35:84`
-- Active addresses: `192.168.2.121/24` and `2601:646:898b:7502::39f8/128` (`DietPi.home.arpa`)
+- Active addresses: `<dhcpv4-address>` and `<dhcpv6-address>` (`DietPi.home.arpa`)
 
 Use the `dhcp_client_identifier` / MAC and `dhcp6_client_id` (DUID) values printed for your own device (on this Pi: `b8:27:eb:19:35:84` / `01:b8:27:eb:19:35:84` for IPv4 and `00:03:00:01:b8:27:eb:19:35:84` for DHCPv6) when creating static reservations on the router.
 

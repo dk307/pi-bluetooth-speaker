@@ -516,7 +516,7 @@ export component PeppyMeterView {
 ---
 
 ### Screen 8: Ethernet Network Setup (DHCP & Static Configuration)
-* **Interface Status:** Displays `eth0` / `wlan0` link speed, MAC address, and current IP (`192.168.2.179`).
+* **Interface Status:** Displays `eth0` / `wlan0` link speed, MAC address, and current IP (<PI_IP>).
 * **Mode Selection:** `DHCP (Automatic)` vs. `Static IP (Manual)`.
 * **Touch Numeric Keypad:** Dedicated on-screen keypad to enter IP, Subnet Mask, Gateway, and DNS with 30-second failsafe rollback.
 
@@ -524,9 +524,9 @@ export component PeppyMeterView {
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ ETHERNET CONFIGURATION (eth0)                                [Mode: Static ▼]│
 ├──────────────────────────────────────┬───────────────────────────────────────┤
-│ IP ADDRESS:     192.168.2.179        │     [ 1 ]    [ 2 ]    [ 3 ]           │
+│ IP ADDRESS:     <pi-ip>        │     [ 1 ]    [ 2 ]    [ 3 ]           │
 │ SUBNET MASK:    255.255.255.0        │     [ 4 ]    [ 5 ]    [ 6 ]           │
-│ GATEWAY:        192.168.2.1          │     [ 7 ]    [ 8 ]    [ 9 ]           │
+│ GATEWAY:        <gateway-ip>         │     [ 7 ]    [ 8 ]    [ 9 ]           │
 │ PRIMARY DNS:    1.1.1.1              │     [ . ]    [ 0 ]    [ ⌫ ]           │
 ├──────────────────────────────────────┴───────────────────────────────────────┤
 │ [ 💾 Apply Configuration (30s Failsafe Rollback) ]          [ Revert / Cancel]│
@@ -1164,7 +1164,7 @@ The simulator boots the full Slint UI in a native desktop window (via `backend-w
 
 ### 9.6. On-Target Verification & Hardware POST (On the Live Pi 4)
 
-When the binary is deployed to the physical appliance at `192.168.2.179`, verification proceeds in three automated tiers:
+When the binary is deployed to the physical appliance on the live Pi 4, verification proceeds in three automated tiers:
 
 1. **Self-Contained Power-On Self-Test (POST):**
    * Built directly into the boot sequence (`Screen 9: Splash Screen`).
@@ -1187,7 +1187,7 @@ When the binary is deployed to the physical appliance at `192.168.2.179`, verifi
 3. **Automated Baseline Audit Script ([`baseline/verify.sh`](../baseline/verify.sh)):**
    * Run remotely over SSH:
      ```bash
-     ssh root@192.168.2.179 "/root/baseline/verify.sh"
+     ssh root@$(cat PI_IP) "/root/baseline/verify.sh"
      ```
    * Verifies all 25 critical kernel modules, ports, sound cards, and systemd services.
 

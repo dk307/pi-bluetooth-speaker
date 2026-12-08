@@ -156,7 +156,7 @@ pub enum CoverThemeMode {
 
 ### Step 6 — Animations (Deferred / Hardware-Gated)
 - Palette updates are instant to guarantee zero frame-rate regression during track switches.
-- If smooth cross-fades are desired later, add scoped element-level `animate` blocks (`<= 200ms`) after measuring CPU/frame time on `root@192.168.2.179`.
+- If smooth cross-fades are desired later, add scoped element-level `animate` blocks (`<= 200ms`) after measuring CPU/frame time on `root@$(cat PI_IP)`.
 
 ### Step 7 — Integration Tests & Local Quality Gates
 All tests reside exclusively under `services/screen-manager/tests/` (never `#[cfg(test)]` in `src/`):
@@ -194,7 +194,7 @@ All tests reside exclusively under `services/screen-manager/tests/` (never `#[cf
 
 ## 7. Verification on Live Pi 4 Hardware (Non-Destructive Check)
 
-Once compiled for `aarch64-unknown-linux-gnu`, verify on `root@192.168.2.179` (following `AGENTS.md` §1 non-destructive `/tmp/` rules) or via `render_dump_diagnostic`:
+Once compiled for `aarch64-unknown-linux-gnu`, verify on `root@$(cat PI_IP)` (following `AGENTS.md` §1 non-destructive `/tmp/` rules) or via `render_dump_diagnostic`:
 - Surface vs. card contrast (`surface`, `surface_container`, `surface_container_high`) at off-axis viewing angles on the 800×480 TFT panel in `AutoCover` mode.
 - CPU usage and frame timing during rapid track skipping.
 
