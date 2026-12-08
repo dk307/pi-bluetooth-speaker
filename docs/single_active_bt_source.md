@@ -12,7 +12,7 @@ Multiple Bluetooth devices (e.g., a phone and a laptop) may remain paired and co
 ExecStart=/usr/local/bin/bluealsa-aplay -S -D default --volume=none --single-audio
 ```
 
-- **First-play-wins:** Each connected BlueALSA A2DP PCM gets a worker thread, starting inactive. The first worker to receive audio acquires the single ALSA playback slot (`dsp_dmix` in `baseline/etc/asound.conf`) until its PCM `Running` property drops to `false` or the PCM is removed.
+- **First-play-wins:** Each connected BlueALSA A2DP PCM gets a worker thread, starting inactive. The first worker to receive audio acquires the single ALSA playback slot (`pcm.!default` → `hw:Loopback,0,0` in `baseline/etc/asound.conf`) until its PCM `Running` property drops to `false` or the PCM is removed.
 - **Shut-out streams:** Any other device that starts streaming while the slot is held has its audio read and discarded by `bluealsa-aplay`, preventing mixed audio.
 
 ---

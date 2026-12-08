@@ -1,7 +1,7 @@
 # Raspberry Pi Audio Bluetooth Server & DSP Sink — System & Services Report
 
 **Generated:** October 20, 2026  
-**Host IP:** `192.168.2.120`  
+**Host IP:** `192.168.2.179`  
 **Hostname:** `DietPi`  
 **Purpose:** Dedicated Headless Bluetooth Audio Sink with Active DSP Crossover Engine, Hardware I2S Amplifier, Freenove 4.3" DSI Touchscreen, and Custom GPIO Peripherals (Encoder, Fan, Light & Temperature Sensors)
 
@@ -9,26 +9,23 @@
 
 ## 1. Executive Summary & System Overview
 
-The target machine is a **Raspberry Pi 3 Model B** running **DietPi (Debian 13 Trixie, aarch64)**. It is purpose-built as an audiophile-grade Bluetooth audio receiver, active loudspeaker crossover system, and interactive audio console.
+The target machine is a **Raspberry Pi 4 Model B** running **DietPi (Debian 13 Trixie, aarch64)**. It is purpose-built as an audiophile-grade Bluetooth & MPD/UPnP audio receiver, CamillaDSP pipeline, and interactive touch console.
 
 The system features:
 - **Audio Output:** High-resolution digital I2S connected directly to an **InnoMaker Merus MA12070P Class-D Amplifier HAT**, actively managed and crossover-filtered via **CamillaDSP**.
-- **Custom Device Tree Overlay:** Uses a custom-compiled `merus-amp-custom.dtbo` with stripped `pinctrl` properties to prevent pin-mux conflicts with other GPIO peripherals.
-- **Bluetooth Stack:** High-quality external **TP-Link UB500 (Bluetooth 5.0)** USB adapter with onboard Wi-Fi and Bluetooth disabled in hardware/device-tree. Custom-compiled **BlueALSA v5.0.0** optimized for the Raspberry Pi 3's **Cortex-A53** CPU with hardware **ARM NEON SIMD** vectorization (`-O3 -mcpu=cortex-a53+crc+simd -ftree-vectorize`, private `/usr/local` build), featuring high-resolution codec support (aptX-HD, aptX, AAC, LC3plus, MP3, SBC-XQ+) and `libsamplerate` adaptive resampling. (Proprietary/transmit-only Sony LDAC removed; experimental non-standard A2DP Opus excluded — see §7.1).
-- **Display & Touch:** **Freenove 4.3" MIPI DSI Display (800x480 IPS)** with native capacitive touch powered via the dedicated Raspberry Pi DSI ribbon cable (`raspberrypi-ts` / `/dev/fb0`).
+- **Audio Output Overlay:** Uses upstream `dtoverlay=hifiberry-dac` (`sndrpihifiberry`) for pure I2S clock/PCM, while `audio-manager` owns the Merus MA12070P over I2C-1 (`0x20`) and GPIO14/15/23.
+- **Bluetooth Stack:** External **TP-Link UB500 (Bluetooth 5.0)** USB adapter with onboard Wi-Fi and Bluetooth disabled in hardware/device-tree. Custom-compiled **BlueALSA v5.0.0** cross-built for **Cortex-A72** (`-O3 -mcpu=cortex-a72+crc+simd -ftree-vectorize` via Podman `scripts/build_bluealsa_pi.sh`, private `/usr/local` build), featuring high-resolution codec support (aptX-HD, aptX, AAC, LC3plus, MP3, SBC-XQ+) and `libsamplerate` adaptive resampling.
+- **Display & Touch:** **Freenove 4.3" MIPI DSI Display (800x480 IPS)** driven via DRM/KMS (`vc4-kms-dsi-7inch`, `screen-manager` with Skia OpenGL on `V3D 4.2` LLVM-free Mesa) and capacitive touch (`raspberrypi-ts`).
 - **Physical Controls & Sensors:** 4-pin PWM cooling fan with tachometer feedback, 1-Wire DS18B20 digital temperature sensor, BH1750 ambient light sensor over I2C, and a TOP-UP EC12 rotary encoder with an integrated RGB LED and push button.
-- **Hardware Telemetry Suites:** Python utilities in `/root/amp/` for real-time monitoring of amplifier I2C registers, CamillaDSP DSP load and buffer stats, and Bluetooth connectivity.
+- **Hardware Telemetry Suites:** Native Rust diagnostic CLIs (`amp-info`, `bt-info`, `dsp-info`, `temp-read`, `light-read`, `fan-ctl`, `encoder-test`, `backlight-ctl`).
 
 ### Host Details
 
 | Parameter | Value |
 | :--- | :--- |
-| **Model** | Raspberry Pi 3 Model B Rev 1.2 |
-| **OS** | Debian GNU/Linux 13 (trixie) (DietPi v10.6.2) |
-| **Kernel** | `Linux 6.18.39+rpt-rpi-v8 #1 SMP PREEMPT Debian 1:6.18.39-1+rpt1 aarch64` |
-| **RAM** | 917 MB total (~90 MB used, ~826 MB available) |
-| **Storage** | 29 GB SD card (~2.8 GB used, 25 GB free, 10% utilization) |
-| **Primary Network** | `eth0` @ `192.168.2.120` (Fast Ethernet, MAC: `b8:27:eb:4c:60:d1`) |
+| **Model** | Raspberry Pi 4 Model B |
+| **OS** | Debian GNU/Linux 13 (trixie) (DietPi `arm64`) |
+| **Primary Network** | `192.168.2.179` |
 
 ---
 
@@ -36,14 +33,9 @@ The system features:
 
 ### 2.1. Audio Amplifier HAT: InnoMaker Merus MA12070P
 - **Device:** InnoMaker AMP Pro / Infineon MERUS MA12070P High-Efficiency Multi-Level Class-D Amp
-- **Audio Interface:** Native I2S (`snd_soc_bcm2835_i2s` + `snd_soc_ma120x0p`)
-- **I2C Control Bus:** Dedicated I2C-1 communication (`i2c-dev`, regmap control on address **`0x20`**)
-- **Mixer Card:** `sndrpimerusamp` (`card 1`)
-- **Hardware Profile:** Left-Justified (LJ) 256x fs timing, Dynamic power mode (PMP1 idle power optimization), integrated hardware limiter enabled (Fast attack, Slow release).
-- **Custom Device Tree Overlay (`merus-amp-custom.dtbo`):**
-  - **Location:** `/boot/firmware/overlays/merus-amp-custom.dtbo`
-  - **Loaded in `config.txt` via:** `dtoverlay=merus-amp-custom`
-  - **Why Custom?** The upstream `/boot/firmware/overlays/merus-amp.dtbo` contains default `pinctrl` properties that reserve/lock GPIO pins in the kernel pin-mux subsystem, causing pin conflicts with other hardware peripherals (e.g., fan, encoder, 1-Wire). Stripping `pinctrl` enables clean co-existence of all peripherals.
+- **Audio Interface:** I2S via `dtoverlay=hifiberry-dac` (`sndrpihifiberry`, `card 1`)
+- **I2C & GPIO Control:** `audio-manager` owns the MA12070P over I2C-1 (`0x20`) and GPIO14 (`/ENABLE`), GPIO15 (`/MUTE`), GPIO23 (`/ERROR`) — see [`amp_event_driven_hifiberry_plan.md`](amp_event_driven_hifiberry_plan.md).
+- **Hardware Profile:** Standard I2S, dynamic power mode, integrated hardware limiter enabled (`-15 dBFS`, Fast attack, Slow release).
 
 ### 2.2. Bluetooth Adapter
 - **Device:** TP-Link UB500 Bluetooth 5.0 Adapter (`USB ID 2357:0604`)
@@ -63,7 +55,7 @@ The system features:
 ### 2.3. Display & Capacitive Touchscreen (Freenove 4.3" DSI)
 - **Device:** **Freenove 4.3" MIPI DSI 800x480 IPS Capacitive Touch Display**
 - **Display Bus:** Dedicated **MIPI DSI ribbon cable** (does **not** consume SPI or GPIO header pins).
-- **Framebuffer:** `/dev/fb0` (800x480, 32-bit RGBA native framebuffer).
+- **Display Scanout:** DRM/KMS (`vc4-kms-dsi-7inch`, `card0-DSI-1`) rendered via Slint Skia OpenGL (`V3D 4.2`, OpenGL ES 3.1).
 - **Touch Interface:** Native Raspberry Pi VideoCore firmware touch driver:
   - Kernel Device: `raspberrypi-ts` (`/dev/input/event0`, `/dev/input/mouse0`).
   - Sysfs Node: `/devices/platform/soc/soc:firmware/soc:firmware:touchscreen/input/input0`.
@@ -133,7 +125,7 @@ Because the custom Merus overlay strips `pinctrl` and the Freenove display uses 
                      ▼
        [bluealsa-aplay.service]
                      │
-                     ▼ (ALSA PCM default -> dsp_dmix -> speexrate_medium)
+                     ▼ (ALSA src_bluetooth -> hw:Loopback,0,0)
             [ALSA Loopback (Card 0: hw:Loopback,0,0)]
                      │
                      ▼ (48 kHz / 32-bit LE Capture)
@@ -149,7 +141,7 @@ Because the custom Merus overlay strips `pinctrl` and the Freenove display uses 
                 └── Soft Limiter (Clip limit -3.0 dB)
                      │
                      ▼ (48 kHz / 32-bit LE Playback)
-     [Infineon MERUS MA12070P Amp (Card 1: hw:sndrpimerusamp,0)]
+     [Infineon MERUS MA12070P Amp (Card 1: hw:sndrpihifiberry,0)]
                      │
                      ▼
        [Physical Speakers: Subwoofer + Coaxial Satellite]
@@ -165,9 +157,9 @@ Because the custom Merus overlay strips `pinctrl` and the Freenove display uses 
 | :--- | :--- | :--- | :--- | :--- |
 | **`bluetooth.service`** | `active (running)` | System | `/usr/libexec/bluetooth/bluetoothd` | Official BlueZ 5.88 daemon managing HCI controller and A2DP profile. |
 | **`bt-manager.service`** | `active (running)` | Appliance | `/usr/local/bin/bt-manager` | Pure-Rust service providing native BlueZ `org.bluez.Agent1` headless auto-pairing & auto-trust agent, BlueZ/BlueALSA status monitoring, and BIP cover-art publisher (replaces legacy `bt-agent.service`). |
-| **`bluealsa.service`** | `active (running)` | Appliance | `/usr/local/bin/bluealsad -S -p a2dp-sink --all-codecs -c-opus --sbc-quality=xq+` | BlueALSA v5.0.0 (private A53-tuned build) daemon acting as an A2DP sink supporting all high-resolution codecs except Opus, with native AVRCP volume. |
-| **`bluealsa-aplay.service`**| `active (running)` | Appliance | `/usr/local/bin/bluealsa-aplay -S -D default --volume=none --single-audio` | Pure audio forwarding only: pipes incoming decoded stream from BlueALSA to ALSA `default` (`dsp_dmix` -> `Loopback,0,0` -> CamillaDSP). No mixer control — the Merus MA12070P `A.Mstr Vol` is owned solely by `audio-manager` (fed by `bt-manager` volume sync); `--single-audio` gates playback to one active PCM. |
-| **`camilladsp.service`** | `active (running)` | Custom | `/usr/local/bin/camilladsp -p 1234 -o /var/log/camilladsp/camilladsp.log /etc/camilladsp/crossover.yml` | CamillaDSP v4.1.3 crossover and filter engine with WebSocket control API on port 1234. |
+| **`bluealsa.service`** | `active (running)` | Appliance | `/usr/local/bin/bluealsad -S -p a2dp-sink --all-codecs -c-opus --sbc-quality=xq+` | BlueALSA v5.0.0 (private Cortex-A72-tuned build) daemon acting as an A2DP sink supporting all high-resolution codecs except Opus, with native AVRCP volume. |
+| **`bluealsa-aplay.service`**| `active (running)` | Appliance | `/usr/local/bin/bluealsa-aplay -S -D src_bluetooth --volume=none --single-audio` | Routes decoded A2DP audio from BlueALSA to ALSA `src_bluetooth` (`hw:Loopback,0,0` -> CamillaDSP). No mixer control — the Merus MA12070P is owned solely by `audio-manager`; `--single-audio` gates playback to one active PCM (see [`docs/single_active_bt_source.md`](single_active_bt_source.md)). |
+| **`camilladsp.service`** | `active (running)` | Custom | `/usr/local/bin/camilladsp -w -p 1234 -o /var/log/camilladsp/camilladsp.log /etc/camilladsp/crossover.yml` | CamillaDSP `5.0.0-beta.2` engine with dynamic sample-rate switching (`rate_watch`) and WebSocket control API on port 1234. |
 
 ### Infrastructure & System Services
 
@@ -255,7 +247,7 @@ Because the custom Merus overlay strips `pinctrl` and the Freenove display uses 
 
 ### 6.6. Freenove 4.3" DSI Display Diagnostic Tools (`/root/freenove/`)
 - **Scripts:**
-  - `/root/freenove/display_info.py`: Diagnostic and calibration tool rendering system IP, CPU temperature, and backlight status to `/dev/fb0`.
+  - `screen-manager` renders the touch UI directly on DRM/KMS (`vc4-kms-dsi-7inch`) with `libinput` touch input.
   - `/root/freenove/display_perf_test.py`: Benchmark measuring FPS and throughput for 800x480 RGB565 / RGBA framebuffer renders.
 - **Display Specifications:** 800x480 IPS resolution via DSI bus, native touch supported under `/dev/input/event0` (`raspberrypi-ts`), native backlight control under `/sys/class/backlight/rpi_backlight`.
 
@@ -274,8 +266,8 @@ Because the custom Merus overlay strips `pinctrl` and the Freenove display uses 
 
 ### 7.2. BlueALSA Playback Forwarder (`bluealsa-aplay.service`)
 - **File:** `/etc/systemd/system/bluealsa-aplay.service`
-- **Target Device:** `-D default` (routes through ALSA `pcm.!default` -> `dsp_dmix` -> `Loopback,0,0`)
-- **Pure audio forwarding — no mixer binding:** `--volume=none --single-audio`. `bluealsa-aplay` does **not** touch the Merus mixer (no `-M` / `--mixer-control`). The `A.Mstr Vol` hardware register (`Card 1: sndrpimerusamp`) is owned **solely by `audio-manager`** (D-Bus `org.speaker.AudioManager`), which bt-manager's `volume_sync` task feeds from the BlueALSA PCM volume. The BlueALSA PCM reports `SoftVolume: false`, so BlueALSA performs **zero software attenuation**, feeding a bit-perfect 100% full-scale digital signal into CamillaDSP. **Do NOT re-add `-M hw:sndrpimerusamp --mixer-control`:** with `[AVRCP] VolumeCategory = false` the BlueZ `MediaTransport1.Volume` stays 0, so bluealsa-aplay's mixer writer would repeatedly slam the amp to raw 0 on every PCM restart — the documented two-writer fight. See `docs/volume_sync_plan.md` (Final Architecture).
+- **Target Device:** `-D src_bluetooth` (routes through `pcm.src_bluetooth` → `hw:Loopback,0,0` for capture by CamillaDSP)
+- **Pure audio forwarding — no mixer binding:** `--volume=none --single-audio`. `bluealsa-aplay` does **not** touch the Merus mixer (no `-M` / `--mixer-control`). The MA12070P hardware volume is owned **solely by `audio-manager`** (D-Bus `org.speaker.AudioManager`), which bt-manager's `volume_sync` task feeds from the BlueALSA PCM volume. The BlueALSA PCM reports `SoftVolume: false`, so BlueALSA performs **zero software attenuation**, feeding a bit-perfect 100% full-scale digital signal into CamillaDSP. See `docs/volume_sync_plan.md` (Final Architecture).
 - **Command Line:**
   ```bash
   /usr/local/bin/bluealsa-aplay -S -D default --volume=none --single-audio
@@ -305,65 +297,42 @@ Because the custom Merus overlay strips `pinctrl` and the Freenove display uses 
     With `Type=dbus`, systemd defines bluealsa as started only when `org.bluealsa` actually appears on the bus, making the `After=`/`Requires=` ordering in `bluealsa-aplay.service` genuinely effective. This matches the pattern already used by `obex.service` (`Type=dbus`, `BusName=org.bluez.obex`). Other services are safe as-is: `bt-manager` depends on `bluetooth.service`, which is `Type=notify` upstream (readiness-tracked); `camilladsp` has no D-Bus dependency (ALSA-only, with `Restart=always` as retry).
 
 ### 7.3. ALSA Routing Configuration (`/etc/asound.conf`)
-- **Module:** `snd-aloop` loaded via `/etc/modules-load.d/snd-aloop.conf`
-- **Resampler:** `speexrate_medium`
-- **Mixer Definition:**
+- **Module:** `snd-aloop` loaded via `/etc/modules-load.d/snd-aloop.conf` (`options snd-aloop pcm_notify=1`)
+- **Per-Source Aliases (`baseline/etc/asound.conf`):**
   ```ini
-  pcm.dsp_dmix {
-      type dmix
-      ipc_key 1024
-      ipc_perm 0666
-      slave {
-          pcm "hw:Loopback,0,0"
-          format S32_LE
-          rate 48000
-          channels 2
-          period_size 1024
-          buffer_size 4096
-      }
+  pcm.src_bluetooth {
+      type plug
+      slave.pcm "hw:Loopback,0,0"
+  }
+
+  pcm.src_mpd {
+      type plug
+      slave.pcm "hw:Loopback,0,1"
   }
 
   pcm.!default {
       type plug
-      slave.pcm "dsp_dmix"
+      slave.pcm "hw:Loopback,0,0"
   }
 
   ctl.!default {
       type hw
-      card sndrpimerusamp
+      card sndrpihifiberry
   }
   ```
 
-### 7.4. CamillaDSP Active Crossover Engine (`camilladsp.service`)
+### 7.4. CamillaDSP Engine (`camilladsp.service`)
 - **File:** `/etc/systemd/system/camilladsp.service`
-- **Version:** CamillaDSP 4.1.3 (`/usr/local/bin/camilladsp`)
-- **Control Interface:** WebSocket listening on `127.0.0.1:1234`
+- **Version:** CamillaDSP `5.0.0-beta.2` (`/usr/local/bin/camilladsp`, cross-compiled via `scripts/build_camilladsp_pi.sh`)
+- **Control Interface:** WebSocket listening on `127.0.0.1:1234` (`SubscribeState` + `SubscribeSpectrum`)
 - **Config Path:** `/etc/camilladsp/crossover.yml`
 - **Audio I/O Configuration:**
-  - Sample Rate: `48000 Hz`
-  - Chunk Size: `1024` samples
-  - Rate Adjust: `enable_rate_adjust: true`
-  - Capture Device: `hw:Loopback,1,0` (Format `S32_LE`, 2 channels)
-  - Playback Device: `hw:sndrpimerusamp,0` (Format `S32_LE`, 2 channels)
-- **DSP Filters & Signal Matrix:**
-  1. **Mixer `sub_sat_mono_split`**: Sums stereo input to mono with -6.0 dB attenuation on both L & R to preserve headroom, feeding into channels 0 and 1.
-  2. **Channel 0 (Subwoofer Out):**
-     - Highpass filter (Infrasonic protection): 45 Hz, Q=0.707 (Biquad Butterworth)
-     - Lowpass filter (Crossover): 180 Hz, Q=0.707 (Biquad Butterworth)
-     - Soft limiter: Clip limit -3.5 dB
-  3. **Channel 1 (Coaxial Satellite Out):**
-     - Highpass filter (Crossover): 180 Hz, Q=0.707 (Biquad Butterworth)
-     - High-shelf filter (Tweeter Pad): 3000 Hz, Gain -2.0 dB, Q=0.707
-     - Soft limiter: Clip limit -3.0 dB
+  - Dynamic sample rate (`44.1–192 kHz` via `rate_watch` + `snd-aloop pcm_notify=1`)
+  - Capture Device: `hw:Loopback,1,0` (Bluetooth) / `hw:Loopback,1,1` (MPD)
+  - Playback Device: `hw:sndrpihifiberry,0` (Format `S32_LE`, 2 channels)
 
-### 7.5. Hardware Amplifier Mixer Controls (`amixer -c sndrpimerusamp`)
-- **Master Volume (`A.Mstr Vol`):** 100% (`0.00dB`, limit 144)
-- **Left Volume (`B.L Vol`):** 100% (`0.00dB`, limit 50)
-- **Right Volume (`C.R Vol`):** 100% (`0.00dB`, limit 50)
-- **Hardware Limiter (`F.Limiter Enable`):** Enabled
-- **Limiter Attack (`G.Limiter Attck`):** Fast
-- **Limiter Release (`H.Limiter Rls`):** Slow
-- **Power Management (`R.Power Mode` / `Q.PM Prof`):** Dynamic power mode / PMF0
+### 7.5. Hardware Amplifier Control (`audio-manager` via I2C-1 `0x20`)
+- `audio-manager` initializes the MA12070P over I2C (`0x20`) and GPIO14/15/23 (`Standard I2S`, dynamic power mode, hardware limiter `-15 dBFS`, Fast attack / Slow release) — see [`docs/amp_event_driven_hifiberry_plan.md`](amp_event_driven_hifiberry_plan.md).
 
 ### 7.6. AVRCP Absolute Volume Synchronization & Calibration
 
@@ -373,7 +342,7 @@ Volume control is a **four-stage chain** (implemented Nov 2026), and a failure a
 1. **BlueZ (bluetoothd) — AVRCP TG controller:** Exclusively owns the AVCTP/AVRCP connection (PSM 0x0017) and the SDP records. It receives `SetAbsoluteVolume` (PDU 0x50) commands from the phone (CT, Category 2) and exposes the current volume as `org.bluez.MediaTransport1.Volume` (0..127) on each active transport (`/org/bluez/hci0/dev_<mac>/fdN`). With `[AVRCP] VolumeCategory = false`, bluez-alsa receives absolute volume natively via BlueALSA's own PCM volume path; the BlueZ `MediaTransport1.Volume` path is not used and stays 0.
 2. **bluealsad / bluez-alsa 5.0.0:** Reads AVRCP absolute volume natively into its internal PCM volume model and exposes it as `org.bluealsa.PCM1.Volume` (per-channel bytes). `SoftVolume: false` means zero software attenuation — the digital path to CamillaDSP stays bit-perfect.
 3. **bt-manager `volume_sync`:** Event-driven task reads `org.bluealsa.PCM1.Volume` and forwards the percent to `audio-manager` via D-Bus `SetLevel`/`SetMute` (deduped on change); it also mirrors genuine `audio-manager` `Level`/`Muted` changes back to BlueALSA. See `services/bt-manager/src/volume_sync.rs`.
-4. **audio-manager — sole amp owner:** Owns `org.speaker.AudioManager` (`/org/speaker/amp`), the **only writer** of the Merus MA12070P `A.Mstr Vol` register (0..144 raw steps via `PERCENT_TO_RAW`), persisting/restoring state. Mute = raw 0 because the Merus card has **no ALSA mute switch** and the BlueALSA PCM mute bit is an audible no-op (verified live 2026-11-09). `bluealsa-aplay` is deliberately **not** in this chain — it runs `--volume=none --single-audio` with no mixer binding, avoiding a two-writer fight. See `docs/audio_manager_plan.md` and `docs/volume_sync_plan.md` (Final Architecture).
+4. **audio-manager — sole amp owner:** Owns `org.speaker.AudioManager` (`/org/speaker/amp`), the **only writer** of the Merus MA12070P `0x40` volume register (0..144 raw steps via `PERCENT_TO_RAW`), persisting/restoring state. `bluealsa-aplay` is deliberately **not** in this chain — it runs `--volume=none --single-audio` with no mixer binding, avoiding a two-writer fight. See `docs/amp_event_driven_hifiberry_plan.md` and `docs/volume_sync_plan.md` (Final Architecture).
 
 **Critical BlueZ gate (Rank 0 root cause — BlueZ 5.88 `[AVRCP] VolumeCategory`, fixed 2026-11-09):** BlueZ 5.88 (deployed 2026-11-07) introduced commit `8baabd2f5` ("audio/avrcp: Only allow absolute volume call/event on category-2 peers") with a **new `main.conf` default `[AVRCP] VolumeCategory = true`**. With the default, `bluetoothd`'s AVRCP target init refuses to register the `EVENT_VOLUME_CHANGED` notification (AVRCP event 0x0D) unless the phone's own AVRCP Target SDP record advertises the **category-2** feature bit. The Pixel's TG record (AVRCP **1.4**, no category-2) fails the check, so the phone never learns the sink supports absolute volume, never sends `SetAbsoluteVolume` (PDU 0x50), and `MediaTransport1.Volume` stays frozen while BlueALSA/Merus downstream sit idle. Symptom fingerprint (observed live 2026-11-09): BlueZ transport Volume, BlueALSA PCM `Volume`, and the Merus `A.Mstr Vol` mixer all frozen at stale values during volume-key presses; **no** `SetAbsoluteVolume not supported` error in the journal (the phone silently never sends after the notification registration is skipped), and `btmon` shows only encrypted ACL traffic. Fix: set `[AVRCP] VolumeCategory = false` in `/etc/bluetooth/main.conf` and restart Bluetooth. Verified live after the fix: the phone's PDU 0x50 is accepted (`bluetoothd -d` shows `handle_vendordep_pdu() AVRCP PDU 0x50`), the volume follows every key press through BlueZ → bluealsad PCM → bt-manager `volume_sync` → `audio-manager`, which maps it onto the Merus mixer through the amp's dB curve (`PERCENT_TO_RAW`). Note the gate requires the *remote's* TG SDP record version ≥ 1.4 **in addition to** category-2 when `VolumeCategory = true` (`avrcp_volume_supported()` in `profiles/audio/avrcp.c`).
 
@@ -463,19 +432,19 @@ The mapping is **perceptually curved, not linear**: the amp's declared dB range 
 #### 7.6.5. Volume Sync Verification Commands
 ```bash
 # Transport volume + State (10..127; healthy phone-initiated sync tracks this)
-ssh root@192.168.2.120 "busctl get-property org.bluez /org/bluez/hci0/dev_30_E0_44_67_38_A2/fd0 org.bluez.MediaTransport1 State Volume"
+ssh root@192.168.2.179 "busctl get-property org.bluez /org/bluez/hci0/dev_30_E0_44_67_38_A2/fd0 org.bluez.MediaTransport1 State Volume"
 
 # SetVolume method must exist on the transport (proves AVRCP TG init succeeded)
-ssh root@192.168.2.120 "busctl introspect org.bluez /org/bluez/hci0/dev_30_E0_44_67_38_A2/fd0 org.bluez.MediaTransport1 | grep -E 'SetVolume|Volume'"
+ssh root@192.168.2.179 "busctl introspect org.bluez /org/bluez/hci0/dev_30_E0_44_67_38_A2/fd0 org.bluez.MediaTransport1 | grep -E 'SetVolume|Volume'"
 
 # BlueALSA PCM volume (read natively by bluealsad from AVRCP; SoftVolume must be false)
-ssh root@192.168.2.120 "bluealsa-cli info /org/bluealsa/hci0/dev_30_E0_44_67_38_A2/a2dpsnk/source | grep -E 'Volume|Soft'"
+ssh root@192.168.2.179 "bluealsa-cli info /org/bluealsa/hci0/dev_30_E0_44_67_38_A2/a2dpsnk/source | grep -E 'Volume|Soft'"
 
-# audio-manager is sole amp owner: Level (0..100 percent) drives A.Mstr Vol (0..144 raw)
-ssh root@192.168.2.120 "busctl get-property org.speaker.AudioManager /org/speaker/amp org.speaker.AudioManager1 Level"
+# audio-manager is sole amp owner: Level (0..100 percent) drives MA12070P 0x40 (168 - raw)
+ssh root@192.168.2.179 "busctl get-property org.speaker.AudioManager /org/speaker/amp org.speaker.AudioManager1 Level"
 
-# Merus hardware mixer position (set by audio-manager via PERCENT_TO_RAW per 7.6.4)
-ssh root@192.168.2.120 "amixer -c sndrpimerusamp sget 'A.Mstr Vol' | grep Mono"
+# MA12070P I2C register state via amp-info
+ssh root@192.168.2.179 "amp-info"
 ```
 
 Healthy-state checklist after (re)connection: transport `State = active`; BlueALSA PCM `Volume` follows phone volume keys (bluealsad reads AVRCP natively) with `SoftVolume: false`; `audio-manager` `Level` and the Merus `A.Mstr Vol` mixer track that volume per §7.6.4. `bluealsa-aplay` runs `--volume=none --single-audio` and does **not** write the mixer. If the mixer is stuck after boot, check the `audio-manager` service is active and that its persisted level was restored (not a stale `asound.state` `A.Mstr Vol Volume value 0`). If phone volume keys do nothing, verify `[AVRCP] VolumeCategory = false` survived in `/etc/bluetooth/main.conf` (Rank 0 gate, §7.6.1) and that `bt-manager` volume sync is running.
@@ -496,75 +465,37 @@ udp   0      0      0.0.0.0:68          dhclient (PID 510)
 
 ## 9. Useful Diagnostic & Management Commands (Reference)
 
-### Amplifier & Audio Telemetry
+### Amplifier, Audio & Hardware Telemetry (Rust Diagnostics)
 ```bash
-# Live MA12070P I2C register diagnostics & fault detection
-ssh root@192.168.2.120 "python3 /root/amp/ma12070p_status.py"
-
-# CamillaDSP live pipeline load, buffer levels, dBFS peak/RMS meters
-ssh root@192.168.2.120 "python3 /root/amp/camilladsp-status.py"
-
-# Overall Bluetooth stack & adapter status
-ssh root@192.168.2.120 "python3 /root/amp/bt_status.py"
-```
-
-### Test Scripts Execution
-```bash
-# Display Diagnostic on Freenove 4.3" DSI Screen
-ssh root@192.168.2.120 "python3 /root/freenove/display_info.py"
-
-# Read temperature from DS18B20 1-Wire sensor
-ssh root@192.168.2.120 "python3 /root/read_temp.py"
-
-# Read ambient light level from BH1750
-ssh root@192.168.2.120 "python3 /root/read_light_level.py"
-
-# Test PWM Fan speed control & tachometer RPM feedback
-ssh root@192.168.2.120 "python3 /root/test_fan.py"
-
-# Test EC12 rotary encoder rotation, push button, and RGB LED sequence
-ssh root@192.168.2.120 "python3 /root/test_all_encoder.py"
-```
-
-### Recompile Custom Merus Overlay (If Kernel / Overlays are Updated)
-```bash
-ssh root@192.168.2.120 "
-  dtc -I dtb -O dts /boot/firmware/overlays/merus-amp.dtbo -o /tmp/merus-amp.dts && \
-  grep -v 'pinctrl' /tmp/merus-amp.dts > /tmp/merus-amp-custom.dts && \
-  dtc -I dts -O dtb -o /boot/firmware/overlays/merus-amp-custom.dtbo /tmp/merus-amp-custom.dts
-"
+ssh root@192.168.2.179 "amp-info"
+ssh root@192.168.2.179 "dsp-info"
+ssh root@192.168.2.179 "bt-info"
+ssh root@192.168.2.179 "temp-read"
+ssh root@192.168.2.179 "light-read"
 ```
 
 ### Quick Non-Interactive Hardware Checks
 ```bash
 # Check Active Touchscreen Input Event Device
-ssh root@192.168.2.120 "cat /proc/bus/input/devices | grep -A 5 'raspberrypi-ts'"
-
-# Check Framebuffer Resolution & Geometry
-ssh root@192.168.2.120 "fbset -fb /dev/fb0"
+ssh root@192.168.2.179 "cat /proc/bus/input/devices | grep -A 5 'raspberrypi-ts'"
 
 # Check 1-Wire sensor reading directly
-ssh root@192.168.2.120 "cat /sys/bus/w1/devices/28-*/w1_slave"
+ssh root@192.168.2.179 "cat /sys/bus/w1/devices/28-*/w1_slave"
 
 # Scan I2C Bus 1 (shows 0x20 amplifier and 0x23 BH1750)
-ssh root@192.168.2.120 "i2cdetect -y 1"
+ssh root@192.168.2.179 "i2cdetect -y 1"
 ```
 
 ### Audio Services Status
 ```bash
-ssh root@192.168.2.120 "systemctl status bluetooth bt-manager bluealsa bluealsa-aplay camilladsp --no-pager"
+ssh root@192.168.2.179 "systemctl status bluetooth bt-manager audio-manager bluealsa bluealsa-aplay camilladsp mpd upmpdcli screen-manager --no-pager"
 ```
 
 ### BlueALSA Active Streams & Connected Devices
 ```bash
-ssh root@192.168.2.120 "bluealsactl status"
-ssh root@192.168.2.120 "bluealsactl list-pcms"
-ssh root@192.168.2.120 "bluetoothctl devices"
-```
-
-### ALSA Amplifier Volumes & Controls
-```bash
-ssh root@192.168.2.120 "amixer -c sndrpimerusamp scontents"
+ssh root@192.168.2.179 "bluealsactl status"
+ssh root@192.168.2.179 "bluealsactl list-pcms"
+ssh root@192.168.2.179 "bluetoothctl devices"
 ```
 
 ---
@@ -573,47 +504,8 @@ ssh root@192.168.2.120 "amixer -c sndrpimerusamp scontents"
 
 This section reconciles and documents the step-by-step setup procedure taken to configure the Raspberry Pi from a fresh DietPi installation.
 
-### 10.1. Hardware Device Tree Customization (Merus Amp)
-To prevent the upstream `merus-amp` overlay from locking GPIO pins needed by the fan, encoder, and sensors:
-```bash
-# 1. Decompile stock overlay to DTS
-dtc -I dtb -O dts /boot/firmware/overlays/merus-amp.dtbo -o /tmp/merus-amp.dts
-
-# 2. Strip all pinctrl pin-mux blocks
-grep -v "pinctrl" /tmp/merus-amp.dts > /tmp/merus-amp-custom.dts
-
-# 3. Compile custom overlay binary
-sudo dtc -I dts -O dtb -o /boot/firmware/overlays/merus-amp-custom.dtbo /tmp/merus-amp-custom.dts
-
-# 4. Enable in /boot/firmware/config.txt:
-# dtoverlay=merus-amp-custom
-```
-
-### 10.2. Hardware Mixer & Limiter Configuration
-Sets the MA12070P hardware amplifier to unity gain, enables the hardware limiter for speaker protection, and persists to ALSA state:
-```bash
-# 1. Master & Channel Volumes to 0.00 dB Unity Gain
-amixer -c sndrpimerusamp sset 'A.Mstr Vol' 144 unmute
-amixer -c sndrpimerusamp sset 'B.L Vol' 100% unmute
-amixer -c sndrpimerusamp sset 'C.R Vol' 100% unmute
-
-# 2. Hardware Limiter: Enabled, Threshold at 0 dBFS (Value 60)
-amixer -c sndrpimerusamp sset 'F.Limiter Enable' on
-amixer -c sndrpimerusamp sset 'D.Lim thresh' 60
-
-# 3. Limiter Dynamics: Fast Attack (protection), Slow Release (prevents pumping)
-amixer -c sndrpimerusamp sset 'G.Limiter Attck' 'Fast'
-amixer -c sndrpimerusamp sset 'H.Limiter Rls' 'Slow'
-
-# 4. Power Management: Dynamic Power Mode, PMF0 Profile
-amixer -c sndrpimerusamp sset 'Q.PM Prof' 'PMF0'
-amixer -c sndrpimerusamp sset 'R.Power Mode' 'Dynamic power mode'
-
-# 5. Commit immediately to ALSA state file (/var/lib/alsa/asound.state)
-alsactl store
-```
-
-> **⚠️ DietPi Warning (`dietpi-config`):** Because this appliance uses a custom DTBO (`dtoverlay=merus-amp-custom`), `/boot/dietpi.txt` has `CONFIG_SOUNDCARD=none`. Running `dietpi-config` (or `/boot/dietpi/func/dietpi-set_hardware soundcard none`) triggers `Soundcard_Reset_All()`, which **deletes `/etc/asound.conf` and `/var/lib/alsa/asound.state` and purges `alsa-utils`**. If `dietpi-config` is ever invoked, immediately restore `alsa-utils`, `/etc/asound.conf`, and `/var/lib/alsa/asound.state` from `baseline/` and run `alsactl restore sndrpimerusamp && systemctl restart camilladsp bluealsa-aplay`.
+### 10.1. Hardware Device Tree & Amplifier Control
+The appliance boots with `dtoverlay=hifiberry-dac` (`sndrpihifiberry`) in `baseline/boot/firmware/config.txt`. `audio-manager` owns all MA12070P register initialization, limiter configuration, volume, and mute over I2C-1 (`0x20`) and GPIO14/15/23 (no custom DTBO or `asound.state` is used).
 
 ### 10.3. ALSA Virtual Loopback Configuration
 Allows BlueALSA audio to be piped through ALSA dmix and captured by CamillaDSP:
@@ -628,26 +520,7 @@ apt-get install -y libasound2-plugins
 ```
 
 ### 10.4. CamillaDSP Installation & Systemd Service
-```bash
-# 1. Create directories and download release binary
-mkdir -p /etc/camilladsp /var/log/camilladsp
-wget https://github.com/HEnquist/camilladsp/releases/download/v4.1.3/camilladsp-linux-aarch64.tar.gz -O /tmp/camilladsp.tar.gz
-tar -xvf /tmp/camilladsp.tar.gz -C /usr/local/bin/
-chmod +x /usr/local/bin/camilladsp
-rm -f /tmp/camilladsp.tar.gz
-
-# 2. Install CamillaDSP systemd service
-cat <<'EOF' > /etc/systemd/system/camilladsp.service
-[Unit]
-Description=CamillaDSP ALSA Crossover Engine
-After=sound.target
-Requires=sound.target
-
-[Service]
-Type=simple
-User=root
-ExecStart=/usr/local/bin/camilladsp -p 1234 -o /var/log/camilladsp/camilladsp.log /etc/camilladsp/crossover.yml
-Restart=always
+CamillaDSP `5.0.0-beta.2` is cross-compiled for Pi 4 (Cortex-A72) via [`scripts/build_camilladsp_pi.sh`](../scripts/build_camilladsp_pi.sh) and managed by `baseline/etc/systemd/system/camilladsp.service` (`-w -p 1234 /etc/camilladsp/crossover.yml`).
 RestartSec=2
 
 [Install]
@@ -744,86 +617,16 @@ systemctl daemon-reload
 systemctl restart bluetooth
 ```
 
-### 10.6. Building Fraunhofer LC3plus & BlueALSA v5.0.0 from Source (with NEON & Cortex-A53 Tuning)
+### 10.6. Building Fraunhofer LC3plus & BlueALSA v5.0.0 (Cortex-A72 Podman Cross-Build)
 
-> **Authoritative build (current):** the BlueALSA v5.0.0 stack is now built by
-> the script-driven host driver `scripts/build_bluealsa_pi.sh` (pinned commits /
-> SHA-256 in `scripts/codecs/versions.lock`, A53 `TUNE` flags, private
-> `/usr/local` install, apt `bluez-alsa-utils` removed). See
-> `docs/private_bluealsa_plan.md`. The manual recipe below is kept for
-> historical reference; where it disagrees (it uses `-O2`, `--prefix=/usr`,
-> `--disable-opus`), **the script is correct** — Opus must be `--enable-opus`
-> so the service's `-c-opus` flag is accepted at runtime.
+> **Authoritative build (current):** The BlueALSA v5.0.0 stack is cross-compiled
+> in a `debian:trixie-slim` Podman container via `scripts/build_bluealsa_pi.sh`
+> (pinned commits / SHA-256 in `scripts/codecs/versions.lock`, Cortex-A72 `TUNE`
+> flags `-O3 -mcpu=cortex-a72+crc+simd -ftree-vectorize`, private `/usr/local`
+> install, apt `bluez-alsa-utils` removed). See
+> [`docs/private_bluealsa_plan.md`](private_bluealsa_plan.md).
 
-Custom build targeting the Raspberry Pi 3's ARM Cortex-A53 CPU with hardware ARM NEON SIMD auto-vectorization (`-O2 -mcpu=cortex-a53+crc+simd -ftree-vectorize`) to ensure maximum DSP throughput with rock-solid stability and zero L1 instruction cache bloat:
-
-```bash
-# 1. Install compilation toolchain & codec header libraries
-apt update && apt install -y \
-  cmake git build-essential autoconf automake libtool pkg-config \
-  libasound2-dev libbluetooth-dev libglib2.0-dev libsbc-dev libdbus-1-dev \
-  libfreeaptx-dev libfdk-aac-dev libmp3lame-dev libmpg123-dev \
-  libspandsp-dev liblc3-dev libsamplerate0-dev systemd-dev
-
-# 2. Build and install Fraunhofer / ETSI LC3plus library (Hi-Res Audio Wireless with NEON)
-cd /usr/src
-rm -rf LC3plus
-git clone --depth=1 https://github.com/arkq/LC3plus.git /usr/src/LC3plus
-cd /usr/src/LC3plus/src/floating_point
-rm -rf build libLC3plus.so && mkdir -p build
-cmake -B build \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-  -DOPTIM=2 \
-  -DCMAKE_C_FLAGS="-O2 -mcpu=cortex-a53+crc+simd -ftree-vectorize"
-cmake --build build --target LC3plus_shared -j$(nproc)
-
-install -m 755 libLC3plus.so /usr/lib/aarch64-linux-gnu/
-install -m 644 lc3plus.h /usr/include/
-install -m 644 defines.h /usr/include/
-ldconfig
-
-# 3. Build and install BlueALSA v5.0.0 with Cortex-A53 NEON vectorization
-cd /usr/src
-rm -rf bluez-alsa
-git clone https://github.com/arkq/bluez-alsa.git
-cd bluez-alsa
-git checkout v5.0.0
-autoreconf --install --force
-
-mkdir -p build && cd build
-make clean || true
-
-CFLAGS="-O2 -mcpu=cortex-a53+crc+simd -ftree-vectorize" ../configure \
-  --prefix=/usr \
-  --sysconfdir=/etc \
-  --with-alsaconfdir=/etc/alsa/conf.d \
-  --enable-systemd \
-  --enable-aplay \
-  --with-libsamplerate \
-  --disable-asha \
-  --disable-ldac \
-  --enable-lc3plus \
-  --enable-faststream \
-  --disable-opus \
-  --enable-mp3lame \
-  --enable-mpg123 \
-  --enable-aptx \
-  --enable-aptx-hd \
-  --with-libfreeaptx \
-  --enable-aac \
-  --enable-lc3-swb \
-  --enable-msbc \
-  --enable-midi
-
-make -j$(nproc)
-make install
-ldconfig
-
-# Compatibility symlinks for legacy tool invocations
-ln -sf /usr/local/bin/bluealsad /usr/local/bin/bluealsa
-ln -sf /usr/local/bin/bluealsactl /usr/local/bin/bluealsa-cli
-```
+- Build and install via `scripts/build_bluealsa_pi.sh` (Podman `debian:trixie-slim`, `-O3 -mcpu=cortex-a72+crc+simd -ftree-vectorize`, `/usr/local`).
 
 ### 10.7. BlueALSA Systemd Services Installation
 Configure the background daemon and audio pipe services:
