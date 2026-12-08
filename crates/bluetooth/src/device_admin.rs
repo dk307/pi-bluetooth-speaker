@@ -21,7 +21,7 @@ use crate::connection::{BtAddress, BtError};
 const QUEUE_CAPACITY: usize = 32;
 
 /// User-initiated device action dispatched from the render thread to the worker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceCommand {
     /// Force an immediate authoritative device-list publish.
     Refresh,
@@ -39,6 +39,8 @@ pub enum DeviceCommand {
     Pair(BtAddress),
     /// Cancel an in-flight pairing attempt.
     CancelPairing,
+    /// Update the speaker's `BlueZ` `Adapter1.Alias` via D-Bus.
+    SetAdapterAlias(Box<str>),
 }
 
 /// Thread-safe queue bridging Slint render-thread callbacks and the worker.

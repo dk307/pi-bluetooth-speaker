@@ -742,6 +742,8 @@ pub struct BtSharedUpdate {
     /// Playlist browser state delta (playlists list / station rows / thumbnails / errors),
     /// published by the playlist worker.
     pub playlist: Option<crate::ui::PlaylistSharedUpdate>,
+    /// One-shot result of a General Setup `SetAdapterAlias` D-Bus request.
+    pub alias_save_result: Option<Result<Box<str>, Box<str>>>,
 }
 
 /// Alias for the cross-thread pixel buffer backing cover art.
@@ -1110,6 +1112,8 @@ struct BtDevicesMonitorState {
     staged_toast: Option<Box<str>>,
     /// One-shot flag set when a Connect/Disconnect/Remove command finishes.
     staged_action_settled: bool,
+    /// One-shot result of a `SetAdapterAlias` request awaiting publish.
+    staged_alias_result: Option<Result<Box<str>, Box<str>>>,
 }
 
 #[cfg(feature = "ui")]
@@ -1664,8 +1668,13 @@ impl BtMonitorState {
             return;
         }
         let Some(adapter) = self.resolve_adapter_id(bt) else {
-            self.devices.staged_toast = Some("Bluetooth adapter not available".into());
-            self.devices.staged_action_settled = true;
+            if matches!(command, DeviceCommand::SetAdapterAlias(_)) {
+                self.devices.staged_alias_result =
+                    Some(Err("Bluetooth adapter not available".into()));
+            } else {
+                self.devices.staged_toast = Some("Bluetooth adapter not available".into());
+                self.devices.staged_action_settled = true;
+            }
             return;
         };
         match command {
@@ -1680,6 +1689,39 @@ impl BtMonitorState {
                 self.begin_pairing(bt, &adapter, addr, pairing_timeout);
             }
             DeviceCommand::CancelPairing => self.cancel_pairing_session(bt, &adapter),
+            DeviceCommand::SetAdapterAlias(alias) => {
+                self.set_adapter_alias(bt, &adapter, &alias);
+            }
+        }
+    }
+
+    /// Updates the speaker's `BlueZ` `Adapter1.Alias`, `systemd-hostnamed`
+    /// hostnames, and `upmpdcli.service` via `speaker-system` off the render thread.
+    fn set_adapter_alias(
+        &mut self,
+        bt: &speaker_bluetooth::BluetoothDevice,
+        adapter: &str,
+        alias: &str,
+    ) {
+        let setup = if bt.is_mocked() {
+            speaker_hostname::SystemSetup::new_mocked().0
+        } else {
+            speaker_hostname::SystemSetup::new()
+        };
+        match setup.set_device_name(bt, Some(adapter), alias) {
+            Ok(outcome) => {
+                self.devices.staged_alias_result = Some(Ok(outcome.device_name.as_str().into()));
+            }
+            Err(e) => {
+                let message = e.summary();
+                tracing::warn!(
+                    adapter,
+                    alias,
+                    error = %message,
+                    "Failed to synchronize speaker device name"
+                );
+                self.devices.staged_alias_result = Some(Err(message.into()));
+            }
         }
     }
 
@@ -2095,6 +2137,9 @@ impl BtMonitorState {
         let staged_pairing = self.devices.staged_pairing.take();
         let staged_toast = self.devices.staged_toast.take();
         let staged_action_settled = std::mem::take(&mut self.devices.staged_action_settled);
+        if let Some(res) = self.devices.staged_alias_result.take() {
+            update.alias_save_result = Some(res);
+        }
         let mut changed = false;
         if let Some(built) = built {
             let row_count = built.rows.len();
@@ -2185,6 +2230,7 @@ impl BtMonitorState {
             || update.amp_volume.is_some()
             || update.brightness.is_some()
             || update.devices.is_some()
+            || update.alias_save_result.is_some()
         {
             // A poisoned mutex is recovered (not silently dropped): the snapshot
             // was already computed and the dedup state advanced, so losing it
@@ -2219,6 +2265,9 @@ impl BtMonitorState {
                     next.action_settled |= prev.action_settled;
                 }
                 lock.devices = Some(next);
+            }
+            if update.alias_save_result.is_some() {
+                lock.alias_save_result = update.alias_save_result;
             }
         }
     }
@@ -2780,6 +2829,9 @@ pub fn apply_shared_bt_state(shell: &AppShell, shared_state: &Arc<Mutex<BtShared
         }
         if let Some(devices) = lock.devices.take() {
             shell.apply_bt_devices(devices);
+        }
+        if let Some(alias_res) = lock.alias_save_result.take() {
+            shell.apply_alias_save_result(alias_res);
         }
         if let Some(cover) = lock.cover.take() {
             match cover {

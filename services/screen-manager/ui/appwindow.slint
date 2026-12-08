@@ -152,6 +152,7 @@ export component MainWindow inherits Window {
             || (root.playlist_browser_is_open && root.playlist_status == 1);
 
     // Lifted to MainWindow for title switching in ScreenAppBar
+    in-out property <bool> show_general: false;
     in-out property <bool> show_themes: false;
     in-out property <bool> show_cover_art: false;
     in-out property <bool> show_cover_art_providers: false;
@@ -166,6 +167,11 @@ export component MainWindow inherits Window {
     in property <[SettingRowItem]> visualizer_settings;
     in property <[SettingRowItem]> advanced_settings;
     in-out property <string> speaker_alias: "DietPi Speaker";
+    in-out property <string> general_device_name_draft: "DietPi Speaker";
+    in-out property <bool> general_saving: false;
+    in-out property <string> general_status_text: "";
+    in-out property <bool> general_status_error: false;
+    callback save_device_name(string);
 
     // Playlist browser state (prefixed to avoid conflict with component properties)
     in-out property <bool> playlist_browser_is_open: false;
@@ -499,6 +505,8 @@ export component MainWindow inherits Window {
             root.network_modal_mode = 0;
         } else if (root.network_open) {
             root.close_network_settings();
+        } else if (root.active_tab == 5 && root.show_general) {
+            root.show_general = false;
         } else if (root.active_tab == 5 && root.show_widget_preview) {
             root.show_widget_preview = false;
         } else if (root.active_tab == 5 && root.show_cover_art_advanced) {
@@ -582,7 +590,7 @@ export component MainWindow inherits Window {
                     title: root.active_tab == 1 ? "VU Meter" :
                            root.active_tab == 3 ? "CD Player" :
                            root.active_tab == 4 ? "DSP & Tone" :
-                           root.active_tab == 5 ? (root.show_widget_preview ? "Touch Scale Test" : (root.show_cover_art ? (root.show_cover_art_advanced ? "Cover Art Advanced" : (root.show_cover_art_providers ? "Online Art Sources" : "Cover Art Settings")) : (root.show_visualizer ? "Music Visualizer" : (root.show_themes ? (root.show_advanced ? "Advanced Settings" : "Appearance") : "Settings")))) : "";
+                           root.active_tab == 5 ? (root.show_general ? "General Setup" : (root.show_widget_preview ? "Touch Scale Test" : (root.show_cover_art ? (root.show_cover_art_advanced ? "Cover Art Advanced" : (root.show_cover_art_providers ? "Online Art Sources" : "Cover Art Settings")) : (root.show_visualizer ? "Music Visualizer" : (root.show_themes ? (root.show_advanced ? "Advanced Settings" : "Appearance") : "Settings"))))) : "";
                     trailing_icon: @image-url("../../../assets/icons/back.svg");
                     trailing_clicked => { root.app_bar_back(); }
                 }
@@ -620,6 +628,7 @@ export component MainWindow inherits Window {
                 track_or_device: root.track_or_device;
                 stream_codec: root.stream_codec;
                 artist_marquee_text: root.artist_marquee_text;
+                show_general <=> root.show_general;
                 show_themes <=> root.show_themes;
                 show_cover_art <=> root.show_cover_art;
                 show_cover_art_providers <=> root.show_cover_art_providers;
@@ -634,6 +643,10 @@ export component MainWindow inherits Window {
                 visualizer_settings: root.visualizer_settings;
                 advanced_settings: root.advanced_settings;
                 speaker_alias <=> root.speaker_alias;
+                general_device_name_draft <=> root.general_device_name_draft;
+                general_saving: root.general_saving;
+                general_status_text <=> root.general_status_text;
+                general_status_error <=> root.general_status_error;
 
                 toggle_play_pause => { root.toggle_play_pause(); }
                 next_track => { root.next_track(); }
@@ -663,6 +676,7 @@ export component MainWindow inherits Window {
                 font_scale_changed(val) => { root.font_scale_changed(val); }
                 setting_step(id, dir) => { root.setting_step(id, dir); }
                 setting_toggle(id, right) => { root.setting_toggle(id, right); }
+                save_device_name(name) => { root.save_device_name(name); }
             }
         }
 

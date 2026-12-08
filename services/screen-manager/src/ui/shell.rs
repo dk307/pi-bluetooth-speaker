@@ -2037,6 +2037,10 @@ impl AppShell {
 
         if let Some(alias) = &update.adapter_alias {
             w.set_bt_devices_subtitle(format!("Visible as \"{alias}\"").into());
+            w.set_speaker_alias(alias.as_ref().into());
+            if !w.get_show_general() {
+                w.set_general_device_name_draft(alias.as_ref().into());
+            }
         }
         w.set_bt_scanning(update.scanning);
         w.set_bt_device_rows(slint::ModelRc::new(slint::VecModel::from(update.rows)));
@@ -2639,6 +2643,47 @@ impl AppShell {
                 tracing::debug!("Bluetooth delete dialog cancelled");
             }
         });
+
+        let win = self.window.as_weak();
+        let device_cmds = Rc::clone(&self.device_commands);
+        self.window.on_save_device_name(move |raw_name| {
+            let Some(w) = win.upgrade() else {
+                return;
+            };
+            let trimmed = raw_name.as_str().trim();
+            if trimmed.is_empty() {
+                w.set_general_status_error(true);
+                w.set_general_status_text("Device name cannot be empty".into());
+                return;
+            }
+            w.set_general_device_name_draft(trimmed.into());
+            w.set_general_saving(true);
+            w.set_general_status_error(false);
+            w.set_general_status_text("Saving...".into());
+            push_device_command(
+                &device_cmds,
+                speaker_bluetooth::DeviceCommand::SetAdapterAlias(trimmed.into()),
+            );
+        });
+    }
+
+    /// Applies the D-Bus result of a General Setup device-name update.
+    pub fn apply_alias_save_result(&self, result: Result<Box<str>, Box<str>>) {
+        let w = &self.window;
+        w.set_general_saving(false);
+        match result {
+            Ok(alias) => {
+                w.set_speaker_alias(alias.as_ref().into());
+                w.set_general_device_name_draft(alias.as_ref().into());
+                w.set_bt_devices_subtitle(format!("Visible as \"{alias}\"").into());
+                w.set_general_status_error(false);
+                w.set_general_status_text("Device name updated".into());
+            }
+            Err(err) => {
+                w.set_general_status_error(true);
+                w.set_general_status_text(err.as_ref().into());
+            }
+        }
     }
 
     /// Registers `VirtualKeyboard` backspace and Network settings screen callbacks.

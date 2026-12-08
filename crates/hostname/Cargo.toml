@@ -1,0 +1,19 @@
+[package]
+name = "speaker-hostname"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Appliance hostname and device-name synchronization over D-Bus"
+
+[dependencies]
+speaker-common = { workspace = true }
+speaker-bluetooth = { workspace = true }
+tracing = { workspace = true }
+zbus = { workspace = true }
+
+[dev-dependencies]
+speaker-bluetooth = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true
