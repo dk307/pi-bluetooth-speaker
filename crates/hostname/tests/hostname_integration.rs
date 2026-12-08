@@ -81,7 +81,7 @@ fn system_setup_mock_synchronizes_bluetooth_hostname_and_upmpdcli() {
     assert!(bt_err.summary().contains("Bluetooth error"));
     bt_mock.set_fault(None);
 
-    // Fault on SystemSetup mock propagates cleanly.
+    // Fault on SystemSetup mock propagates cleanly without mutating BlueZ alias.
     ctrl.set_fault(Some("hostname1 denied".into()));
     let sys_err = setup
         .set_device_name(&bt, Some("hci0"), "Other")
@@ -90,6 +90,10 @@ fn system_setup_mock_synchronizes_bluetooth_hostname_and_upmpdcli() {
     assert!(!sys_err.is_dbus());
     assert!(sys_err.source().is_none());
     assert!(sys_err.summary().contains("mock fault"));
+    assert_eq!(
+        bt.adapter_info().unwrap().unwrap().alias.as_ref(),
+        "Studio Monitor 1"
+    );
 
     let invalid = SystemError::invalid_input("bad");
     assert!(invalid.is_invalid_input());

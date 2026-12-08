@@ -306,25 +306,30 @@ impl SystemSetup {
         let device_name = DeviceName::parse(raw_name)?;
         let static_hostname = StaticHostname::from_device_name(&device_name);
 
-        bt.set_alias_for_adapter(target_adapter, device_name.as_str())?;
-
         match &self.backend {
             Backend::Mock(state) => {
+                {
+                    let guard = state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(ref fault) = guard.fault {
+                        return Err(SystemError::new(SystemErrorKind::MockFault {
+                            message: fault.clone(),
+                        }));
+                    }
+                }
+                bt.set_alias_for_adapter(target_adapter, device_name.as_str())?;
                 let mut guard = state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(ref fault) = guard.fault {
-                    return Err(SystemError::new(SystemErrorKind::MockFault {
-                        message: fault.clone(),
-                    }));
-                }
                 guard.pretty_hostname = Some(device_name.as_str().into());
                 guard.static_hostname = Some(static_hostname.as_str().into());
                 guard.restarted_units.push("upmpdcli.service".into());
             }
             Backend::Dbus => {
-                apply_dbus_hostnames(&device_name, &static_hostname)?;
-                restart_unit_best_effort("upmpdcli.service");
+                let conn = apply_dbus_hostnames(&device_name, &static_hostname)?;
+                bt.set_alias_for_adapter(target_adapter, device_name.as_str())?;
+                restart_unit_best_effort(&conn, "upmpdcli.service");
             }
         }
 
@@ -343,7 +348,7 @@ impl SystemSetup {
 fn apply_dbus_hostnames(
     device_name: &DeviceName,
     static_hostname: &StaticHostname,
-) -> Result<(), SystemError> {
+) -> Result<zbus::blocking::Connection, SystemError> {
     let conn = zbus::blocking::Connection::system().map_err(|source| {
         SystemError::new(SystemErrorKind::Dbus {
             details: "failed to connect to system D-Bus".into(),
@@ -379,13 +384,10 @@ fn apply_dbus_hostnames(
         }));
     }
 
-    Ok(())
+    Ok(conn)
 }
 
-fn restart_unit_best_effort(unit: &str) {
-    let Ok(conn) = zbus::blocking::Connection::system() else {
-        return;
-    };
+fn restart_unit_best_effort(conn: &zbus::blocking::Connection, unit: &str) {
     if let Err(err) = conn.call_method(
         Some("org.freedesktop.systemd1"),
         "/org/freedesktop/systemd1",
@@ -393,10 +395,10 @@ fn restart_unit_best_effort(unit: &str) {
         "RestartUnit",
         &(unit, "replace"),
     ) {
-        tracing::debug!(
+        tracing::warn!(
             unit,
             error = %err,
-            "Best-effort systemd unit restart skipped"
+            "Failed to restart systemd unit after hostname update"
         );
     }
 }

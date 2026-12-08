@@ -1642,6 +1642,19 @@ fn general_setup_screen_navigation_and_device_name_command_flow() {
     assert!(w.get_general_status_error());
     assert_eq!(w.get_general_status_text().as_str(), "Adapter offline");
 
+    // Full command queue rejects save without leaving general_saving stuck true.
+    for _ in 0..32 {
+        assert!(queue.try_push(DeviceCommand::Refresh));
+    }
+    w.invoke_save_device_name("Queued Too Late".into());
+    assert!(!w.get_general_saving());
+    assert!(w.get_general_status_error());
+    assert_eq!(
+        w.get_general_status_text().as_str(),
+        "Unable to queue update; please try again"
+    );
+    let _ = queue.drain();
+
     // app_bar_back closes General Setup before leaving Tab 5.
     w.invoke_app_bar_back();
     assert!(!w.get_show_general());
