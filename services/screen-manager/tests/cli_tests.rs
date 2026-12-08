@@ -60,8 +60,8 @@ fn screen_manager_binary_executes() {
     let (status, _, stderr) = run_cli_with_timeout(bin_path, &[], SCREEN_MANAGER_MAIN_TIMEOUT);
 
     assert!(status.success());
-    assert!(stderr.contains("DietPi Screen Manager Service running on Raspberry Pi 3 (aarch64)"));
-    assert!(stderr.contains("arm-cortex-a53"));
+    assert!(stderr.contains("DietPi Screen Manager Service running on Raspberry Pi 4 (aarch64)"));
+    assert!(stderr.contains("arm-cortex-a72"));
     assert!(stderr.contains("Screen manager service started"));
 
     // Test help flags

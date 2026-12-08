@@ -1,0 +1,44 @@
+# green led always on when running.
+dtparam=act_led_trigger=default-on
+
+#-------GPU memory splits-------
+gpu_mem_1024=64
+
+#-------I2C-------------
+dtparam=i2c_arm=on
+
+#-------SPI-------------
+#dtparam=spi=off
+
+#-------Serial/UART-----
+enable_uart=0
+
+#-------SD card HPD-----
+# Comment to enable SD card hot-plug detection, while booting via USB or network.
+# NB: This causes constant CPU load and kernel errors when no SD card is inserted.
+dtparam=sd_poll_once
+
+#
+dtparam=audio=off
+dtoverlay=disable-bt
+
+# InnoMaker AMP Pro (Infineon MERUS MA12070P) driver, but using generic one
+dtoverlay=hifiberry-dac
+
+# 1-Wire Thermal Sensor - GPIO 26 (Physical Pin 37)
+dtoverlay=w1-gpio,gpiopin=26,pullup=0
+
+# Display driver
+dtoverlay=vc4-kms-v3d,nohdmi
+dtoverlay=vc4-kms-dsi-7inch
+#dtoverlay=vc4-kms-dsi-waveshare-800x480
+
+
+#############
+# Overclock
+#############
+initial_turbo=60
+arm_boost=1
+temp_limit=85
+over_voltage=2
+v3d_freq=550

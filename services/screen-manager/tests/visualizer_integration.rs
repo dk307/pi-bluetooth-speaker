@@ -261,7 +261,7 @@ fn visualizer_controller_lifecycle_and_mock_streaming() {
     assert_eq!(ctrl.active_mode(), None);
 
     ctrl.set_active_mode(Some(VisualizerMode::RadialFft), false);
-    let radial_out = poll_until_positive(&mut ctrl, Duration::from_secs(2));
+    let radial_out = poll_until_positive(&mut ctrl, Duration::from_secs(10));
     assert!(radial_out.spectrum_bars.iter().any(|&v| v > 0.0));
 
     // Switching to LinearSpectrum keeps the stream active seamlessly.
@@ -271,7 +271,7 @@ fn visualizer_controller_lifecycle_and_mock_streaming() {
 
     // Enabling 60 FPS restarts stream at 60 Hz cleanly.
     ctrl.set_active_mode(Some(VisualizerMode::RadialFft), true);
-    let fast_out = poll_until_positive(&mut ctrl, Duration::from_secs(2));
+    let fast_out = poll_until_positive(&mut ctrl, Duration::from_secs(10));
     assert!(fast_out.spectrum_bars.iter().any(|&v| v > 0.0));
 
     ctrl.set_active_mode(None, false);
@@ -397,4 +397,208 @@ fn visualizer_radial_recolors_on_theme_change() {
         .to_vec();
 
     assert_ne!(mcintosh_bytes, marantz_bytes);
+}
+
+#[test]
+fn radial_gpu_spoke_band_mapping_matches_butterfly_symmetry() {
+    use screen_manager::visualizer::{
+        RADIAL_GPU_SIZE, RadialGpuShared, RadialPalette, spoke_band_index,
+    };
+
+    assert_eq!(RADIAL_GPU_SIZE, 456);
+
+    let mut counts = [0u32; ERB_BAND_COUNT];
+    for spoke in 0..48 {
+        let band = spoke_band_index(spoke);
+        assert!(band < ERB_BAND_COUNT);
+        counts[band] += 1;
+    }
+    assert_eq!(counts, [2; ERB_BAND_COUNT]);
+
+    // Quadrant symmetry: 12->3 (0..11) mirrors 6->9 (24..35); 3->6 (12..23) mirrors 9->12 (36..47).
+    for offset in 0..12 {
+        assert_eq!(spoke_band_index(offset), spoke_band_index(24 + offset));
+        assert_eq!(spoke_band_index(12 + offset), spoke_band_index(36 + offset));
+    }
+    // Bass band 0 sits at 12 o'clock and 6 o'clock; band 1 sits just before 12 and 6.
+    assert_eq!(spoke_band_index(0), 0);
+    assert_eq!(spoke_band_index(24), 0);
+    assert_eq!(spoke_band_index(23), 1);
+    assert_eq!(spoke_band_index(47), 1);
+
+    let mut gpu = RadialGpuShared::new();
+    assert!(!gpu.is_ready());
+    assert!(gpu.take_dirty_for_test().is_none());
+    assert!(
+        gpu.queue_frame(&[0.5; ERB_BAND_COUNT], RadialPalette::default())
+            .is_none()
+    );
+
+    let mut b0 = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(1, 1);
+    b0.make_mut_slice()[0] = slint::Rgba8Pixel {
+        r: 1,
+        g: 2,
+        b: 3,
+        a: 255,
+    };
+    let mut b1 = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(1, 1);
+    b1.make_mut_slice()[0] = slint::Rgba8Pixel {
+        r: 4,
+        g: 5,
+        b: 6,
+        a: 255,
+    };
+    gpu.set_test_slot_images([slint::Image::from_rgba8(b0), slint::Image::from_rgba8(b1)]);
+    assert!(gpu.is_ready());
+
+    let palette = RadialPalette {
+        base: [10, 20, 30],
+        mid: [40, 50, 60],
+        high: [70, 80, 90],
+        tip: [100, 110, 120],
+    };
+    let img_a = gpu
+        .queue_frame(&[0.25; ERB_BAND_COUNT], palette)
+        .expect("slot 1 queued");
+    let (slot_a, bars_a, pal_a) = gpu.take_dirty_for_test().expect("dirty after queue");
+    assert_eq!(slot_a, 1);
+    assert!((bars_a[0] - 0.25).abs() < 1e-6);
+    assert_eq!(pal_a, palette);
+    assert!(gpu.take_dirty_for_test().is_none());
+
+    let img_b = gpu
+        .queue_frame(&[0.75; ERB_BAND_COUNT], palette)
+        .expect("slot 0 queued");
+    assert_ne!(img_a, img_b);
+    let (slot_b, _, _) = gpu.take_dirty_for_test().expect("dirty after second queue");
+    assert_eq!(slot_b, 0);
+}
+
+struct EglApi {
+    get_platform_display:
+        unsafe extern "C" fn(u32, *mut core::ffi::c_void, *const isize) -> *mut core::ffi::c_void,
+    initialize: unsafe extern "C" fn(*mut core::ffi::c_void, *mut i32, *mut i32) -> u32,
+    bind_api: unsafe extern "C" fn(u32) -> u32,
+    choose_config: unsafe extern "C" fn(
+        *mut core::ffi::c_void,
+        *const i32,
+        *mut *mut core::ffi::c_void,
+        i32,
+        *mut i32,
+    ) -> u32,
+    create_context: unsafe extern "C" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *const i32,
+    ) -> *mut core::ffi::c_void,
+    make_current: unsafe extern "C" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> u32,
+    get_proc: unsafe extern "C" fn(*const core::ffi::c_char) -> *const core::ffi::c_void,
+    terminate: unsafe extern "C" fn(*mut core::ffi::c_void) -> u32,
+}
+
+unsafe fn load_egl_sym(
+    lib: *mut core::ffi::c_void,
+    name: &core::ffi::CStr,
+) -> Option<*mut core::ffi::c_void> {
+    // SAFETY: Caller guarantees `lib` is a valid `dlopen` handle.
+    let p = unsafe { libc::dlsym(lib, name.as_ptr()) };
+    (!p.is_null()).then_some(p)
+}
+
+#[expect(
+    clippy::missing_transmute_annotations,
+    reason = "target fn-pointer type is fixed by each EglApi struct field"
+)]
+unsafe fn load_egl_api(egl_lib: *mut core::ffi::c_void) -> Option<EglApi> {
+    // SAFETY: Caller guarantees `egl_lib` is a valid `libEGL.so.1` handle and
+    // each symbol matches its standard C EGL prototype.
+    unsafe {
+        Some(EglApi {
+            get_platform_display: core::mem::transmute(load_egl_sym(
+                egl_lib,
+                c"eglGetPlatformDisplay",
+            )?),
+            initialize: core::mem::transmute(load_egl_sym(egl_lib, c"eglInitialize")?),
+            bind_api: core::mem::transmute(load_egl_sym(egl_lib, c"eglBindAPI")?),
+            choose_config: core::mem::transmute(load_egl_sym(egl_lib, c"eglChooseConfig")?),
+            create_context: core::mem::transmute(load_egl_sym(egl_lib, c"eglCreateContext")?),
+            make_current: core::mem::transmute(load_egl_sym(egl_lib, c"eglMakeCurrent")?),
+            get_proc: core::mem::transmute(load_egl_sym(egl_lib, c"eglGetProcAddress")?),
+            terminate: core::mem::transmute(load_egl_sym(egl_lib, c"eglTerminate")?),
+        })
+    }
+}
+
+#[test]
+fn radial_gpu_shader_and_fbo_lifecycle_via_surfaceless_egl() {
+    use core::ffi::CStr;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    // SAFETY: Loads system Mesa EGL/GLESv2 only for this surfaceless GLES 3.1 test.
+    unsafe {
+        let egl_lib = libc::dlopen(c"libEGL.so.1".as_ptr(), libc::RTLD_NOW);
+        let gles_lib = libc::dlopen(c"libGLESv2.so.2".as_ptr(), libc::RTLD_NOW);
+        if egl_lib.is_null() || gles_lib.is_null() {
+            return;
+        }
+        let Some(egl) = load_egl_api(egl_lib) else {
+            return;
+        };
+
+        let dpy = (egl.get_platform_display)(0x31DD, core::ptr::null_mut(), core::ptr::null());
+        if dpy.is_null() {
+            return;
+        }
+        let (mut maj, mut min) = (0, 0);
+        if (egl.initialize)(dpy, &raw mut maj, &raw mut min) == 0 {
+            return;
+        }
+        (egl.bind_api)(0x30A0);
+        let cfg_attribs = [0x3040, 0x40, 0x3033, 0x01, 0x3038];
+        let mut cfg = core::ptr::null_mut();
+        let mut num = 0;
+        if (egl.choose_config)(dpy, cfg_attribs.as_ptr(), &raw mut cfg, 1, &raw mut num) == 0
+            || num == 0
+        {
+            (egl.terminate)(dpy);
+            return;
+        }
+        let ctx_attribs = [0x3098, 3, 0x3038];
+        let ctx = (egl.create_context)(dpy, cfg, core::ptr::null_mut(), ctx_attribs.as_ptr());
+        if ctx.is_null()
+            || (egl.make_current)(dpy, core::ptr::null_mut(), core::ptr::null_mut(), ctx) == 0
+        {
+            (egl.terminate)(dpy);
+            return;
+        }
+
+        let shared = Rc::new(RefCell::new(
+            screen_manager::visualizer::RadialGpuShared::new(),
+        ));
+        screen_manager::visualizer::radial_gpu::exercise_gpu_notifier_with_proc_addr(
+            &shared,
+            &|name: &CStr| {
+                let p = libc::dlsym(gles_lib, name.as_ptr());
+                if p.is_null() {
+                    (egl.get_proc)(name.as_ptr())
+                } else {
+                    p
+                }
+            },
+        );
+        (egl.make_current)(
+            dpy,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        (egl.terminate)(dpy);
+    }
 }

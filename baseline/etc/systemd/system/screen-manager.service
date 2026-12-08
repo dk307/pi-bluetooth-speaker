@@ -7,7 +7,7 @@ Wants=camilladsp.service bt-manager.service
 Type=simple
 User=root
 Environment=RUST_LOG=info
-ExecStart=/usr/local/bin/screen-manager --loop
+ExecStart=/usr/local/bin/screen-manager
 Restart=always
 RestartSec=2
 

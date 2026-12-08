@@ -34,4 +34,4 @@ The appliance architecture is designed to support independent, lightweight daemo
 To add a new Rust service to the workspace:
 1. Create `services/<service-name>/` with its own `Cargo.toml`.
 2. Add `"services/<service-name>"` to the `members` array in the root [Cargo.toml](../Cargo.toml).
-3. The new service will automatically inherit the Cortex-A53 compiler flags and release profiles from the root workspace and `.cargo/config.toml`.
+3. The new service will automatically inherit the Cortex-A72 compiler flags and release profiles from the root workspace and `.cargo/config.toml`.

@@ -68,7 +68,6 @@ The system features:
   - Kernel Device: `raspberrypi-ts` (`/dev/input/event0`, `/dev/input/mouse0`).
   - Sysfs Node: `/devices/platform/soc/soc:firmware/soc:firmware:touchscreen/input/input0`.
 - **Backlight Control:** Linux sysfs interface at `/sys/class/backlight/rpi_backlight` (255/255).
-- **Console Cursor:** Suppressed via `vt.global_cursor_default=0` in `/boot/firmware/cmdline.txt`.
 - *Note on Legacy Service:* A legacy `/etc/systemd/system/touchscreen-init.service` and commented-out overlays in `/boot/firmware/config.txt` for an *Elecrow FT6336U* were left over from earlier experiments. As confirmed by `dmesg` (`edt_ft5x06 1-0038: touchscreen probe failed`) and `i2cdetect -y 1`, no Elecrow touch controller is present on the I2C bus; the active touchscreen is solely the Freenove DSI display via `raspberrypi-ts`.
 
 ### 2.4. Temperature Sensor (1-Wire)
@@ -937,12 +936,4 @@ apt install -y python3-pil python3-spidev python3-rpi.gpio python3-smbus2
 
 # CamillaDSP Python Client (pycamilladsp)
 pip install --break-system-packages git+https://github.com/HEnquist/pycamilladsp.git
-```
-
-### 10.11. Console Display Formatting & USB/DMA Boot Flags
-Suppresses the blinking text cursor on the framebuffer / DSI display console, expands the atomic DMA pool to 4 MiB, and disables the 64-bit emulated `dwc_otg` FIQ/FSM to prevent RTL8761BU `command tx timeout` wedges under 60 fps visualizer load (see [bluetooh_disconnect_issues.md](bluetooh_disconnect_issues.md)):
-```bash
-for p in vt.global_cursor_default=0 coherent_pool=4M dwc_otg.fiq_enable=0 dwc_otg.fiq_fsm_enable=0; do
-  grep -qE "(^|[[:space:]])${p%%=*}=" /boot/firmware/cmdline.txt || sudo sed -i "s/$/ $p/" /boot/firmware/cmdline.txt
-done
 ```

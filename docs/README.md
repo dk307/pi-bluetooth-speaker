@@ -35,3 +35,4 @@ This directory contains the system audit reports, architectural specifications, 
 | [pr20_leftovers_refactor_plan.md](pr20_leftovers_refactor_plan.md) | Markdown | Follow-up refactoring notes from PR #20. |
 | [pr21_next_pr_findings.md](pr21_next_pr_findings.md) | Markdown | Review findings and action items carried forward from PR #21. |
 | [requirements-python-ui.txt](requirements-python-ui.txt) | Text | Pinned Python dependencies for the Python UI reference implementation and diagnostic utilities. |
+| [baseline/README.md — APT Package Manifest](../baseline/README.md#6-apt-package-manifest) | Markdown | Maintained list of Debian 13 (Trixie) / DietPi `arm64` APT packages for Pi 4 provisioning. |

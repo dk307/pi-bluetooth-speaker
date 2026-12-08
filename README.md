@@ -1,12 +1,12 @@
 # Raspberry Pi Audiophile Bluetooth Speaker & DSP Sink
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Platform: Raspberry Pi 3](https://img.shields.io/badge/Platform-Raspberry%20Pi%203%20Model%20B-c51a4a.svg)](https://www.raspberrypi.com/products/raspberry-pi-3-model-b/)
+[![Platform: Raspberry Pi 4](https://img.shields.io/badge/Platform-Raspberry%20Pi%204%20Model%20B-c51a4a.svg)](https://www.raspberrypi.com/products/raspberry-pi-4-model-b/)
 [![OS: Debian 13 (Trixie) / DietPi](https://img.shields.io/badge/OS-DietPi%20aarch64-green.svg)](https://dietpi.com/)
 [![Rust: 2024 Edition](https://img.shields.io/badge/Rust-2024%20Pinned-orange.svg)](https://www.rust-lang.org/)
 [![codecov](https://codecov.io/gh/dk307/pi-bluetooth-speaker/branch/main/graph/badge.svg)](https://codecov.io/gh/dk307/pi-bluetooth-speaker)
 
-An audiophile-grade Bluetooth audio receiver, active loudspeaker DSP crossover server, and interactive touch console engineered for the **Raspberry Pi 3 Model B (DietPi / Debian 13 Trixie, aarch64)**.
+An audiophile-grade Bluetooth audio receiver, active loudspeaker DSP crossover server, and interactive touch console engineered for the **Raspberry Pi 4 Model B (DietPi / Debian 13 Trixie, aarch64)**.
 
 Repository: [https://github.com/dk307/pi-bluetooth-speaker](https://github.com/dk307/pi-bluetooth-speaker)
 
@@ -44,7 +44,7 @@ Appliance services coordinate over D-Bus and WebSocket:
 - **`audio-manager`** (`org.speaker.AudioManager`): Single hardware owner of the Merus MA12070P amplifier volume/mute over I2C, dynamic sample-rate switching (`rate_watch`), and CamillaDSP state-driven PLL-gated unmute (`dsp_watch`).
 - **`bt-manager`** (`org.speaker.Bluetooth`, `org.speaker.CoverArt`): BlueZ/BlueALSA pairing agent, active-source arbiter, AVRCP volume sync to `audio-manager`, and BIP cover-art fetcher.
 - **`screen-manager`**: Touchscreen console (`800x480` LinuxKMS/DRM + Skia OpenGL), radial FFT & 24-band ERB spectrum visualizer, Material 3 dynamic cover-art auto-theming, EC12 rotary encoder sync, and BH1750 ambient auto-brightness.
-- **`mpd`** (`mpd.service`): Headless Cortex-A53-tuned `MPD v0.25` streaming and internet radio daemon (`/usr/local/bin/mpd`).
+- **`mpd`** (`mpd.service`): Headless Cortex-A72-tuned `MPD v0.25` streaming and internet radio daemon (`/usr/local/bin/mpd`).
 
 ---
 
@@ -53,7 +53,7 @@ Appliance services coordinate over D-Bus and WebSocket:
 ```text
 pi-bluetooth-speaker/
 ├── .cargo/
-│   └── config.toml           # Cortex-A53 NEON vectorization & cross-compile tuning
+│   └── config.toml           # Cortex-A72 NEON vectorization & cross-compile tuning
 ├── AGENTS.md                 # Agent instructions & guidelines (root)
 ├── CHANGELOG.md              # Release changelog (managed by release-plz)
 ├── Cargo.toml                # Root Cargo workspace manifest
@@ -81,12 +81,12 @@ pi-bluetooth-speaker/
 │   ├── audio-manager/        # Merus MA12070P volume/mute owner, rate_watch & dsp_watch (audio-manager.service)
 │   ├── bt-manager/           # Bluetooth Manager daemon, active-source arbiter & BIP cover art (bt-manager.service)
 │   └── screen-manager/       # Touchscreen UI (LinuxKMS + Skia OpenGL), visualizer & auto-brightness (screen-manager.service)
-├── scripts/                  # Cross-compilation & deployment helpers for Raspberry Pi 3
-│   ├── build_bluealsa_pi.sh  # Build private A53-tuned BlueALSA v5.0.0 stack
+├── scripts/                  # Cross-compilation & deployment helpers for Raspberry Pi 4
+│   ├── build_bluealsa_pi.sh  # Build private A72-tuned BlueALSA v5.0.0 stack
 │   ├── build_bluez_pi.sh     # Build patched BlueZ 5.88
 │   ├── build_camilladsp_pi.sh# Build CamillaDSP 5.0.0-beta.2
-│   ├── build_mesa_vc4_pi.sh  # Build vc4-only Mesa for VideoCore IV Skia OpenGL
-│   ├── build_mpd_pi.sh       # Cross-compile MPD v0.25 with Cortex-A53 tuning
+│   ├── build_mesa_vc4_pi.sh  # Build LLVM-free vc4+v3d Mesa for VideoCore VI Skia OpenGL
+│   ├── build_mpd_pi.sh       # Cross-compile MPD v0.25 with Cortex-A72 tuning
 │   ├── deploy_binaries.sh    # Deploy release binaries to Pi /usr/local/bin with sha256 check
 │   └── codecs/               # Audio codec build helpers
 ├── tools/                    # Hardware diagnostic utilities
@@ -100,10 +100,10 @@ pi-bluetooth-speaker/
 
 | Component | Hardware Model | Connection / Bus | Purpose |
 | :--- | :--- | :--- | :--- |
-| **SBC** | Raspberry Pi 3 Model B Rev 1.2 | — | Quad-core ARM Cortex-A53 (aarch64) |
+| **SBC** | Raspberry Pi 4 Model B | — | Quad-core ARM Cortex-A72 (aarch64) |
 | **Amplifier HAT** | InnoMaker Merus MA12070P | I2S (`card 1`, `sndrpihifiberry`) & I2C-1 (`0x20`) | Multi-level Class-D amplifier |
 | **Bluetooth Dongle** | TP-Link UB500 (Bluetooth 5.0) | USB 2.0 (`2357:0604`) | High-res A2DP reception |
-| **Display & Touch** | Freenove 4.3" MIPI DSI IPS Screen | MIPI DSI ribbon cable | 800x480 DRM/KMS (`vc4` Skia OpenGL) & libinput touch |
+| **Display & Touch** | Freenove 4.3" MIPI DSI IPS Screen | MIPI DSI ribbon cable | 800x480 DRM/KMS (`vc4`+`v3d` Skia OpenGL) & libinput touch |
 | **Rotary Controller**| TOP-UP EC12 Encoder + Push + RGB | BCM 24/25, BCM 22, BCM 12/16/20 | Hardware volume, mute/pause, audio-reactive LED |
 | **Cooling Fan** | Noctua 4-pin PWM 5V Fan | BCM 13 (PWM), BCM 6 (Tach) | Thermal loop cooling & RPM monitoring |
 | **Light Sensor** | BH1750 Ambient Light Sensor | I2C-1 (`0x23`) | Auto-dimming display backlight |
@@ -125,7 +125,7 @@ cd baseline
 ### Building & Deploying the Appliance Binaries
 
 ```bash
-# Build release binaries optimized for Cortex-A53
+# Build release binaries optimized for Cortex-A72
 cargo build --target aarch64-unknown-linux-gnu --release --bins
 
 # Deploy release binaries to the Raspberry Pi (/usr/local/bin) with sha256 verification

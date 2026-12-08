@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# build_mpd_pi.sh - Cross-compile and deploy MPD v0.25 for Raspberry Pi 3.
+# build_mpd_pi.sh - Cross-compile and deploy MPD v0.25 for Raspberry Pi 4.
 #
 # Clones MusicPlayerDaemon/MPD at pinned v0.25, fetches a pinned Debian 13
-# Trixie arm64 sysroot, cross-compiles with Cortex-A53 tuning via Meson + Ninja
+# Trixie arm64 sysroot, cross-compiles with Cortex-A72 tuning via Meson + Ninja
 # (streaming/radio-only, ALSA, systemd notify; no D-Bus, no mDNS, no local DB),
 # verifies ELF/GLIBC/GLIBCXX/DT_NEEDED ABI compatibility, and (with
 # --phase apply --i-have-approval) installs strictly to /usr/local/bin/mpd,
@@ -86,7 +86,7 @@ die() { echo "[mpd] ERROR: $*" >&2; exit 1; }
 
 verify_sysroot_pc() {
   local pc missing=()
-  for pc in alsa libcurl libavformat libavcodec libavutil expat libmpg123 \
+  for pc in alsa libcurl expat libmpg123 \
             flac opus vorbis ogg soxr libsystemd fmt; do
     [[ -f "${SYSROOT}/usr/lib/aarch64-linux-gnu/pkgconfig/${pc}.pc" ]] \
       || missing+=("${pc}.pc")
@@ -164,8 +164,8 @@ strip = 'aarch64-linux-gnu-strip'
 pkg-config = 'pkg-config'
 
 [built-in options]
-c_args = ['-O3', '-mcpu=cortex-a53+crc+simd', '-ftree-vectorize', '--sysroot=${SYSROOT}']
-cpp_args = ['-O3', '-mcpu=cortex-a53+crc+simd', '-ftree-vectorize', '--sysroot=${SYSROOT}']
+c_args = ['-O3', '-mcpu=cortex-a72+crc+simd', '-ftree-vectorize', '--sysroot=${SYSROOT}']
+cpp_args = ['-O3', '-mcpu=cortex-a72+crc+simd', '-ftree-vectorize', '--sysroot=${SYSROOT}']
 c_link_args = ['--sysroot=${SYSROOT}', '-Wl,--as-needed', '-Wl,--gc-sections', '-Wl,-O1', '-Wl,--allow-shlib-undefined', '-Wl,--wrap=log10f', '-Wl,-rpath-link,${SYSROOT}/usr/lib/aarch64-linux-gnu', '-Wl,-rpath-link,${SYSROOT}/lib/aarch64-linux-gnu']
 cpp_link_args = ['--sysroot=${SYSROOT}', '-Wl,--as-needed', '-Wl,--gc-sections', '-Wl,-O1', '-Wl,--allow-shlib-undefined', '-Wl,--wrap=log10f', '-Wl,-rpath-link,${SYSROOT}/usr/lib/aarch64-linux-gnu', '-Wl,-rpath-link,${SYSROOT}/lib/aarch64-linux-gnu']
 
@@ -176,7 +176,7 @@ pkg_config_libdir = '${pc_libdir}'
 [host_machine]
 system = 'linux'
 cpu_family = 'aarch64'
-cpu = 'cortex-a53'
+cpu = 'cortex-a72'
 endian = 'little'
 EOF
 }
@@ -229,7 +229,7 @@ phase_build() {
     -Dauto_features=disabled
     -Dalsa=enabled
     -Dcurl=enabled
-    -Dffmpeg=enabled
+    -Dffmpeg=disabled
     -Dexpat=enabled
     -Dfaad=enabled
     -Dmpg123=enabled
@@ -302,7 +302,7 @@ pending_apply=()
 for lib in "$@"; do
   if ! grep -Fq "${lib}" <<<"${cache}"; then
     case "${lib}" in
-      libavformat.so.61|libfaad.so.2) pending_apply+=("${lib}") ;;
+      libsoxr.so.0|libFLAC.so.14|libfaad.so.2|libogg.so.0|libvorbis.so.0) pending_apply+=("${lib}") ;;
       *) missing+=("${lib}") ;;
     esac
   fi
@@ -359,7 +359,7 @@ fi
 
 # 2. Install only missing runtime shared libraries + mpc (never mpd)
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y libavformat61 libfaad2 mpc
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libsoxr0 libflac14 libfaad2 libogg0 libvorbis0a mpc
 
 chmod +x "${RBIN}"
 VER_OUT="$("${RBIN}" --version)"

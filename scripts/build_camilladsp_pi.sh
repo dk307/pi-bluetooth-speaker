@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #
-# build_camilladsp_pi.sh - Cross-compile and install CamillaDSP 5.0.0-beta.2 for Raspberry Pi 3.
+# build_camilladsp_pi.sh - Cross-compile and install CamillaDSP 5.0.0-beta.2 for Raspberry Pi 4.
 #
 # Clones HEnquist/camilladsp at the pinned v5.0.0-beta.2 tag, applies the
 # GLIBC_2.17 log10f symbol-versioning directive (matching crates/common/src/glibc.rs)
 # so the binary runs on Debian 13 Trixie (glibc 2.41), cross-compiles for
-# aarch64-unknown-linux-gnu (Cortex-A53, NEON, LTO), validates the target config
+# aarch64-unknown-linux-gnu (Cortex-A72, NEON+CRC, LTO), validates the target config
 # on the Pi, backs up any previous binary, installs to /usr/local/bin/camilladsp,
 # and restarts camilladsp.service.
 #
@@ -51,13 +51,13 @@ if ! grep -q 'log10f@GLIBC_2.17' src/bin.rs; then
   echo "[camilladsp] Applied GLIBC_2.17 log10f symver to src/bin.rs."
 fi
 
-echo "[camilladsp] Building ${CAMILLADSP_TAG} for aarch64-unknown-linux-gnu (Cortex-A53)..."
+echo "[camilladsp] Building ${CAMILLADSP_TAG} for aarch64-unknown-linux-gnu (Cortex-A72)..."
 CARGO_PROFILE_RELEASE_LTO=fat \
 CARGO_PROFILE_RELEASE_STRIP=true \
 PKG_CONFIG_SYSROOT_DIR_aarch64_unknown_linux_gnu=/ \
 PKG_CONFIG_LIBDIR_aarch64_unknown_linux_gnu=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig \
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
-RUSTFLAGS="-C target-cpu=cortex-a53 -C target-feature=+neon,-aes,-sha2 -C link-arg=-Wl,--as-needed -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,-O1" \
+RUSTFLAGS="-C target-cpu=cortex-a72 -C target-feature=+neon,+crc,-aes,-sha2 -C link-arg=-Wl,--as-needed -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,-O1" \
   cargo build --target aarch64-unknown-linux-gnu --release
 
 BIN_PATH="${PWD}/target/aarch64-unknown-linux-gnu/release/camilladsp"

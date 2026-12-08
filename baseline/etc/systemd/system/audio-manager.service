@@ -1,0 +1,14 @@
+[Unit]
+Description=Audio Manager - Hardware Volume/Mute Owner
+After=sound.target
+Requires=sound.target
+
+[Service]
+Type=dbus
+BusName=org.speaker.AudioManager
+ExecStart=/usr/local/bin/audio-manager
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

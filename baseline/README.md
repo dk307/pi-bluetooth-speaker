@@ -1,6 +1,6 @@
 # Raspberry Pi Audio Bluetooth Server & DSP Sink — Baseline State Package
 
-This repository folder (`baseline/`) contains a complete, verified snapshot of all configuration files, services, custom device tree overlays, scripts, and provisioning logic required to reproduce the audio Bluetooth receiver and DSP crossover server from scratch on a clean install of **Debian 13 (Trixie) / DietPi (aarch64)**.
+This repository folder (`baseline/`) contains a complete, verified snapshot of all configuration files, services, scripts, and provisioning logic required to reproduce the audio Bluetooth receiver and DSP crossover server from scratch on a clean install of **Debian 13 (Trixie) / DietPi (aarch64)**.
 
 ---
 
@@ -10,13 +10,10 @@ This repository folder (`baseline/`) contains a complete, verified snapshot of a
 baseline/
 ├── README.md                      # Comprehensive baseline documentation & guide
 ├── install.sh                     # Automated end-to-end clean installation & provisioning script
-├── verify.sh                      # Automated 25-point audit & validation test suite
+├── verify.sh                      # Automated 40-point audit & validation test suite
 ├── boot/
-│   ├── config.txt                 # Boot firmware configuration (/boot/firmware/config.txt)
-│   ├── cmdline.txt                # Kernel command line (vt.global_cursor_default=0, coherent_pool=4M, dwc_otg FIQ/FSM disabled)
-│   └── overlays/
-│       ├── merus-amp-custom.dtbo  # Precompiled custom device tree overlay (pinctrl stripped)
-│       └── make_custom_overlay.sh # Script to rebuild custom DTBO from stock merus-amp.dtbo
+│   └── firmware/
+│       └── config.txt             # Boot firmware configuration (/boot/firmware/config.txt)
 ├── etc/
 │   ├── asound.conf                # Direct ALSA Loopback pass-through (plug -> hw:Loopback,0,0, any rate)
 │   ├── alsa/
@@ -31,49 +28,39 @@ baseline/
 │   │   ├── snd-aloop.conf         # Autoload ALSA virtual loopback driver
 │   │   └── i2c-dev.conf           # Autoload I2C device nodes
 │   ├── dbus-1/system.d/
+│   │   ├── org.speaker.AudioManager.conf # D-Bus policy for audio-manager
 │   │   ├── org.speaker.Bluetooth.conf # D-Bus policy for active-source arbiter (bt-manager)
 │   │   └── org.speaker.CoverArt.conf  # D-Bus policy for BIP cover-art service (bt-manager)
-│   ├── mpd.conf                   # Streaming & internet-radio MPD v0.25 config (ALSA src_rmpd, mixer_type=null)
+│   ├── mpd.conf                   # Streaming & internet-radio MPD v0.25 config (ALSA src_mpd, mixer_type=null)
+│   ├── upmpdcli.conf              # UPnP / OpenHome renderer & radio media server config
 │   ├── speaker/
 │   │   └── stations.toml          # Curated station logo manifest (234 rules from moOde cfg_radio -> /var/lib/speaker/station-logos/)
 │   └── systemd/
 │       └── system/
+│           ├── audio-manager.service  # Hardware volume/mute owner service
 │           ├── camilladsp.service     # CamillaDSP 5.0 engine daemon (-w wait mode, WS on 127.0.0.1:1234)
 │           ├── bluealsa.service       # BlueALSA high-res A2DP audio sink daemon
-│           ├── bluealsa-aplay.service # Forwarder feeding BlueALSA audio into ALSA default (-S --volume=none --single-audio)
+│           ├── bluealsa-aplay.service # Forwarder feeding BlueALSA audio into ALSA src_bluetooth (-S --volume=none --single-audio)
+│           ├── bluetooth.service.d/
+│           │   └── override.conf      # BlueZ --experimental drop-in
 │           ├── bt-manager.service     # Bluetooth Manager & Cover Art service
 │           ├── mpd.service            # Music Player Daemon v0.25 system service (/usr/local/bin/mpd)
 │           ├── screen-manager.service # Touchscreen Appliance Console & Screen Manager service
-│           └── bt-agent.service       # Legacy standalone agent (superseded by bt-manager.service)
+│           ├── screen-manager.service.d/
+│           │   └── mesa-vc4.conf      # Private LLVM-free vc4+v3d Mesa + glibc arena tuning
+│           └── upmpdcli.service       # UPnP Media Renderer front-end to MPD
 ├── patches/
 │   ├── bluez-5.88-mediaplayer-refresh-track.patch
 │   └── bluez-5.88-track-duration.patch
-├── alsa/
-│   └── asound.state               # Persisted MA12070P hardware mixer gains & limiter states
-├── bin/
-│   └── bt-auto-trust-agent.py     # Legacy Python D-Bus auto-trust pairing handler (superseded by bt-manager)
-├── var/lib/mpd/playlists/
-│   └── stream_art_test.m3u        # Curated MPD stream-art & metadata test playlist (HLS, ICY MP3/AAC/FLAC, Zeno)
-└── scripts/
-    ├── read_temp.py               # DS18B20 1-Wire thermal monitor
-    ├── read_light_level.py        # BH1750 ambient light lux reader (I2C)
-    ├── test_fan.py                # 4-pin PWM fan speed control & tachometer RPM counter
-    ├── test_all_encoder.py        # EC12 rotary quadrature encoder, switch & RGB LED tester
-    ├── render_ui.py               # Framebuffer UI graphics renderer
-    ├── amp/
-    │   ├── camilladsp-status.py   # Live DSP load, buffer fill & dBFS level meters
-    │   ├── ma12070p_status.py     # Live MA12070P I2C register diagnostics & fault monitor
-    │   └── bt_status.py           # Bluetooth connection status & adapter query
-    └── freenove/
-        ├── display_info.py        # Freenove 4.3" DSI screen telemetry calibration tool
-        └── display_perf_test.py   # DSI framebuffer FPS and throughput benchmark
+└── var/lib/mpd/playlists/
+    └── stream_art_test.m3u        # Curated MPD stream-art & metadata test playlist (HLS, ICY MP3/AAC/FLAC, Zeno)
 ```
 
 ---
 
 ## 2. Quick Start: Recreating from Scratch on a Fresh Install
 
-On a fresh Debian 13 (Trixie) or DietPi aarch64 installation on a Raspberry Pi 3:
+On a fresh Debian 13 (Trixie) or DietPi aarch64 installation on a Raspberry Pi 4:
 
 ```bash
 # 1. Clone or copy the baseline folder to the target machine
@@ -84,7 +71,7 @@ ssh root@<rpi-ip>
 
 # 3. Run the automated installer
 cd /root/baseline
-chmod +x install.sh verify.sh boot/overlays/make_custom_overlay.sh
+chmod +x install.sh verify.sh
 sudo ./install.sh
 
 # 4. Reboot to apply device tree overlays and boot parameters
@@ -100,14 +87,15 @@ Once rebooted, run the included audit script:
 cd /root/baseline
 ./verify.sh
 ```
-This performs an automated 25-point check across:
-- Kernel modules (`snd-aloop`, `i2c-dev`, `snd_soc_ma120x0p`)
-- Systemd services (`bluetooth`, `bt-manager` [superseding `bt-agent`], `bluealsa`, `bluealsa-aplay`, `camilladsp`, and `mpd` when `/usr/local/bin/mpd` is installed)
-- Listening ports (`1234` for DSP WebSocket, `22` for SSH, and `6600` for MPD when `/usr/local/bin/mpd` is installed)
-- ALSA sound cards (Card 0 Loopback, Card 1 MA12070P Amp)
-- Hardware sensors (I2C address 0x20 amp, 0x23 BH1750 light sensor, 1-Wire DS18B20)
-- Display & Touch (`/dev/fb0`, `raspberrypi-ts` on `/dev/input/event0`)
-- Diagnostic scripts in `/root/`
+This performs an automated 40-point check across:
+- Kernel modules (`snd-aloop`, `i2c-dev`)
+- Systemd services (`bluetooth`, `bt-manager`, `bluealsa`, `bluealsa-aplay`, `camilladsp`, `audio-manager`, `mpd`, `upmpdcli`, `screen-manager`)
+- Listening ports (`1234` for DSP WebSocket, `6600` for MPD, `22` for SSH)
+- ALSA sound cards (`Loopback`, `sndrpihifiberry`)
+- Hardware sensors (I2C address `0x20` amp, `0x23` BH1750 light sensor, 1-Wire DS18B20)
+- Display & Touch (`/dev/fb0`, `raspberrypi-ts|ft5x06`, backlight `rpi_backlight|10-0045`)
+- Diagnostic CLI binaries in `/usr/local/bin/` (`amp-info`, `bt-info`, `dsp-info`, `encoder-read`, `light-read`, `temp-read`)
+- LLVM-free Mesa (`vc4+v3d`) in `/usr/local/lib/mesa-vc4`, `mesa-vc4.conf`, and `screen-manager` free of `libLLVM`
 
 ---
 
@@ -145,7 +133,7 @@ This performs an automated 25-point check across:
   [bluealsa.service (v5.0.0)]
          │
          ▼
-  [bluealsa-aplay.service -S -D default --volume=none --single-audio]
+  [bluealsa-aplay.service -S -D src_bluetooth --volume=none --single-audio]
          │  (100% bit-perfect PCM at native rate; bt-manager -> audio-manager D-Bus volume)
          ▼
   [ALSA Loopback Card 0: plug -> hw:Loopback,0,0 (pcm_notify=1, 44.1-192 kHz)]
@@ -160,3 +148,53 @@ This performs an automated 25-point check across:
          ▼
   [Physical Speakers]
 ```
+
+---
+
+## 6. APT Package Manifest
+
+Top-level Debian 13 (Trixie) / DietPi `arm64` packages required on the target Raspberry Pi 4 (transitive library dependencies are omitted).
+
+### Audio, Bluetooth & Network
+| Package | Purpose |
+| :--- | :--- |
+| `alsa-utils` | `aplay`, `amixer`, `alsactl` *(installed via `dietpi-config`)* |
+| `libfaad2` | AAC / HE-AAC decoder runtime (`mpd`, `--no-install-recommends`) |
+| `libflac14` | FLAC / Ogg FLAC decoder runtime (`mpd`, `--no-install-recommends`) |
+| `libjsoncpp26` | JSON-C++ runtime (`upmpdcli`, `--no-install-recommends`) |
+| `liblc3-1` | LC3 codec runtime (`bluealsa`, `--no-install-recommends`) |
+| `libmicrohttpd12t64` | Embedded HTTP server runtime (`upmpdcli`, `--no-install-recommends`) |
+| `libmp3lame0` | MP3 LAME runtime (`bluealsa`, `--no-install-recommends`) |
+| `libmpg123-0t64` | MP3 mpg123 runtime (`bluealsa` & `mpd`, `--no-install-recommends`) |
+| `libogg0` | Ogg container runtime (`mpd`, `--no-install-recommends`) |
+| `libopus0` | Opus codec runtime (`bluealsa` & `mpd`, `--no-install-recommends`) |
+| `libsbc1` | SBC codec runtime (`bluealsa`, `--no-install-recommends`) |
+| `libsoxr0` | SoX resampler runtime (`mpd`, `--no-install-recommends`) |
+| `libspandsp2t64` | SpanDSP mSBC/CVSD runtime (`bluealsa`, `--no-install-recommends`) |
+| `libvorbis0a` | Ogg Vorbis decoder runtime (`mpd`, `--no-install-recommends`) |
+| `mpc` | MPD command-line client |
+| `network-manager` | Network management (`nmcli` / `screen-manager` network UI) |
+
+### Fonts (Slint UI)
+| Package | Purpose |
+| :--- | :--- |
+| `fonts-dejavu-core` | Core sans/mono fallback fonts |
+| `fonts-noto-core` | Noto UI & international script fonts |
+| `fonts-noto-extra` | Extended Noto script coverage |
+| `fonts-symbola` | Unicode symbol glyphs |
+
+### Hardware, Display & Diagnostics
+| Package | Purpose |
+| :--- | :--- |
+| `i2c-tools` | `i2cdetect`, `i2cget`, `i2cset` |
+| `gpiod` | `gpioinfo`, `gpioget`, `gpioset` |
+| `evtest` | Input event debugging (`/dev/input/event*`) |
+| `libegl1` | GLVND EGL dispatch (`libEGL.so.1`) for `screen-manager` (`--no-install-recommends`) |
+| `libegl-mesa0` | Mesa EGL runtime for `screen-manager` (`v3d` + `vc4`, `--no-install-recommends`) |
+| `libfontconfig1` | Font discovery for `screen-manager` (`--no-install-recommends`) |
+| `libfreetype6` | Font rasterizer for `screen-manager` (`--no-install-recommends`) |
+| `libgbm1` | Generic Buffer Management for `screen-manager` KMS (`--no-install-recommends`) |
+| `libgl1-mesa-dri` | Mesa DRI drivers (`v3d_dri.so` / `vc4_dri.so`) for `screen-manager` (`--no-install-recommends`) |
+| `libgles2` | OpenGL ES 2 dispatch for `screen-manager` (`--no-install-recommends`) |
+| `libinput10` | Touchscreen & rotary input for `screen-manager` (`--no-install-recommends`) |
+| `libxkbcommon0` | Keymap handling for `screen-manager` (`--no-install-recommends`) |
