@@ -39,18 +39,36 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 # ------------------------------------------------------------------------------
 # 2. Kernel Modules Configuration
 # ------------------------------------------------------------------------------
-echo "==> [2/8] Configuring kernel modules (snd-aloop, i2c-dev)..."
+echo "==> [2/8] Configuring kernel modules (snd-aloop, i2c-dev, display)..."
 cp "${SCRIPT_DIR}/etc/modules-load.d/snd-aloop.conf" /etc/modules-load.d/
 cp "${SCRIPT_DIR}/etc/modules-load.d/i2c-dev.conf" /etc/modules-load.d/
+cp "${SCRIPT_DIR}/etc/modules-load.d/display.conf" /etc/modules-load.d/
 
 modprobe snd-aloop || true
 modprobe i2c-dev || true
 
 # ------------------------------------------------------------------------------
-# 3. Boot Firmware Config
+# 3. Boot Firmware Config & Quiet Appliance Console
 # ------------------------------------------------------------------------------
-echo "==> [3/8] Installing boot firmware config..."
+echo "==> [3/8] Installing boot firmware config and silencing boot console..."
 cp "${SCRIPT_DIR}/boot/firmware/config.txt" /boot/firmware/config.txt
+
+if [ -f /boot/firmware/cmdline.txt ]; then
+    cmdline_line="$(tr '\n' ' ' < /boot/firmware/cmdline.txt | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')"
+    # Redirect console off tty1 so kernel/userspace text never appears on the DSI panel.
+    cmdline_line="$(printf '%s' "${cmdline_line}" | sed -E 's/(^| )console=tty1( |$)/\1console=tty3\2/g')"
+    for token in quiet loglevel=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 fbcon=map:9 systemd.show_status=false rd.systemd.show_status=false; do
+        case " ${cmdline_line} " in
+            *" ${token} "*) ;;
+            *) cmdline_line="${cmdline_line} ${token}" ;;
+        esac
+    done
+    printf '%s\n' "${cmdline_line}" > /boot/firmware/cmdline.txt
+fi
+
+mkdir -p /etc/systemd/system.conf.d
+cp "${SCRIPT_DIR}/etc/systemd/system.conf.d/quiet-appliance.conf" /etc/systemd/system.conf.d/
+systemctl mask getty@tty1.service || true
 
 # ------------------------------------------------------------------------------
 # 4. ALSA Configuration & Sound Routing
@@ -90,6 +108,7 @@ cp "${SCRIPT_DIR}/etc/systemd/system/bluealsa.service" /etc/systemd/system/
 cp "${SCRIPT_DIR}/etc/systemd/system/bluealsa-aplay.service" /etc/systemd/system/
 cp "${SCRIPT_DIR}/etc/systemd/system/bt-manager.service" /etc/systemd/system/
 cp "${SCRIPT_DIR}/etc/systemd/system/audio-manager.service" /etc/systemd/system/
+cp "${SCRIPT_DIR}/etc/systemd/system/boot-splash.service" /etc/systemd/system/
 cp "${SCRIPT_DIR}/etc/systemd/system/screen-manager.service" /etc/systemd/system/
 mkdir -p /etc/systemd/system/screen-manager.service.d
 cp "${SCRIPT_DIR}/etc/systemd/system/screen-manager.service.d/mesa-vc4.conf" /etc/systemd/system/screen-manager.service.d/
@@ -138,6 +157,7 @@ for svc_bin in \
     "audio-manager:/usr/local/bin/audio-manager" \
     "mpd:/usr/local/bin/mpd" \
     "upmpdcli:/usr/local/bin/upmpdcli" \
+    "boot-splash:/usr/local/bin/boot-splash" \
     "screen-manager:/usr/local/bin/screen-manager"
 do
     svc="${svc_bin%%:*}"

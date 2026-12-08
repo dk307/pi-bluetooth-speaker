@@ -1,0 +1,13 @@
+[Unit]
+Description=Early Framebuffer Boot Splash
+DefaultDependencies=no
+
+[Service]
+Type=simple
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/boot-splash
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=sysinit.target

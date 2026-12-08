@@ -25,6 +25,7 @@ RELEASE_DIR="target/${TARGET_TRIPLE}/release"
 # All known deployable binaries produced by the workspace. Extend this list
 # when new binaries are added to services or tools.
 KNOWN_BINARIES=(
+  boot-splash
   screen-manager
   bt-manager
   audio-manager

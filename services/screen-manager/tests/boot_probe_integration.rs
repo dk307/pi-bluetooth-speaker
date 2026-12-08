@@ -1,5 +1,9 @@
-//! Integration tests for the boot self-check probe orchestration.
+//! Integration tests for the concurrent boot self-check probe orchestration.
 #![cfg(feature = "ui")]
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use screen_manager::ui::boot::{
     BootCheckId, BootCheckStatus, BootCheckUpdate, BootProbe, ProbeFn, probe_amp_with,
@@ -9,19 +13,20 @@ use speaker_bluetooth::BluetoothDevice;
 use speaker_dsp::DspDevice;
 use speaker_hardware::{AmpDevice, LightSensor, SensorId, TempSensor, Temperature};
 
-fn collect(probes: [ProbeFn; 5]) -> Vec<BootCheckUpdate> {
+fn collect(probes: [ProbeFn; BootCheckId::ALL.len()]) -> Vec<BootCheckUpdate> {
     let mut updates = Vec::new();
-    BootProbe::from_probes(probes).run(&mut |update| updates.push(update));
+    BootProbe::from_probes(probes)
+        .with_poll_config(Duration::from_millis(2), Duration::from_millis(100))
+        .run(&mut |update| updates.push(update));
     updates
 }
 
 #[test]
 fn check_id_labels_and_probe_debug_are_stable() {
-    // Every label arm of `BootCheckId` (regression: UI boot rows must keep
-    // their user-facing strings) plus the manual `Debug for BootProbe` impl.
     assert_eq!(BootCheckId::Display.label(), "Display");
     assert_eq!(BootCheckId::Amp.label(), "I2S Amplifier");
     assert_eq!(BootCheckId::Dsp.label(), "CamillaDSP");
+    assert_eq!(BootCheckId::AudioManager.label(), "Audio Manager");
     assert_eq!(BootCheckId::Bluetooth.label(), "Bluetooth Stack");
     assert_eq!(BootCheckId::Sensors.label(), "Sensors & Bus");
 
@@ -36,9 +41,6 @@ fn check_id_labels_and_probe_debug_are_stable() {
 
 #[test]
 fn real_probe_bodies_run_hermetically_against_mocked_devices() {
-    // The production probe bodies (status formatting, fault/operational
-    // checks) run against mocked devices so this suite performs no live
-    // I2C, sysfs or D-Bus I/O ("Ensure Hermetic Tests").
     let (amp, _amp_ctrl) = AmpDevice::new_mocked();
     let amp_detail = probe_amp_with(&amp).expect("mocked amp reports no live faults");
     assert!(amp_detail.contains("mode:"), "amp detail: {amp_detail}");
@@ -66,45 +68,103 @@ fn real_probe_bodies_run_hermetically_against_mocked_devices() {
 
 #[test]
 fn probe_display_reports_active_dsi_panel() {
-    assert_eq!(&*probe_display(), "Freenove 4.3\" DSI 800x480 (Active)");
+    assert_eq!(&*probe_display(), "DSI 800x480 (Active)");
 }
 
 #[test]
-fn run_emits_running_then_passed_per_check_in_order() {
+fn run_tracks_concurrent_completion_and_monotone_progress() {
     let probes = BootCheckId::ALL.map(|_| {
         let probe: ProbeFn = Box::new(|| Ok("ok detail".into()));
         probe
     });
     let updates = collect(probes);
 
-    assert_eq!(updates.len(), 10);
-    for (index, pair) in updates.chunks(2).enumerate() {
-        assert_eq!(pair[0].id as usize, index);
-        assert_eq!(pair[0].status, BootCheckStatus::Running);
-        assert_eq!(
-            pair[0].text,
-            format!("{} …", BootCheckId::ALL[index].label()).into()
-        );
-        assert_eq!(pair[1].id as usize, index);
-        assert_eq!(pair[1].status, BootCheckStatus::Passed);
-        assert_eq!(
-            pair[1].text,
-            format!("{}: ok detail", BootCheckId::ALL[index].label()).into()
-        );
+    assert_eq!(updates[0].status, BootCheckStatus::Running);
+    assert!((updates[0].progress - 0.0).abs() < f32::EPSILON);
+
+    let passed: Vec<_> = updates
+        .iter()
+        .filter(|u| u.status == BootCheckStatus::Passed)
+        .collect();
+    assert_eq!(passed.len(), BootCheckId::ALL.len());
+
+    let last = passed.last().expect("at least one passed update");
+    assert!((last.progress - 1.0).abs() < f32::EPSILON);
+    for pair in passed.windows(2) {
+        assert!(pair[1].progress >= pair[0].progress);
     }
 }
 
 #[test]
-fn run_maps_probe_errors_to_failed_rows() {
-    let probes: [ProbeFn; 5] =
-        std::array::from_fn(|_| Box::new(|| Err("boom: sensor vanished".into())) as ProbeFn);
-    let updates = collect(probes);
+fn run_retries_pending_service_until_ready() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let mut probes: [ProbeFn; BootCheckId::ALL.len()] =
+        std::array::from_fn(|_| Box::new(|| Ok("ready".into())) as ProbeFn);
 
-    assert_eq!(updates.len(), 10);
-    for pair in updates.chunks(2) {
-        assert_eq!(pair[1].status, BootCheckStatus::Failed);
-        assert!(pair[1].text.ends_with(": boom: sensor vanished"));
+    let attempts_dsp = Arc::clone(&attempts);
+    probes[BootCheckId::Dsp as usize] = Box::new(move || {
+        if attempts_dsp.fetch_add(1, Ordering::Relaxed) < 2 {
+            Err("connection refused".into())
+        } else {
+            Ok("v3.0 ready".into())
+        }
+    });
+
+    let mut updates = Vec::new();
+    BootProbe::from_probes(probes)
+        .with_poll_config(Duration::from_millis(5), Duration::from_millis(500))
+        .run(&mut |update| updates.push(update));
+
+    assert!(attempts.load(Ordering::Relaxed) >= 3);
+    assert!(
+        updates
+            .iter()
+            .any(|u| u.id == BootCheckId::Dsp && u.status == BootCheckStatus::Passed)
+    );
+}
+
+#[test]
+fn run_maps_probe_errors_to_failed_rows_on_timeout() {
+    let probes: [ProbeFn; BootCheckId::ALL.len()] =
+        std::array::from_fn(|_| Box::new(|| Err("boom: sensor vanished".into())) as ProbeFn);
+    let mut updates = Vec::new();
+    BootProbe::from_probes(probes)
+        .with_poll_config(Duration::from_millis(5), Duration::from_millis(30))
+        .run(&mut |update| updates.push(update));
+
+    let failed: Vec<_> = updates
+        .iter()
+        .filter(|u| u.status == BootCheckStatus::Failed)
+        .collect();
+    assert_eq!(failed.len(), BootCheckId::ALL.len());
+    for u in failed {
+        assert!(u.text.ends_with(": boom: sensor vanished"));
     }
+}
+
+#[test]
+fn run_cancellable_stops_early_when_cancelled() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_trigger = Arc::clone(&cancel);
+    let probes: [ProbeFn; BootCheckId::ALL.len()] = std::array::from_fn(|idx| {
+        if idx == 0 {
+            let trig = Arc::clone(&cancel_trigger);
+            Box::new(move || {
+                trig.store(true, Ordering::Relaxed);
+                Ok("ok".into())
+            }) as ProbeFn
+        } else {
+            Box::new(|| Err("still starting".into())) as ProbeFn
+        }
+    });
+
+    let mut updates = Vec::new();
+    BootProbe::from_probes(probes)
+        .with_poll_config(Duration::from_millis(20), Duration::from_secs(5))
+        .run_cancellable(&cancel, &mut |update| updates.push(update));
+
+    // Cancelled well before the 5s timeout, without waiting for remaining probes.
+    assert!(updates.len() < 10);
 }
 
 #[test]
@@ -113,5 +173,5 @@ fn check_ids_map_to_dense_row_indexes() {
         assert_eq!(*id as usize, index);
     }
     assert_eq!(BootCheckId::Display as usize, 0);
-    assert_eq!(BootCheckId::Sensors as usize, 4);
+    assert_eq!(BootCheckId::Sensors as usize, 5);
 }

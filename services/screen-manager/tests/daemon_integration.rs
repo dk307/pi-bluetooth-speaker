@@ -211,7 +211,7 @@ fn instant_probes(text: Result<&'static str, &'static str>) -> screen_manager::u
 
     BootProbe::from_probes(std::array::from_fn(|_| {
         Box::new(move || text.map(Into::into).map_err(Into::into))
-            as Box<dyn FnOnce() -> Result<Box<str>, Box<str>> + Send>
+            as screen_manager::ui::boot::ProbeFn
     }))
 }
 
@@ -355,7 +355,7 @@ fn runtime_appliance_abandons_hung_boot_probe_on_preview_expiry() {
         Box::new(move || {
             std::thread::sleep(std::time::Duration::from_secs(30));
             Ok::<Box<str>, Box<str>>("late".into())
-        }) as Box<dyn FnOnce() -> Result<Box<str>, Box<str>> + Send>
+        }) as screen_manager::ui::boot::ProbeFn
     }));
     runtime_run(RuntimeOptions {
         screen: ScreenTarget::Appliance,

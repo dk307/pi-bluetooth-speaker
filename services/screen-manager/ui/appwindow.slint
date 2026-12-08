@@ -225,6 +225,7 @@ export component MainWindow inherits Window {
         running: true,
         ok: false,
     };
+    in-out property <float> boot_progress: 0.0;
 
     callback prepare_overlay_backdrop();
 
@@ -962,6 +963,7 @@ export component MainWindow inherits Window {
             width: 100%;
             height: 100%;
             current_check: root.boot_current_check;
+            progress: root.boot_progress;
         }
     }
 }

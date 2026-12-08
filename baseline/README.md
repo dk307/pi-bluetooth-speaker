@@ -25,6 +25,7 @@ baseline/
 │   ├── modprobe.d/
 │   │   └── snd-aloop.conf         # snd-aloop module options (pcm_notify=1 for rate/active events)
 │   ├── modules-load.d/
+│   │   ├── display.conf           # Preload vc4, v3d, and DSI panel/I2C modules before udev coldplug
 │   │   ├── snd-aloop.conf         # Autoload ALSA virtual loopback driver
 │   │   └── i2c-dev.conf           # Autoload I2C device nodes
 │   ├── dbus-1/system.d/
@@ -36,8 +37,11 @@ baseline/
 │   ├── speaker/
 │   │   └── stations.toml          # Curated station logo manifest (234 rules from moOde cfg_radio -> /var/lib/speaker/station-logos/)
 │   └── systemd/
+│       ├── system.conf.d/
+│       │   └── quiet-appliance.conf # Suppresses systemd boot status lines on tty1
 │       └── system/
 │           ├── audio-manager.service  # Hardware volume/mute owner service
+│           ├── boot-splash.service    # Early /dev/fb0 static splash oneshot
 │           ├── camilladsp.service     # CamillaDSP 5.0 engine daemon (-w wait mode, WS on 127.0.0.1:1234)
 │           ├── bluealsa.service       # BlueALSA high-res A2DP audio sink daemon
 │           ├── bluealsa-aplay.service # Forwarder feeding BlueALSA audio into ALSA src_bluetooth (-S --volume=none --single-audio)

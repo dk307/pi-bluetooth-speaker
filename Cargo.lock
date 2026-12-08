@@ -600,6 +600,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "boot-splash"
+version = "2.4.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "borsh"
 version = "1.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

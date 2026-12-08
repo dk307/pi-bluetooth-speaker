@@ -31,6 +31,7 @@ echo ""
 echo "--- 1. Critical Kernel Modules ---"
 check "Kernel module 'snd-aloop' loaded" "lsmod | grep -q snd_aloop"
 check "Kernel module 'i2c-dev' loaded" "lsmod | grep -q i2c_dev"
+check "Display preload config /etc/modules-load.d/display.conf exists" "[ -s /etc/modules-load.d/display.conf ]"
 
 echo ""
 echo "--- 2. Core Systemd Audio & Bluetooth Services ---"
@@ -91,7 +92,14 @@ check "/usr/local/bin/light-read present and executable" "[ -x /usr/local/bin/li
 check "/usr/local/bin/temp-read present and executable" "[ -x /usr/local/bin/temp-read ]"
 
 echo ""
-echo "--- 7. Graphics & Memory Optimization (LLVM-free Mesa) ---"
+echo "--- 7. Graphics, Quiet Appliance Console & Memory Optimization ---"
+check "Firmware splash disabled in /boot/firmware/config.txt" "grep -q '^disable_splash=1' /boot/firmware/config.txt"
+check "Kernel cmdline quiet, fbcon=map:9 & console off tty1" "! grep -qE '(^| )console=tty1( |$)' /boot/firmware/cmdline.txt && grep -q 'quiet' /boot/firmware/cmdline.txt && grep -q 'loglevel=0' /boot/firmware/cmdline.txt && grep -q 'logo.nologo' /boot/firmware/cmdline.txt && grep -q 'vt.global_cursor_default=0' /boot/firmware/cmdline.txt && grep -q 'fbcon=map:9' /boot/firmware/cmdline.txt && grep -q 'systemd.show_status=false' /boot/firmware/cmdline.txt"
+check "Systemd quiet-appliance.conf exists" "[ -s /etc/systemd/system.conf.d/quiet-appliance.conf ]"
+check "getty@tty1.service is masked" "[ \"\$(systemctl is-enabled getty@tty1.service 2>/dev/null || true)\" = 'masked' ]"
+if [ -x /usr/local/bin/boot-splash ]; then
+    check "Service 'boot-splash.service' enabled" "systemctl is-enabled --quiet boot-splash"
+fi
 check "LLVM-free Mesa installed in /usr/local/lib/mesa-vc4" "ls /usr/local/lib/mesa-vc4/libgallium-*.so >/dev/null 2>&1"
 check "screen-manager systemd drop-in mesa-vc4.conf exists" "[ -s /etc/systemd/system/screen-manager.service.d/mesa-vc4.conf ]"
 check "screen-manager has no libLLVM mapped in memory" "pid=\$(pgrep -x screen-manager) && [ -n \"\${pid}\" ] && ! grep -q LLVM \"/proc/\${pid}/maps\""
