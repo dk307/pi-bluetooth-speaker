@@ -175,7 +175,9 @@ impl SystemError {
     fn fmt_kind(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match &*self.kind {
             SystemErrorKind::InvalidInput { message } => f.write_str(message),
-            SystemErrorKind::Bluetooth { source } => write!(f, "Bluetooth error: {source}"),
+            SystemErrorKind::Bluetooth { source } => {
+                write!(f, "Bluetooth error: {}", source.summary())
+            }
             SystemErrorKind::Dbus { details, source } => write!(f, "{details}: {source}"),
             SystemErrorKind::MockFault { message } => write!(f, "mock fault: {message}"),
         }
