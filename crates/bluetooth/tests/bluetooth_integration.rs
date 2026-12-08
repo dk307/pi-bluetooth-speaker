@@ -2945,7 +2945,6 @@ fn find_device_path_supports_non_hci0_and_extracts_player_states() {
 #[test]
 fn set_alias_updates_mock_adapter_and_rejects_blank() {
     let (bt, mock) = BluetoothDevice::new_mocked();
-    assert!(bt.is_mocked());
 
     // Blank/whitespace alias is rejected at the domain boundary.
     assert!(bt.set_alias("").is_err());

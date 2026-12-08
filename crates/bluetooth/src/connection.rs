@@ -3674,12 +3674,6 @@ impl BluetoothDevice {
         self.set_pairable_for_adapter(None, pairable)
     }
 
-    /// Returns `true` when backed by the in-memory mock controller rather than D-Bus.
-    #[must_use]
-    pub fn is_mocked(&self) -> bool {
-        matches!(&*self.backend, Backend::Mock(_))
-    }
-
     /// Sets the `BlueZ` `Adapter1.Alias` property for a specific adapter.
     ///
     /// # Errors

@@ -4,7 +4,7 @@
 //! `systemd-hostnamed` (`org.freedesktop.hostname1`), and `systemd` unit
 //! restarts (`upmpdcli.service`) behind a mockable backend.
 
-pub mod hostname;
+pub(crate) mod hostname;
 
 #[doc(inline)]
 pub use hostname::{

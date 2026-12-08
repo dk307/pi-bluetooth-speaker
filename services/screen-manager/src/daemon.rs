@@ -1406,7 +1406,7 @@ async fn run_bt_web_art_task(
 }
 
 #[cfg(feature = "ui")]
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct BtMonitorState {
     last_pb: Option<speaker_bluetooth::BtPlaybackState>,
     last_pcms: Option<Box<[speaker_bluetooth::BlueAlsaPcm]>>,
@@ -1417,6 +1417,25 @@ pub struct BtMonitorState {
     settle: Option<SettleWindow>,
     devices: BtDevicesMonitorState,
     web_art: Option<BtWebArtTracker>,
+    system_setup: speaker_hostname::SystemSetup,
+}
+
+#[cfg(feature = "ui")]
+impl Default for BtMonitorState {
+    fn default() -> Self {
+        Self {
+            last_pb: None,
+            last_pcms: None,
+            last_active_pcm: None,
+            last_active_device: None,
+            last_details: None,
+            cover: CoverState::default(),
+            settle: None,
+            devices: BtDevicesMonitorState::default(),
+            web_art: None,
+            system_setup: speaker_hostname::SystemSetup::new(),
+        }
+    }
 }
 
 #[cfg(feature = "ui")]
@@ -1433,6 +1452,10 @@ impl BtMonitorState {
 
 #[cfg(all(feature = "ui", feature = "test-util"))]
 impl BtMonitorState {
+    /// Overrides the [`speaker_hostname::SystemSetup`] backend for host tests.
+    pub fn set_system_setup(&mut self, system_setup: speaker_hostname::SystemSetup) {
+        self.system_setup = system_setup;
+    }
     /// Returns `true` if a playback snapshot is cached.
     #[must_use]
     pub fn has_playback(&self) -> bool {
@@ -1696,19 +1719,14 @@ impl BtMonitorState {
     }
 
     /// Updates the speaker's `BlueZ` `Adapter1.Alias`, `systemd-hostnamed`
-    /// hostnames, and `upmpdcli.service` via `speaker-system` off the render thread.
+    /// hostnames, and `upmpdcli.service` via `speaker-hostname` off the render thread.
     fn set_adapter_alias(
         &mut self,
         bt: &speaker_bluetooth::BluetoothDevice,
         adapter: &str,
         alias: &str,
     ) {
-        let setup = if bt.is_mocked() {
-            speaker_hostname::SystemSetup::new_mocked().0
-        } else {
-            speaker_hostname::SystemSetup::new()
-        };
-        match setup.set_device_name(bt, Some(adapter), alias) {
+        match self.system_setup.set_device_name(bt, Some(adapter), alias) {
             Ok(outcome) => {
                 self.devices.staged_alias_result = Some(Ok(outcome.device_name.as_str().into()));
             }

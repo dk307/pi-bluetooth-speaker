@@ -1486,7 +1486,9 @@ fn bt_monitor_executes_set_adapter_alias_and_publishes_result() {
     };
 
     let (bt, mock) = BluetoothDevice::new_mocked();
+    let (system_setup, system_ctrl) = speaker_hostname::SystemSetup::new_mocked();
     let mut state = BtMonitorState::default();
+    state.set_system_setup(system_setup);
     let shared = Arc::new(Mutex::new(BtSharedUpdate::default()));
     let commands = TransportCommandQueue::new();
     let device_commands = DeviceCommandQueue::new();
@@ -1512,6 +1514,14 @@ fn bt_monitor_executes_set_adapter_alias_and_publishes_result() {
 
     let adapter = bt.adapter_info().unwrap().expect("adapter present");
     assert_eq!(adapter.alias.as_ref(), "Living Room HiFi");
+    assert_eq!(
+        system_ctrl.static_hostname().as_deref(),
+        Some("living-room-hifi")
+    );
+    assert_eq!(
+        system_ctrl.restarted_units(),
+        vec![Box::<str>::from("upmpdcli.service")]
+    );
 
     let mut guard = shared.lock().unwrap();
     assert_eq!(
