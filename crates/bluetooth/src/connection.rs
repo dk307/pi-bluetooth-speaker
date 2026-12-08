@@ -824,6 +824,8 @@ pub(crate) trait BlueZAdapter1 {
     fn pairable(&self) -> zbus::Result<bool>;
     #[zbus(property)]
     fn set_pairable(&self, value: bool) -> zbus::Result<()>;
+    #[zbus(property)]
+    fn set_alias(&self, value: &str) -> zbus::Result<()>;
 }
 
 /// Type alias for D-Bus `ObjectManager` `GetManagedObjects` map.
@@ -2843,6 +2845,19 @@ impl BluetoothDeviceMock {
         Ok(())
     }
 
+    fn set_alias_for_adapter(
+        &self,
+        target_adapter: Option<&str>,
+        alias: &str,
+    ) -> Result<(), BtError> {
+        let mut state = self.admin_lock()?;
+        let adapter = Self::get_adapter_mut(&mut state, target_adapter)?;
+        adapter.alias = alias.into();
+        drop(state);
+        self.change_flag.notify();
+        Ok(())
+    }
+
     // -----------------------------------------------------------------------
     // Device administration (effects mirror the physical `BlueZ` backend so
     // tests cannot pass on hosts whose mock state would fail on real hardware)
@@ -3657,6 +3672,40 @@ impl BluetoothDevice {
     /// Returns [`BtError`] if the pairable command fails.
     pub fn set_pairable(&self, pairable: bool) -> Result<(), BtError> {
         self.set_pairable_for_adapter(None, pairable)
+    }
+
+    /// Sets the `BlueZ` `Adapter1.Alias` property for a specific adapter.
+    ///
+    /// # Errors
+    /// Returns [`BtError`] if `alias` is blank, the adapter is missing, or the D-Bus call fails.
+    ///
+    /// # Panics
+    /// Panics if the mock backend lock is poisoned.
+    pub fn set_alias_for_adapter(
+        &self,
+        target_adapter: Option<&str>,
+        alias: &str,
+    ) -> Result<(), BtError> {
+        let trimmed = alias.trim();
+        if trimmed.is_empty() {
+            return Err(BtError::new(BtErrorKind::Dbus {
+                details: "device alias cannot be empty".into(),
+            }));
+        }
+        match &*self.backend {
+            Backend::Mock(mock) => mock.set_alias_for_adapter(target_adapter, trimmed),
+            Backend::Dbus(dbus) => {
+                dbus.set_adapter_property(target_adapter, |p| p.set_alias(trimmed))
+            }
+        }
+    }
+
+    /// Sets the `BlueZ` `Adapter1.Alias` property on the default Bluetooth radio.
+    ///
+    /// # Errors
+    /// Returns [`BtError`] if `alias` is blank or the D-Bus call fails.
+    pub fn set_alias(&self, alias: &str) -> Result<(), BtError> {
+        self.set_alias_for_adapter(None, alias)
     }
 
     /// Starts Bluetooth inquiry on `adapter`.

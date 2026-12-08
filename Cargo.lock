@@ -5148,6 +5148,7 @@ dependencies = [
  "speaker-cover-art",
  "speaker-dsp",
  "speaker-hardware",
+ "speaker-hostname",
  "speaker-mpd",
  "speaker-title-breaker",
  "swash",
@@ -5710,6 +5711,16 @@ dependencies = [
  "speaker-common",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "speaker-hostname"
+version = "2.4.0"
+dependencies = [
+ "speaker-bluetooth",
+ "speaker-common",
+ "tracing",
+ "zbus",
 ]
 
 [[package]]

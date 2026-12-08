@@ -1,9 +1,12 @@
 import {
+    FilledButton,
     MaterialPalette,
     MaterialStyleMetrics,
     MaterialText,
     MaterialTypography,
     ScrollView,
+    TextButton,
+    TextField,
     TouchScale,
 } from "@material/material.slint";
 import { AppTheme } from "app_theme.slint";
@@ -406,6 +409,7 @@ component SettingSubScreen inherits Rectangle {
 
 export component SettingsView inherits VerticalLayout {
     in property <bool> cd_enabled: false;
+    in-out property <bool> show_general: false;
     in-out property <bool> show_themes: false;
     in-out property <bool> show_cover_art: false;
     in-out property <bool> show_cover_art_providers: false;
@@ -414,6 +418,10 @@ export component SettingsView inherits VerticalLayout {
     in-out property <bool> show_advanced: false;
     in-out property <bool> show_widget_preview: false;
     in-out property <string> speaker_alias: "DietPi Speaker";
+    in-out property <string> general_device_name_draft: "DietPi Speaker";
+    in property <bool> general_saving: false;
+    in-out property <string> general_status_text: "";
+    in-out property <bool> general_status_error: false;
     in property <[SettingRowItem]> basic_settings;
     in property <[SettingRowItem]> cover_art_settings;
     in property <[SettingRowItem]> cover_art_provider_settings;
@@ -429,12 +437,13 @@ export component SettingsView inherits VerticalLayout {
     callback font_scale_changed(float);
     callback setting_step(string, int);
     callback setting_toggle(string, bool);
+    callback save_device_name(string);
 
     padding: root.show_widget_preview ? 0px : MaterialStyleMetrics.padding_12;
     spacing: MaterialStyleMetrics.spacing_6;
 
     // View 1: Android-style icon button grid (2 rows so tiles fit 800x420 at all TouchScales)
-    if !root.show_themes && !root.show_cover_art && !root.show_visualizer : VerticalLayout {
+    if !root.show_general && !root.show_themes && !root.show_cover_art && !root.show_visualizer : VerticalLayout {
         vertical-stretch: 1;
         alignment: center;
         spacing: MaterialStyleMetrics.spacing_16;
@@ -442,6 +451,17 @@ export component SettingsView inherits VerticalLayout {
         HorizontalLayout {
             alignment: center;
             spacing: MaterialStyleMetrics.spacing_16;
+
+            SettingsIconButton {
+                icon: @image-url("../../../assets/icons/setup.svg");
+                label: "General Setup";
+                clicked => {
+                    root.general_device_name_draft = root.speaker_alias;
+                    root.general_status_text = "";
+                    root.general_status_error = false;
+                    root.show_general = true;
+                }
+            }
 
             SettingsIconButton {
                 icon: @image-url("../../../assets/icons/bluetooth.svg");
@@ -686,6 +706,72 @@ export component SettingsView inherits VerticalLayout {
 
             Rectangle {
                 vertical-stretch: 1;
+            }
+        }
+    }
+
+    // View 2g: Dedicated General Setup sub-screen (top-aligned above VirtualKeyboardSheet)
+    if root.show_general && !root.show_themes && !root.show_cover_art && !root.show_visualizer : VerticalLayout {
+        vertical-stretch: 1;
+        alignment: start;
+        spacing: ListRowMetrics.row_gap;
+
+        Rectangle {
+            background: MaterialPalette.surface_container;
+            border-radius: ListRowMetrics.row_radius;
+            min-height: general_card.min-height;
+
+            general_card := VerticalLayout {
+                padding-left: ListRowMetrics.padding_h;
+                padding-right: ListRowMetrics.padding_h;
+                padding-top: ListRowMetrics.padding_v;
+                padding-bottom: ListRowMetrics.padding_v;
+                spacing: MaterialStyleMetrics.spacing_12;
+
+                TextField {
+                    label: "Device Name";
+                    text <=> root.general_device_name_draft;
+                    supporting_text: "Bluetooth & speaker display name";
+                    has_error: root.general_status_error;
+                    enabled: !root.general_saving;
+                }
+
+                HorizontalLayout {
+                    spacing: MaterialStyleMetrics.spacing_12;
+                    alignment: space-between;
+
+                    MaterialText {
+                        horizontal-stretch: 1;
+                        text: root.general_status_text;
+                        style: MaterialTypography.body_medium;
+                        color: root.general_status_error ? MaterialPalette.error : MaterialPalette.primary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        wrap: no-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: MaterialStyleMetrics.spacing_8;
+
+                        if root.general_device_name_draft != root.speaker_alias : TextButton {
+                            text: "Reset";
+                            enabled: !root.general_saving;
+                            clicked => {
+                                root.general_device_name_draft = root.speaker_alias;
+                                root.general_status_text = "";
+                                root.general_status_error = false;
+                            }
+                        }
+
+                        FilledButton {
+                            text: root.general_saving ? "Saving..." : "Save";
+                            enabled: !root.general_saving && root.general_device_name_draft != "";
+                            clicked => {
+                                root.save_device_name(root.general_device_name_draft);
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -1,12 +1,13 @@
 # Multi-Source Audio Plan for `audio-manager`
 
-> **Status:** Phase 0 live verification **completed 2026-11-26** — ready for Phase 1 implementation.
-> **Decisions locked:**
+> **Status:** **Implemented** (`services/audio-manager/src/sources/`, `crates/mpd/`, `services/bt-manager/src/volume_sync.rs`, `services/screen-manager`).
+> **Hardware volume owner (`org.speaker.AudioManager1`):** `audio-manager` exposes `org.speaker.AudioManager` at `/org/speaker/amp` (`SetLevel(percent: y)`, `SetMute(muted: b)`), owning the MA12070P amplifier volume and mute state across all sources.
+> **Architecture summary:**
 > 1. **Default auto-switch policy:** `last-play` (`LastPlayWins`).
-> 2. **Volume ownership:** `audio-manager` remains the sole amplifier volume owner; bidirectional `rmpd` ↔ `audio-manager` volume sync (gated on `ActiveSource == "rmpd"`) is planned for **Phase 2** alongside `bt-manager`'s `ActiveSource`-gated volume sync.
-> 3. **Reboot persistence:** Persist `last_source`, `pinned_source`, and `auto_switch_policy` atomically to `/var/lib/speaker/source-state.json` and restore `last_source` on boot.
+> 2. **Volume ownership:** `audio-manager` is the sole amplifier volume owner; bidirectional MPD ↔ `audio-manager` volume sync (`mpd_volume_sync.rs`, gated on `ActiveSource == "rmpd"`, the retained internal `SourceId` for MPD) and `bt-manager`'s `ActiveSource`-gated volume sync are both active.
+> 3. **Reboot persistence:** `last_source`, `pinned_source`, and `auto_switch_policy` are persisted atomically to `/var/lib/speaker/source-state.json` and restored on boot.
 
-## 0. Phase 0 Live Verification Results (Pi `192.168.2.120`, 2026-11-26)
+## 0. Verified Loopback & Switching Mechanics (Pi 4)
 
 All checks ran non-destructively and restored original Pi state (`hw:Loopback,1,0`, `48000 Hz`, `Paused`):
 
@@ -17,11 +18,10 @@ All checks ran non-destructively and restored original Pi state (`hw:Loopback,1,
 2. **CamillaDSP 5.0.0-beta.2 live `capture.device` switching (`ws://127.0.0.1:1234`):**
    - `SetConfigJson` with `"device": "hw:Loopback,1,1"` and `"samplerate": 44100` returned `{"reply":"SetConfigJson","result":"Ok"}` without restarting `camilladsp.service`; subsequent `GetConfigJson` confirmed `hw:Loopback,1,1` at `44100`.
    - **Important note:** `SetConfigJson` applies asynchronously while the engine transitions through `Starting`: an immediate `GetConfigJson` after `SetConfigJson` can still return the previous config until `Starting` settles. `reconcile_with_engine` must skip divergence checks while `status.state == ProcessingState::Starting` (or within a short post-write settle window) to avoid duplicate pushes.
-3. **MPD TCP control (`127.0.0.1:6600`, `rmpd` reporting `OK MPD 0.24.0`):**
+3. **MPD TCP control (`127.0.0.1:6600`, MPD v0.25):**
    - `pause 1`, `status`, `getvol`, `setvol`, `idle`, and `commands` are all supported over local TCP with zero auth needed on loopback.
-4. **`rmpd` `mixer_type` behavior:**
-   - Embedded `rmpd` output docs & strings confirm only **`software | hardware | none`** are implemented (no `"null"` virtual mixer). With `mixer_type = "none"`, `setvol 50` returns `ACK [52@0] {setvol} problems setting volume`.
-   - **Phase 2 implication:** Either keep `mixer_type = "none"` (no double attenuation; volume via rotary encoder / `screen-manager` / D-Bus) or add a non-attenuating `"null"`/`"external"` mixer option in `rmpd` before enabling `rmpd` ↔ `audio-manager` volume sync.
+4. **MPD `mixer_type` behavior:**
+   - `baseline/etc/mpd.conf` uses `mixer_type "null"` so MPD exposes a virtual 0–100 volume slider synced bidirectionally with `audio-manager` without software PCM attenuation.
 
 ---
 
@@ -32,12 +32,12 @@ All checks ran non-destructively and restored original Pi state (`hw:Loopback,1,
 | **ALSA Routing** (`baseline/etc/asound.conf`) | `pcm.!default` → `plug` → `hw:Loopback,0,0` (single exclusive subdevice). Both `bluealsa-aplay -D default` and `rmpd` (`device = "default"`) target it. | **Hard `EBUSY` collision:** whichever source opens `hw:Loopback,0,0` first locks the other out. No seamless handover is possible. |
 | **Sample-Rate Watcher** (`services/audio-manager/src/rate_watch.rs`) | Hardcodes `LOOPBACK_SUBDEVICE = 0` (`hw:Loopback,1,0`) and directly calls `CamillaDSP` `SetConfigJson` updating only `samplerate` + `chunksize`. | Blind to other loopback subdevices (`1..7`); cannot switch `devices.capture.device`; would fight any source router over `SetConfigJson`. |
 | **DSP Lifecycle Watcher** (`services/audio-manager/src/dsp_watch.rs`) | Subscribes to CamillaDSP `ProcessingState` and sends `StreamStarting` / `StreamStopping` to `AmpController`. | Already source-agnostic (works cleanly as long as CamillaDSP switches inputs). |
-| **Amp Controller** (`services/audio-manager/src/amp_controller.rs`) | Sole owner of MA12070P I2C + GPIO, pop-free PLL-lock handshake, and persisted `AmpState`. | Already source-agnostic (per `docs/audio_manager_plan.md` §2 & §7: handover must **never** touch amp volume/mute). |
+| **Amp Controller** (`services/audio-manager/src/amp_controller.rs`) | Sole owner of MA12070P I2C + GPIO, pop-free PLL-lock handshake, and persisted `AmpState`. | Already source-agnostic (per `docs/amp_event_driven_hifiberry_plan.md`: handover must **never** touch amp volume/mute). |
 | **D-Bus API** (`services/audio-manager/src/dbus_api.rs`) | Exposes only `/org/speaker/amp` (`org.speaker.AudioManager1`: `SetLevel`, `SetMute`, `Level`, `Muted`). | No API to inspect registered sources, observe `ActiveSource`, manually select/pin a source, or set auto-switch policy. |
 | **D-Bus Bus Policy** (`/etc/dbus-1/system.d/org.speaker.AudioManager.conf`) | Live on Pi (root-only policy), missing from `baseline/etc/dbus-1/system.d/`. | Missing from git `baseline/`; lacks `<policy context="default">` for non-root signal/property readers. |
 | **Bluetooth Volume Sync** (`services/bt-manager/src/volume_sync.rs`) | Always syncs `BlueALSA ↔ audio-manager` whenever a BT device is connected. | **Volume hijack:** a connected phone adjusting volume while `rmpd` is playing will overwrite the speaker's volume. |
 | **Bluetooth Arbiter** (`services/bt-manager/src/active_source.rs`) | Arbitrates BT-vs-BT via `org.speaker.Bluetooth1` (`ActiveDevice`), with internal helpers `pause_remote_player` and `release_lingering_a2dp`. | Exposes no D-Bus method for `audio-manager` to pause/yield the active BT source when another source takes over. |
-| **rmpd Daemon** (`~/.config/rmpd/rmpd.toml`) | Live on Pi (`OK MPD 0.24.0` on `127.0.0.1:6600`, `mixer_type = "none"`, `device = "default"`). | Needs dedicated `src_rmpd` (`hw:Loopback,0,1`) output and Phase 2 bidirectional volume sync gated on `ActiveSource == "rmpd"`. |
+| **MPD Daemon** (`baseline/etc/mpd.conf`) | MPD v0.25 on `127.0.0.1:6600`, `mixer_type "null"`, `device "src_mpd"`. | Uses `src_mpd` (`hw:Loopback,0,1`), internal `SourceId("rmpd")`, and bidirectional volume sync gated on `ActiveSource == "rmpd"`. |
 
 > **Verified live on Pi (`2026-11-26`):** `amixer -c Loopback controls` confirms `snd-aloop` already exposes per-subdevice `PCM Notify`, `PCM Slave Active`, and `PCM Slave Rate` controls for `subdevice=0..7` on `device=1`, and `DspConfigInfo` in `crates/dsp/src/client.rs` already parses `CaptureDevice::Alsa { device, .. }` into `capture_device: Option<Box<str>>`.
 
@@ -53,7 +53,7 @@ Each ALSA-based source writes to its **own `snd-aloop` subdevice** (via named AL
 flowchart LR
     subgraph Sources["Audio Sources (isolated, zero EBUSY contention)"]
         BT["bluealsa-aplay\n(-D src_bluetooth)"] --> L0["hw:Loopback,0,0"]
-        RMPD["rmpd\n(device = src_rmpd)"] --> L1["hw:Loopback,0,1"]
+        MPD["mpd v0.25\n(device = src_mpd)"] --> L1["hw:Loopback,0,1"]
         FUT["Future: AirPlay / Spotify\n(-D src_airplay, ...)"] --> L2["hw:Loopback,0,2..7"]
     end
 
@@ -195,30 +195,18 @@ Export `/org/speaker/sources` implementing `org.speaker.AudioSources1` on `org.s
 ## 5. Cross-Service & Volume Ownership Integration (Phase 2)
 
 ### 5.1 System & Baseline Configs (`baseline/etc/`)
-- **`baseline/etc/asound.conf`:** Add `pcm.src_bluetooth` (`hw:Loopback,0,0`) and `pcm.src_rmpd` (`hw:Loopback,0,1`), keeping `pcm.!default` mapped to `hw:Loopback,0,0`.
-- **`baseline/etc/systemd/system/bluealsa-aplay.service`:** Point `-D default` → `-D src_bluetooth`.
-- **`rmpd.toml`** (live + `baseline/` template): Point `device = "default"` → `device = "src_rmpd"`.
-- **`baseline/etc/dbus-1/system.d/org.speaker.AudioManager.conf`:** Commit to `baseline/` with `<policy context="default">` allowing read/signal access to `org.speaker.AudioManager`.
+- **`baseline/etc/asound.conf`:** Defines `pcm.src_bluetooth` (`hw:Loopback,0,0`) and `pcm.src_mpd` (`hw:Loopback,0,1`), keeping `pcm.!default` mapped to `hw:Loopback,0,0`.
+- **`baseline/etc/systemd/system/bluealsa-aplay.service`:** Uses `-D src_bluetooth`.
+- **`baseline/etc/mpd.conf`:** Uses `device "src_mpd"` and `mixer_type "null"`.
+- **`baseline/etc/dbus-1/system.d/org.speaker.AudioManager.conf`:** Allows read/signal access to `org.speaker.AudioManager`.
 
-### 5.2 `bt-manager` Integration (Phase 2)
+### 5.2 `bt-manager` Integration
 1. **`org.speaker.Bluetooth1.PauseActive()`** in `services/bt-manager/src/active_source.rs`: Pauses the active BT player via `MediaPlayer1.Pause()` and disconnects lingering A2DP if the PCM stays `Running` after pause.
 2. **`ActiveSource`-gated volume sync** in `services/bt-manager/src/volume_sync.rs`:
    - Subscribe to `org.speaker.AudioManager` `/org/speaker/sources` `PropertiesChanged` (`ActiveSource`).
    - Forward `BlueALSA → audio-manager` volume changes **only when `ActiveSource` is `"bluetooth"` or `""`**.
    - When `ActiveSource` transitions *to* `"bluetooth"`, arm `FRESH_PCM_SETTLE` and run `reconcile_reverse` (`amp → phone`).
 
-### 5.3 `rmpd` Bidirectional Volume Sync (Phase 2)
-- **`audio-manager` remains the sole amplifier volume owner** (never `mixer_type = "hardware"` in `rmpd`).
-- **Phase 0 check:** Test `rmpd` `mixer_type` behavior so MPD clients can use `setvol 0..100` without double-attenuating PCM.
-- **Implementation (inside `audio-manager`):** Event-driven `mpd_volume_sync` task over `127.0.0.1:6600` (`idle mixer` + `status` + `setvol`), forwarding `rmpd → amp` only when `ActiveSource == "rmpd"` and pushing `amp → rmpd` on `Level` changes and when `ActiveSource` switches to `"rmpd"`.
-
----
-
-## 6. Phased Delivery Plan
-
-| Phase | Scope | Verification Gate |
-|---|---|---|
-| **Phase 0 (Live Spike)** | Non-destructive check on Pi (`192.168.2.120`): verify `snd-aloop` subdevice 1 (`hw:Loopback,0,1` ↔ `1,1`) events while CamillaDSP captures `1,0`; verify CamillaDSP `SetConfigJson` switches `capture.device` live; verify `pause 1` over `127.0.0.1:6600`; verify `rmpd` `mixer_type` options. | Documented live results before coding. |
-| **Phase 1 (`crates/mpd` + `audio-manager` PR)** | Add `crates/mpd` (`speaker-mpd` wrapping `mpd_client` with `MpdDevice::new_mocked()`, TCP tests, and `MpdEventStream`), implement `services/audio-manager/src/sources/` (`registry`, `arbiter`, `state_file`, `control`, `dbus_sources`) + generalize `rate_watch.rs` to multi-subdevice + `capture.device` routing, wire into `main.rs`, update `Config`, and add host integration tests under `services/audio-manager/tests/`. | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo llvm-cov ≥ 85%` (target 90%+), `aarch64` release build. |
-| **Phase 2 (System + `bt-manager` + `rmpd` Volume Sync PR)** | Update `baseline/etc/asound.conf`, `bluealsa-aplay.service`, `org.speaker.AudioManager.conf`, and `rmpd.toml` template. Add `PauseActive()` + `ActiveSource`-gated `volume_sync` to `bt-manager`. Add `ActiveSource`-gated `rmpd` volume sync. Live handover & volume-isolation verification on Pi. | All CI gates + live hardware verification on Pi. |
-| **Phase 3 (UI & Future Sources)** | `screen-manager` source switcher + MPD Now Playing UI; add future sources (`airplay`, `spotify`, `line_in`) via config + ALSA subdevice entry. | Separate focused PRs. |
+### 5.3 MPD Bidirectional Volume Sync
+- **`audio-manager` remains the sole amplifier volume owner** (MPD uses `mixer_type "null"` in `baseline/etc/mpd.conf`).
+- **Implementation (`services/audio-manager/src/sources/mpd_volume_sync.rs`):** Event-driven `mpd_volume_sync` task over `127.0.0.1:6600` (`idle mixer` + `status` + `setvol`), forwarding `mpd → amp` only when `ActiveSource == "rmpd"` (the internal `SourceId` for MPD) and pushing `amp → mpd` on `Level` changes and when `ActiveSource` switches to `"rmpd"`.

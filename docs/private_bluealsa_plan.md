@@ -1,15 +1,17 @@
-# Private BlueALSA Deployment Plan — `/usr/local` Binaries + A53-Tuned Codecs
+# Private BlueALSA Deployment — `/usr/local` Binaries + Cortex-A72-Tuned Codecs
 
-> Status: **implemented & deployed** (2026-11-21)
+> Status: **implemented & deployed** (updated for Pi 4 Cortex-A72 Podman cross-builds in #128)
 > Scope: build **all BlueALSA v5.0.0 binaries and the codec libraries** from
-> source with Cortex-A53 tuning, install them entirely under `/usr/local`
-> (binaries, libraries, ALSA plugins), remove the apt `bluez-alsa-utils`
-> package, and point the existing systemd units at the private binaries.
+> source with Cortex-A72 tuning via Podman (`debian:trixie-slim`) cross-compilation
+> (`scripts/build_bluealsa_pi.sh` and `scripts/build_bluez_pi.sh`), install them
+> entirely under `/usr/local` (binaries, libraries, ALSA plugins), remove the apt
+> `bluez-alsa-utils` package, and point the existing systemd units at the private
+> binaries.
 > Platform libraries (glib/gio/dbus-1/libasound/libbluetooth/libsamplerate/
 > libopus) stay on the distro. Private appliance use, **no distribution** →
 > licensing is not a blocker.
-> Evidence below was measured live on `root@192.168.2.120` (Pi 3, aarch64,
-> Debian 13, 1.2 GHz, `throttled=0x0`).
+> Target host: `root@$(cat PI_IP)` (Raspberry Pi 4, BCM2711 Cortex-A72, aarch64,
+> Debian 13 Trixie).
 > **Deployment result:** both units `active` running `/usr/local/bin/bluealsad`
 > / `bluealsa-aplay`; `bluez-alsa-utils` removed; D-Bus policy and ALSA
 > plugin symlinks in place. Remaining step: live per-codec CPU gates (need a
@@ -56,7 +58,7 @@
 
 `bluealsad` is built with the deployed configure flags (§5.2) and run with
 `-p a2dp-sink --all-codecs -c-opus`
-(`bluealsactl status` → `SBC MP3 AAC aptX aptX-HD FastStream LC3plus`).
+(`bluealsactl status` → `SBC MP3 AAC aptX aptX-HD FastStream`).
 Instruction/vector counts are from `objdump` on the **installed** libraries.
 
 | Codec | Library (Debian) | Used in a2dp-sink? | SIMD status of distro build | Decision |
@@ -65,7 +67,7 @@ Instruction/vector counts are from `objdump` on the **installed** libraries.
 | AAC | libfdk-aac 2.0.3-1 | yes (iPhone/iPad) | none — 224 k insns, **0 vector-FP**, no NEON sources upstream | **private tuned lib (P0)** |
 | SBC, mSBC, FastStream | libsbc 2.1-1 | yes | NEON primitives compiled unconditionally (`sbc_primitives_neon.c`) | optional private lib (P2) — already SIMD |
 | MP3 | libmpg123 1.32.10 | yes (rarely negotiated) | hand-written **NEON64 asm** (`*_neon64*.S`, runtime-detected) | leave distro — self-build gains ~nothing |
-| LC3plus | libLC3plus (source, `/usr/src/LC3plus`) | yes (rarely negotiated) | already `-O2 -DOPTIM=2 -mcpu=cortex-a53+crc+simd -ftree-vectorize` (confirmed in `CMakeCache.txt`) | keep — already A53-tuned; verify only, no rebuild |
+| LC3plus | libLC3plus | **no** (`--disable-lc3plus` in `scripts/build_bluealsa_pi.sh`) | — | disabled in Podman cross-build |
 | Opus | libopus 1.5.2 | disabled at runtime (`-c-opus`) but **compiled in** (`--enable-opus`; system lib) | NEON/asm, mature | leave distro — linked as system `libopus.so.0`, not rebuilt |
 | MP3 encode | libmp3lame 3.100 | yes (configure `--enable-mp3lame`; sink never encodes) | — | leave distro |
 | LC3-SWB / mSBC (HFP) | liblc3 1.1.3 | enabled at configure, HFP/SCO only | — | leave distro |
@@ -83,14 +85,14 @@ is ever wanted — the decision above is purely performance-driven.
 
 ---
 
-## 3. A53/NEON tuning — every binary and `.so`
+## 3. Cortex-A72/NEON tuning — every binary and `.so`
 
-- aarch64 has **mandatory** NEON/ASIMD; `-mcpu=cortex-a53+crc+simd` implies
-  it (`+simd` is a no-op but documents intent). `+crc` is valid on BCM2837.
-- **Never add `+aes,+sha2`** — BCM2837 lacks the crypto extensions. On this
-  GCC 14.2.0, `-mno-aes` / `-mno-sha2` are *unrecognized options* (verified on
-  the Pi); that rule applies to LLVM/Rust only. `-mcpu=cortex-a53+crc+simd`
-  alone is the correct C/C++ tuning.
+- aarch64 has **mandatory** NEON/ASIMD; `-mcpu=cortex-a72+crc+simd` implies
+  it (`+simd` is a no-op but documents intent). `+crc` is valid on BCM2711.
+- **Never add `+aes,+sha2`** — BCM2711 lacks the crypto extensions. On
+  GCC 14.2.0, `-mno-aes` / `-mno-sha2` are *unrecognized options*; that rule
+  applies to LLVM/Rust only. `-mcpu=cortex-a72+crc+simd` alone is the correct
+  C/C++ tuning.
 - `-O3 -ftree-vectorize`: vectorization is on at `-O3` anyway; explicit for
   clarity. `-fPIC` is required for shared libs and harmless for executables.
 - `-frecord-gcc-switches` embeds the exact compile flags in every object's
@@ -98,20 +100,20 @@ is ever wanted — the decision above is purely performance-driven.
   verified after the build** (§8). `readelf -A` prints nothing on these
   aarch64 ELFs (no `.ARM.attributes` section) — do not use it as a check.
 - Only mpg123/libsbc ship **hand-written** NEON asm; fdk-aac and libfreeaptx
-  are plain C/C++, so `-O3` + A53 scheduling is the only lever available.
+  are plain C/C++, so `-O3` + Cortex-A72 scheduling is the only lever available.
   Measured for libfreeaptx: **5.1 % → 3.8 % of one core (−26 %)**, output
   bit-identical (FNV hash matched across `-O2`/`-O3`/`-Ofast`).
 
 ```sh
 # ONE canonical flag set — use for CFLAGS, CXXFLAGS and every codec compile.
-TUNE="-O3 -mcpu=cortex-a53+crc+simd -ftree-vectorize -fPIC -frecord-gcc-switches"
+TUNE="-O3 -mcpu=cortex-a72+crc+simd -ftree-vectorize -fPIC -frecord-gcc-switches"
 ```
 
 **Critical:** fdk-aac is written in **C++** (`*.cpp`). Its CMake build must be
 tuned with `-DCMAKE_CXX_FLAGS` (and `-DCMAKE_C_FLAGS` for any C sources); a
 bare `CFLAGS` is ignored. `CMAKE_BUILD_TYPE=Release` still supplies a default
 `-O3`, so an untuned build can look correct while silently lacking
-`-mcpu=cortex-a53` — the §8 `.GCC.command.line` check catches it.
+`-mcpu=cortex-a72` — the §8 `.GCC.command.line` check catches it.
 
 ---
 
@@ -179,7 +181,7 @@ and executes each phase there.
 
 **No more two build paths:** `baseline/install.sh` §7 is now **bootstrap-only**
 (it just installs the distro `bluez-alsa-utils` so a fresh image has working
-audio, exactly as it already does for BlueZ). The authoritative A53-tuned v5
+audio, exactly as it already does for BlueZ). The authoritative Cortex-A72-tuned v5
 build lives solely in `scripts/build_bluealsa_pi.sh`, run after the baseline
 install to replace the bootstrap with the private stack. This removes the
 duplication where `install.sh` previously compiled v4.3.1 inline.
@@ -230,7 +232,7 @@ Wraps the existing bluez-alsa v5.0.0 build. Effective configure invocation
 
 ```sh
 PREFIX=/usr/local
-# $TUNE from §3 — identical A53 flags for C and C++ compilation.
+# $TUNE from §3 — identical Cortex-A72 flags for C and C++ compilation.
 CFLAGS="$TUNE" CXXFLAGS="$TUNE" \
 CPPFLAGS="-I$PREFIX/include" \
 LDFLAGS="-L$PREFIX/lib -Wl,-rpath,$PREFIX/lib" \
@@ -249,7 +251,7 @@ AAC_CFLAGS="-I$PREFIX/include" AAC_LIBS="-L$PREFIX/lib -lfdk-aac" \
   --enable-rfcomm \
   --disable-asha \
   --disable-ldac \
-  --enable-lc3plus \
+  --disable-lc3plus \
   --enable-faststream \
   --enable-opus \
   --enable-mp3lame \
@@ -278,10 +280,10 @@ Notes:
   the build phase and copied into `/etc/dbus-1/system.d` only by the gated
   `apply` phase, so default phases never modify `/etc`.
 - `CFLAGS`/`CXXFLAGS` are raised from the deployed `-O2` to `$TUNE` (`-O3`
-  plus A53 flags + `-frecord-gcc-switches`); the aptX bench proved `-O3` is
+  plus Cortex-A72 flags + `-frecord-gcc-switches`); the aptX bench proved `-O3` is
   bit-identical and 26 % faster. These variables are consumed by the whole
   automake build, so **all four binaries, `libbluealsa*` and both ALSA plugins**
-  get identical A53 tuning — not just the codec-facing daemon.
+  get identical Cortex-A72 tuning — not just the codec-facing daemon.
 - Capture the build log: `make V=1 2>&1 | tee /tmp/bluezalsa-build.log`. The
   §8 flag verification greps this plus `.GCC.command.line` in the artifacts.
 - Ordinary link — **no archive-order trick, no `-lstdc++`, no `-lm`**, because
@@ -293,7 +295,7 @@ Notes:
 
 | binary | source | codec libs linked? | install path |
 |---|---|---|---|
-| `bluealsad` | `src/` | **9** (fdk-aac, freeaptx, mpg123, sbc, opus, lc3, LC3plus, lame, spandsp) | `/usr/local/bin` |
+| `bluealsad` | `src/` | **8** (fdk-aac, freeaptx, mpg123, sbc, opus, lc3, lame, spandsp) | `/usr/local/bin` |
 | `bluealsa-aplay` | `utils/aplay/` | none (only `libsamplerate`) | `/usr/local/bin` |
 | `bluealsactl` | `src/bluealsactl/` | none | `/usr/local/bin` |
 | `bluealsa-rfcomm` | `utils/rfcomm/` | none | `/usr/local/bin` |
@@ -357,7 +359,7 @@ Autotools fallback: `./autogen.sh && ./configure --prefix=/usr/local
 --enable-shared --disable-static CXXFLAGS="..." && make -j && make install`
 (`CFLAGS` is ignored for this codebase).
 
-No NEON sources upstream, so `-O3`+A53 is the whole win. Verify
+No NEON sources upstream, so `-O3` + Cortex-A72 is the whole win. Verify
 `readelf -d /usr/local/lib/libfdk-aac.so.2 | grep NEEDED` shows `libstdc++`
 and `libm` (CMake handles both automatically for the shared library).
 
@@ -370,12 +372,12 @@ make -j"$(nproc)" && make install
 
 NEON primitives are compiled unconditionally and guarded by `__ARM_NEON`
 (active on aarch64). Private use makes its GPL-2+ license a non-issue; the
-gain is only A53 scheduling, not SIMD.
+gain is only Cortex-A72 scheduling, not SIMD.
 
 ### 6.4 Intentionally not built
 
 - **mpg123** — hand-written aarch64 NEON asm, runtime detected.
-- **LC3plus** — already built with `-O2 -DOPTIM=2` + A53 flags.
+- **LC3plus** — disabled in `scripts/build_bluealsa_pi.sh` (`--disable-lc3plus`); no private build.
 - **lame / opus / spandsp / liblc3** — not on the a2dp-sink path.
 
 ---
@@ -452,8 +454,8 @@ for f in \
   /usr/local/lib/libfreeaptx.so.0 /usr/local/lib/libfdk-aac.so.2 \
   /usr/local/lib/alsa-lib/libasound_module_pcm_bluealsa.so \
   /usr/local/lib/alsa-lib/libasound_module_ctl_bluealsa.so; do
-  readelf -p .GCC.command.line "$f" | grep -q 'cortex-a53' \
-    || { echo "NOT A53-TUNED: $f"; exit 1; }
+  readelf -p .GCC.command.line "$f" | grep -q 'cortex-a72' \
+    || { echo "NOT CORTEX-A72-TUNED: $f"; exit 1; }
   readelf -p .GCC.command.line "$f" | grep -q -- '-O3' \
     || { echo "NOT -O3: $f"; exit 1; }
 done
@@ -463,12 +465,9 @@ done
   `.ARM.attributes` section (verified on the Pi). `.GCC.command.line` works
   on GCC 14.2.0 (verified with a test object) and is the post-build proof.
 - Also grep the captured build logs (`/tmp/bluezalsa-build.log`,
-  `/tmp/fdk-build.log`) for `-mcpu=cortex-a53` to catch any source that
+  `/tmp/fdk-build.log`) for `-mcpu=cortex-a72` to catch any source that
   bypassed `$TUNE`.
-- LC3plus stays on the distro but is already A53-tuned — confirm from its
-  build config: `grep CMAKE_C_FLAGS
-  /usr/src/LC3plus/src/floating_point/build/CMakeCache.txt` →
-  `-O2 -mcpu=cortex-a53+crc+simd -ftree-vectorize` (verified).
+- LC3plus is disabled (`--disable-lc3plus`) in the current `scripts/build_bluealsa_pi.sh` Podman cross-build.
 
 **CPU gates** (per codec, `top -H -p $(pgrep -f /usr/local/bin/bluealsad)`):
 
@@ -564,7 +563,7 @@ install is retried; the private files remain in `/usr/local` for diagnosis.
 |---|---|---|
 | 1 | Private tuned fdk-aac (AAC)? | **yes** (P0) |
 | 2 | Private tuned libsbc (SBC/FastStream)? | no — already NEON (licensing irrelevant for private use) |
-| 3 | Private tuned LC3plus? | no — already A53-tuned, rarely negotiated |
+| 3 | Private tuned LC3plus? | no — disabled (`--disable-lc3plus`) in `scripts/build_bluealsa_pi.sh` |
 | 4 | Remove apt `bluez-alsa-utils`? | **yes** — after private install, per §9 |
 | 5 | Build all four binaries privately? | **yes** — including rfcomm (`--enable-rfcomm`) |
 | 6 | Edit systemd units to `/usr/local/bin`? | **yes** — required, needs explicit approval |
@@ -575,8 +574,8 @@ install is retried; the private files remain in `/usr/local` for diagnosis.
 ## 12. Open items to measure before committing
 
 1. **Tuning-application check (first)** — run the §8 loop over every built
-   artifact and confirm `.GCC.command.line` contains both `cortex-a53` and
-   `-O3`; grep the captured verbose build logs for `-mcpu=cortex-a53`.
+   artifact and confirm `.GCC.command.line` contains both `cortex-a72` and
+   `-O3`; grep the captured verbose build logs for `-mcpu=cortex-a72`.
    `readelf -d /usr/local/lib/libfdk-aac.so.2 | grep NEEDED` must show
    `libstdc++`/`libm`; `readelf -d .../libfreeaptx.so.0 | grep SONAME` is
    `libfreeaptx.so.0`. An untuned but correctly-named lib is invisible to
@@ -601,4 +600,4 @@ install is retried; the private files remain in `/usr/local` for diagnosis.
 7. **Final Pi-optimization sweep** — after all installs, repeat the §8 loop on
    the *installed* files (not the build tree); check all four binaries, both
    codec `.so` files and both ALSA plugins. Any artifact missing
-   `cortex-a53`/`-O3` must be rebuilt before apt removal.
+   `cortex-a72`/`-O3` must be rebuilt before apt removal.

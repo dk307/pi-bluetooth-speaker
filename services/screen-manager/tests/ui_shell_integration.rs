@@ -1562,3 +1562,103 @@ fn ui_shell_font_size_slider_touch_interaction() {
         shell.font_scale()
     );
 }
+
+#[cfg(feature = "ui")]
+#[test]
+fn general_setup_screen_navigation_and_device_name_command_flow() {
+    use screen_manager::ui::{AppShell, BtDevicesUpdate, Framebuffer, MainWindow};
+    use slint::ComponentHandle;
+    use speaker_bluetooth::{DeviceCommand, DeviceCommandQueue};
+
+    let mut fb = Framebuffer::new_mocked().0;
+    let window = fb.init_platform().expect("Failed to initialize platform");
+    let main_window = MainWindow::new().expect("Failed to initialize MainWindow");
+    let shell = AppShell::new(main_window);
+    shell.window().show().expect("Failed to show MainWindow");
+    let queue = DeviceCommandQueue::new();
+    shell.wire_bluetooth_devices(&queue);
+
+    let w = shell.window();
+    // Initial adapter alias syncs speaker_alias and draft when General Setup is closed.
+    let init_update = BtDevicesUpdate {
+        adapter_alias: Some("DietPi HiFi".into()),
+        ..BtDevicesUpdate::default()
+    };
+    shell.apply_bt_devices(init_update);
+    assert_eq!(w.get_speaker_alias().as_str(), "DietPi HiFi");
+    assert_eq!(w.get_general_device_name_draft().as_str(), "DietPi HiFi");
+
+    // Navigate to Settings -> General Setup and verify app_bar_back hierarchy.
+    w.set_active_tab(5);
+    assert!(
+        fb.render_frame_full_redraw(&window)
+            .expect("render Settings grid")
+    );
+
+    w.set_show_general(true);
+    assert!(
+        fb.render_frame_full_redraw(&window)
+            .expect("render General Setup screen")
+    );
+    assert!(w.get_show_general());
+
+    // Blank device name is rejected client-side without queuing a D-Bus command.
+    w.invoke_save_device_name("   ".into());
+    assert!(queue.is_empty());
+    assert!(w.get_general_status_error());
+    assert_eq!(
+        w.get_general_status_text().as_str(),
+        "Device name cannot be empty"
+    );
+    assert!(!w.get_general_saving());
+
+    // Valid device name queues DeviceCommand::SetAdapterAlias and enters saving state.
+    w.invoke_save_device_name("  Studio Speaker  ".into());
+    assert!(w.get_general_saving());
+    assert!(!w.get_general_status_error());
+    assert_eq!(w.get_general_status_text().as_str(), "Saving...");
+    assert_eq!(
+        queue.drain(),
+        vec![DeviceCommand::SetAdapterAlias("Studio Speaker".into())]
+    );
+
+    // Worker success result updates speaker_alias, draft, BT subtitle, and status.
+    shell.apply_alias_save_result(Ok("Studio Speaker".into()));
+    assert!(!w.get_general_saving());
+    assert!(!w.get_general_status_error());
+    assert_eq!(w.get_speaker_alias().as_str(), "Studio Speaker");
+    assert_eq!(w.get_general_device_name_draft().as_str(), "Studio Speaker");
+    assert_eq!(
+        w.get_bt_devices_subtitle().as_str(),
+        "Visible as \"Studio Speaker\""
+    );
+    assert_eq!(w.get_general_status_text().as_str(), "Device name updated");
+
+    // Worker error result clears saving flag and surfaces error text.
+    w.invoke_save_device_name("Another Name".into());
+    let _ = queue.drain();
+    shell.apply_alias_save_result(Err("Adapter offline".into()));
+    assert!(!w.get_general_saving());
+    assert!(w.get_general_status_error());
+    assert_eq!(w.get_general_status_text().as_str(), "Adapter offline");
+
+    // Full command queue rejects save without leaving general_saving stuck true.
+    for _ in 0..32 {
+        assert!(queue.try_push(DeviceCommand::Refresh));
+    }
+    w.invoke_save_device_name("Queued Too Late".into());
+    assert!(!w.get_general_saving());
+    assert!(w.get_general_status_error());
+    assert_eq!(
+        w.get_general_status_text().as_str(),
+        "Unable to queue update; please try again"
+    );
+    let _ = queue.drain();
+
+    // app_bar_back closes General Setup before leaving Tab 5.
+    w.invoke_app_bar_back();
+    assert!(!w.get_show_general());
+    assert_eq!(w.get_active_tab(), 5);
+    w.invoke_app_bar_back();
+    assert_eq!(w.get_active_tab(), 0);
+}

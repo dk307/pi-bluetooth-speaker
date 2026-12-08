@@ -81,6 +81,7 @@ fn dump_single_frame_for_layout_analysis() {
         .unwrap_or(0);
     let open_hud = std::env::var("RENDER_DUMP_HUD").ok().as_deref() == Some("1");
     let show_themes = std::env::var("RENDER_DUMP_THEMES").ok().as_deref() == Some("1");
+    let show_general = std::env::var("RENDER_DUMP_GENERAL").ok().as_deref() == Some("1");
     let at_min = std::env::var("RENDER_DUMP_AT_MIN").ok().as_deref() == Some("1");
     // Timeline states for the Now Playing seek row:
     //   `unknown` -> position only (indeterminate shimmer track)
@@ -104,6 +105,9 @@ fn dump_single_frame_for_layout_analysis() {
     let main_window = MainWindow::new().expect("MainWindow");
     if show_themes {
         main_window.set_show_themes(true);
+    }
+    if show_general {
+        main_window.set_show_general(true);
     }
     let shell = AppShell::new(main_window);
     if at_min {

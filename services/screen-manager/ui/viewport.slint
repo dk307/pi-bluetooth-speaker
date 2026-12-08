@@ -17,6 +17,7 @@ export component MainViewport inherits Rectangle {
 
     in-out property <int> active_tab: 0;
     in property <bool> cd_enabled: false;
+    in-out property <bool> show_general: false;
     in-out property <bool> show_themes: false;
     in-out property <bool> show_cover_art: false;
     in-out property <bool> show_cover_art_providers: false;
@@ -31,6 +32,10 @@ export component MainViewport inherits Rectangle {
     in property <[SettingRowItem]> visualizer_settings;
     in property <[SettingRowItem]> advanced_settings;
     in-out property <string> speaker_alias: "DietPi Speaker";
+    in-out property <string> general_device_name_draft: "DietPi Speaker";
+    in property <bool> general_saving: false;
+    in-out property <string> general_status_text: "";
+    in-out property <bool> general_status_error: false;
     in-out property <string> track_title: "Waiting for Bluetooth Connection...";
     in-out property <string> track_title_line1: "";
     in-out property <string> track_title_line2: "";
@@ -79,6 +84,7 @@ export component MainViewport inherits Rectangle {
     callback font_scale_changed(float);
     callback setting_step(string, int);
     callback setting_toggle(string, bool);
+    callback save_device_name(string);
 
     // Tab 0: Now Playing
     if root.active_tab == 0 : VerticalLayout {
@@ -199,6 +205,7 @@ export component MainViewport inherits Rectangle {
 
         SettingsView {
             cd_enabled: root.cd_enabled;
+            show_general <=> root.show_general;
             show_themes <=> root.show_themes;
             show_cover_art <=> root.show_cover_art;
             show_cover_art_providers <=> root.show_cover_art_providers;
@@ -207,6 +214,10 @@ export component MainViewport inherits Rectangle {
             show_advanced <=> root.show_advanced;
             show_widget_preview <=> root.show_widget_preview;
             speaker_alias <=> root.speaker_alias;
+            general_device_name_draft <=> root.general_device_name_draft;
+            general_saving: root.general_saving;
+            general_status_text <=> root.general_status_text;
+            general_status_error <=> root.general_status_error;
             basic_settings: root.basic_settings;
             cover_art_settings: root.cover_art_settings;
             cover_art_provider_settings: root.cover_art_provider_settings;
@@ -221,6 +232,7 @@ export component MainViewport inherits Rectangle {
             font_scale_changed(val) => { root.font_scale_changed(val); }
             setting_step(id, dir) => { root.setting_step(id, dir); }
             setting_toggle(id, right) => { root.setting_toggle(id, right); }
+            save_device_name(name) => { root.save_device_name(name); }
         }
     }
 }

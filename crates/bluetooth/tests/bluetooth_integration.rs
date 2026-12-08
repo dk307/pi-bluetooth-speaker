@@ -2941,3 +2941,28 @@ fn find_device_path_supports_non_hci0_and_extracts_player_states() {
         .collect();
     assert_eq!(states.get(&addr_a), Some(&true));
 }
+
+#[test]
+fn set_alias_updates_mock_adapter_and_rejects_blank() {
+    let (bt, mock) = BluetoothDevice::new_mocked();
+
+    // Blank/whitespace alias is rejected at the domain boundary.
+    assert!(bt.set_alias("").is_err());
+    assert!(bt.set_alias("   \t ").is_err());
+
+    // Valid alias trims surrounding whitespace and updates adapter info.
+    bt.set_alias("  Living Room Speaker  ").unwrap();
+    let adapter = bt.adapter_info().unwrap().expect("mock adapter exists");
+    assert_eq!(adapter.alias.as_ref(), "Living Room Speaker");
+
+    // Missing adapter returns adapter_not_found.
+    let err = bt
+        .set_alias_for_adapter(Some("hci99"), "Studio")
+        .unwrap_err();
+    assert!(err.is_adapter_not_found());
+
+    // Mock fault injection propagates cleanly.
+    mock.set_fault(Some("dbus alias fault".into()));
+    assert!(bt.set_alias("Faulty").is_err());
+    mock.set_fault(None);
+}
