@@ -53,7 +53,7 @@ Auditing `skia-bindings-0.157.0/build_support/platform/linux.rs:37–62` shows t
 | Environment | Status of `libfreetype-dev`, `libfontconfig-dev`, `libstdc++` | Action Required |
 | :--- | :--- | :--- |
 | **Development Host (`x86_64` & `:arm64`)** | `libfreetype-dev:amd64`, `libfreetype-dev:arm64`, `libfontconfig-dev:amd64`, `libfontconfig-dev:arm64`, `libstdc++6:arm64` **all installed** (`2.14.2`, `2.17.1`, `16`). | None on host. |
-| **GitHub Actions CI (`.github/workflows/core-ci.yml`)** | Installs `libfontconfig-dev`, `libfreetype-dev`, and `curl`, and caches `~/.cache/skia-bindings`. | Verified in CI. |
+| **GitHub Actions CI (`.github/workflows/core-ci.yml`)** | Installs `libfontconfig-dev`, `libfreetype-dev`, and `curl`. | Verified in `.github/workflows/core-ci.yml`. |
 | **Raspberry Pi 4 (`root@$(cat PI_IP)`)** | `libfreetype6` is a dependency of `libfontconfig1` on Debian 13 (`libstdc++.so.6` is base system). | Verified via `baseline/verify.sh` (zero `libLLVM` mapped). |
 
 ### 2.3 VideoCore VI (`V3D 4.2`) OpenGL ES Context & KMS Adapter Flow

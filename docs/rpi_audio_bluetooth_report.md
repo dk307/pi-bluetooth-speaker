@@ -447,7 +447,7 @@ ssh root@$(cat PI_IP) "busctl get-property org.speaker.AudioManager /org/speaker
 ssh root@$(cat PI_IP) "amp-info"
 ```
 
-Healthy-state checklist after (re)connection: transport `State = active`; BlueALSA PCM `Volume` follows phone volume keys (bluealsad reads AVRCP natively) with `SoftVolume: false`; `audio-manager` `Level` and the Merus `A.Mstr Vol` mixer track that volume per §7.6.4. `bluealsa-aplay` runs `--volume=none --single-audio` and does **not** write the mixer. If the mixer is stuck after boot, check the `audio-manager` service is active and that its persisted level was restored (not a stale `asound.state` `A.Mstr Vol Volume value 0`). If phone volume keys do nothing, verify `[AVRCP] VolumeCategory = false` survived in `/etc/bluetooth/main.conf` (Rank 0 gate, §7.6.1) and that `bt-manager` volume sync is running.
+Healthy-state checklist after (re)connection: transport `State = active`; BlueALSA PCM `Volume` follows phone volume keys (bluealsad reads AVRCP natively) with `SoftVolume: false`; `audio-manager` `Level` and the MA12070P `0x40` register (read via `amp-info`) track that volume per §7.6.4. `bluealsa-aplay` runs `--volume=none --single-audio` and does **not** write the amp. If the level is stuck after boot, check the `audio-manager` service is active and that its persisted level was restored from its state file. If phone volume keys do nothing, verify `[AVRCP] VolumeCategory = false` survived in `/etc/bluetooth/main.conf` (Rank 0 gate, §7.6.1) and that `bt-manager` volume sync is running.
 
 ---
 
