@@ -1,7 +1,6 @@
-# Raspberry Pi Audiophile Bluetooth Speaker & DSP Sink
+# Raspberry Pi Audiophile Bluetooth Speaker
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Platform: Raspberry Pi 4](https://img.shields.io/badge/Platform-Raspberry%20Pi%204%20Model%20B-c51a4a.svg)](https://www.raspberrypi.com/products/raspberry-pi-4-model-b/)
 [![OS: Debian 13 (Trixie) / DietPi](https://img.shields.io/badge/OS-DietPi%20aarch64-green.svg)](https://dietpi.com/)
 [![Rust: 2024 Edition](https://img.shields.io/badge/Rust-2024%20Pinned-orange.svg)](https://www.rust-lang.org/)
 [![codecov](https://codecov.io/gh/dk307/pi-bluetooth-speaker/branch/main/graph/badge.svg)](https://codecov.io/gh/dk307/pi-bluetooth-speaker)
