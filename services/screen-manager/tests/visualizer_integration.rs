@@ -474,23 +474,72 @@ fn radial_gpu_spoke_band_mapping_matches_butterfly_symmetry() {
     assert_eq!(slot_b, 0);
 }
 
+struct EglApi {
+    get_platform_display:
+        unsafe extern "C" fn(u32, *mut core::ffi::c_void, *const isize) -> *mut core::ffi::c_void,
+    initialize: unsafe extern "C" fn(*mut core::ffi::c_void, *mut i32, *mut i32) -> u32,
+    bind_api: unsafe extern "C" fn(u32) -> u32,
+    choose_config: unsafe extern "C" fn(
+        *mut core::ffi::c_void,
+        *const i32,
+        *mut *mut core::ffi::c_void,
+        i32,
+        *mut i32,
+    ) -> u32,
+    create_context: unsafe extern "C" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *const i32,
+    ) -> *mut core::ffi::c_void,
+    make_current: unsafe extern "C" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> u32,
+    get_proc: unsafe extern "C" fn(*const core::ffi::c_char) -> *const core::ffi::c_void,
+    terminate: unsafe extern "C" fn(*mut core::ffi::c_void) -> u32,
+}
+
+unsafe fn load_egl_sym(
+    lib: *mut core::ffi::c_void,
+    name: &core::ffi::CStr,
+) -> Option<*mut core::ffi::c_void> {
+    // SAFETY: Caller guarantees `lib` is a valid `dlopen` handle.
+    let p = unsafe { libc::dlsym(lib, name.as_ptr()) };
+    (!p.is_null()).then_some(p)
+}
+
+#[expect(
+    clippy::missing_transmute_annotations,
+    reason = "target fn-pointer type is fixed by each EglApi struct field"
+)]
+unsafe fn load_egl_api(egl_lib: *mut core::ffi::c_void) -> Option<EglApi> {
+    // SAFETY: Caller guarantees `egl_lib` is a valid `libEGL.so.1` handle and
+    // each symbol matches its standard C EGL prototype.
+    unsafe {
+        Some(EglApi {
+            get_platform_display: core::mem::transmute(load_egl_sym(
+                egl_lib,
+                c"eglGetPlatformDisplay",
+            )?),
+            initialize: core::mem::transmute(load_egl_sym(egl_lib, c"eglInitialize")?),
+            bind_api: core::mem::transmute(load_egl_sym(egl_lib, c"eglBindAPI")?),
+            choose_config: core::mem::transmute(load_egl_sym(egl_lib, c"eglChooseConfig")?),
+            create_context: core::mem::transmute(load_egl_sym(egl_lib, c"eglCreateContext")?),
+            make_current: core::mem::transmute(load_egl_sym(egl_lib, c"eglMakeCurrent")?),
+            get_proc: core::mem::transmute(load_egl_sym(egl_lib, c"eglGetProcAddress")?),
+            terminate: core::mem::transmute(load_egl_sym(egl_lib, c"eglTerminate")?),
+        })
+    }
+}
+
 #[test]
 fn radial_gpu_shader_and_fbo_lifecycle_via_surfaceless_egl() {
-    use core::ffi::{CStr, c_void};
+    use core::ffi::CStr;
     use std::cell::RefCell;
     use std::rc::Rc;
-
-    type GetPlatformDisplay = unsafe extern "C" fn(u32, *mut c_void, *const isize) -> *mut c_void;
-    type InitFn = unsafe extern "C" fn(*mut c_void, *mut i32, *mut i32) -> u32;
-    type BindApiFn = unsafe extern "C" fn(u32) -> u32;
-    type ChooseCfgFn =
-        unsafe extern "C" fn(*mut c_void, *const i32, *mut *mut c_void, i32, *mut i32) -> u32;
-    type CreateCtxFn =
-        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *const i32) -> *mut c_void;
-    type MakeCurFn =
-        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> u32;
-    type GetProcFn = unsafe extern "C" fn(*const i8) -> *const c_void;
-    type TerminateFn = unsafe extern "C" fn(*mut c_void) -> u32;
 
     // SAFETY: Loads system Mesa EGL/GLESv2 only for this surfaceless GLES 3.1 test.
     unsafe {
@@ -499,44 +548,34 @@ fn radial_gpu_shader_and_fbo_lifecycle_via_surfaceless_egl() {
         if egl_lib.is_null() || gles_lib.is_null() {
             return;
         }
+        let Some(egl) = load_egl_api(egl_lib) else {
+            return;
+        };
 
-        let sym =
-            |lib: *mut c_void, name: &CStr| -> *mut c_void { libc::dlsym(lib, name.as_ptr()) };
-        let egl_get_platform_display: GetPlatformDisplay =
-            core::mem::transmute(sym(egl_lib, c"eglGetPlatformDisplay"));
-        let egl_initialize: InitFn = core::mem::transmute(sym(egl_lib, c"eglInitialize"));
-        let egl_bind_api: BindApiFn = core::mem::transmute(sym(egl_lib, c"eglBindAPI"));
-        let egl_choose_config: ChooseCfgFn = core::mem::transmute(sym(egl_lib, c"eglChooseConfig"));
-        let egl_create_context: CreateCtxFn =
-            core::mem::transmute(sym(egl_lib, c"eglCreateContext"));
-        let egl_make_current: MakeCurFn = core::mem::transmute(sym(egl_lib, c"eglMakeCurrent"));
-        let egl_get_proc: GetProcFn = core::mem::transmute(sym(egl_lib, c"eglGetProcAddress"));
-        let egl_terminate: TerminateFn = core::mem::transmute(sym(egl_lib, c"eglTerminate"));
-
-        let dpy = egl_get_platform_display(0x31DD, core::ptr::null_mut(), core::ptr::null());
+        let dpy = (egl.get_platform_display)(0x31DD, core::ptr::null_mut(), core::ptr::null());
         if dpy.is_null() {
             return;
         }
         let (mut maj, mut min) = (0, 0);
-        if egl_initialize(dpy, &raw mut maj, &raw mut min) == 0 {
+        if (egl.initialize)(dpy, &raw mut maj, &raw mut min) == 0 {
             return;
         }
-        egl_bind_api(0x30A0);
+        (egl.bind_api)(0x30A0);
         let cfg_attribs = [0x3040, 0x40, 0x3033, 0x01, 0x3038];
         let mut cfg = core::ptr::null_mut();
         let mut num = 0;
-        if egl_choose_config(dpy, cfg_attribs.as_ptr(), &raw mut cfg, 1, &raw mut num) == 0
+        if (egl.choose_config)(dpy, cfg_attribs.as_ptr(), &raw mut cfg, 1, &raw mut num) == 0
             || num == 0
         {
-            egl_terminate(dpy);
+            (egl.terminate)(dpy);
             return;
         }
         let ctx_attribs = [0x3098, 3, 0x3038];
-        let ctx = egl_create_context(dpy, cfg, core::ptr::null_mut(), ctx_attribs.as_ptr());
+        let ctx = (egl.create_context)(dpy, cfg, core::ptr::null_mut(), ctx_attribs.as_ptr());
         if ctx.is_null()
-            || egl_make_current(dpy, core::ptr::null_mut(), core::ptr::null_mut(), ctx) == 0
+            || (egl.make_current)(dpy, core::ptr::null_mut(), core::ptr::null_mut(), ctx) == 0
         {
-            egl_terminate(dpy);
+            (egl.terminate)(dpy);
             return;
         }
 
@@ -548,18 +587,18 @@ fn radial_gpu_shader_and_fbo_lifecycle_via_surfaceless_egl() {
             &|name: &CStr| {
                 let p = libc::dlsym(gles_lib, name.as_ptr());
                 if p.is_null() {
-                    egl_get_proc(name.as_ptr())
+                    (egl.get_proc)(name.as_ptr())
                 } else {
                     p
                 }
             },
         );
-        egl_make_current(
+        (egl.make_current)(
             dpy,
             core::ptr::null_mut(),
             core::ptr::null_mut(),
             core::ptr::null_mut(),
         );
-        egl_terminate(dpy);
+        (egl.terminate)(dpy);
     }
 }
