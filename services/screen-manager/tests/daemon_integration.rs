@@ -1477,3 +1477,76 @@ fn finish_boot_worker_abandons_or_joins() {
     }));
     assert!(res.is_err(), "worker panic must be re-raised");
 }
+
+#[cfg(feature = "ui")]
+#[test]
+fn bt_monitor_executes_set_adapter_alias_and_publishes_result() {
+    use speaker_bluetooth::{
+        BluetoothDevice, DeviceCommand, DeviceCommandQueue, TransportCommandQueue,
+    };
+
+    let (bt, mock) = BluetoothDevice::new_mocked();
+    let (system_setup, system_ctrl) = speaker_hostname::SystemSetup::new_mocked();
+    let mut state = BtMonitorState::default();
+    state.set_system_setup(system_setup);
+    let shared = Arc::new(Mutex::new(BtSharedUpdate::default()));
+    let commands = TransportCommandQueue::new();
+    let device_commands = DeviceCommandQueue::new();
+
+    // First tick populates adapter_id and initial alias.
+    assert!(state.poll_tick(
+        &bt,
+        &shared,
+        &commands,
+        &device_commands,
+        BT_PAIRING_TIMEOUT
+    ));
+
+    // Queue SetAdapterAlias -> worker updates mock adapter and stages Ok result.
+    device_commands.push(DeviceCommand::SetAdapterAlias("Living Room HiFi".into()));
+    assert!(state.poll_tick(
+        &bt,
+        &shared,
+        &commands,
+        &device_commands,
+        BT_PAIRING_TIMEOUT
+    ));
+
+    let adapter = bt.adapter_info().unwrap().expect("adapter present");
+    assert_eq!(adapter.alias.as_ref(), "Living Room HiFi");
+    assert_eq!(
+        system_ctrl.static_hostname().as_deref(),
+        Some("living-room-hifi")
+    );
+    assert_eq!(
+        system_ctrl.restarted_units(),
+        vec![Box::<str>::from("upmpdcli.service")]
+    );
+
+    let mut guard = shared.lock().unwrap();
+    assert_eq!(
+        guard.alias_save_result.take(),
+        Some(Ok("Living Room HiFi".into()))
+    );
+    assert_eq!(
+        guard
+            .devices
+            .as_ref()
+            .and_then(|d| d.adapter_alias.as_deref()),
+        Some("Living Room HiFi")
+    );
+    drop(guard);
+
+    // Fault injection stages Err result without panicking.
+    mock.set_fault(Some("bus denied".into()));
+    device_commands.push(DeviceCommand::SetAdapterAlias("Broken".into()));
+    assert!(state.poll_tick(
+        &bt,
+        &shared,
+        &commands,
+        &device_commands,
+        BT_PAIRING_TIMEOUT
+    ));
+    let guard = shared.lock().unwrap();
+    assert!(matches!(guard.alias_save_result, Some(Err(_))));
+}
