@@ -67,7 +67,7 @@ Instruction/vector counts are from `objdump` on the **installed** libraries.
 | AAC | libfdk-aac 2.0.3-1 | yes (iPhone/iPad) | none — 224 k insns, **0 vector-FP**, no NEON sources upstream | **private tuned lib (P0)** |
 | SBC, mSBC, FastStream | libsbc 2.1-1 | yes | NEON primitives compiled unconditionally (`sbc_primitives_neon.c`) | optional private lib (P2) — already SIMD |
 | MP3 | libmpg123 1.32.10 | yes (rarely negotiated) | hand-written **NEON64 asm** (`*_neon64*.S`, runtime-detected) | leave distro — self-build gains ~nothing |
-| LC3plus | libLC3plus (source, `/usr/src/LC3plus`) | yes (rarely negotiated) | `-O2 -DOPTIM=2 -mcpu=cortex-a72+crc+simd -ftree-vectorize` | tuned for Cortex-A72 |
+| LC3plus | libLC3plus | **no** (`--disable-lc3plus` in `scripts/build_bluealsa_pi.sh`) | — | disabled in Podman cross-build |
 | Opus | libopus 1.5.2 | disabled at runtime (`-c-opus`) but **compiled in** (`--enable-opus`; system lib) | NEON/asm, mature | leave distro — linked as system `libopus.so.0`, not rebuilt |
 | MP3 encode | libmp3lame 3.100 | yes (configure `--enable-mp3lame`; sink never encodes) | — | leave distro |
 | LC3-SWB / mSBC (HFP) | liblc3 1.1.3 | enabled at configure, HFP/SCO only | — | leave distro |
@@ -467,10 +467,7 @@ done
 - Also grep the captured build logs (`/tmp/bluezalsa-build.log`,
   `/tmp/fdk-build.log`) for `-mcpu=cortex-a72` to catch any source that
   bypassed `$TUNE`.
-- LC3plus stays on the distro but is already Cortex-A72-tuned — confirm from its
-  build config: `grep CMAKE_C_FLAGS
-  /usr/src/LC3plus/src/floating_point/build/CMakeCache.txt` →
-  `-O2 -mcpu=cortex-a72+crc+simd -ftree-vectorize` (verified).
+- LC3plus is disabled (`--disable-lc3plus`) in the current `scripts/build_bluealsa_pi.sh` Podman cross-build.
 
 **CPU gates** (per codec, `top -H -p $(pgrep -f /usr/local/bin/bluealsad)`):
 
