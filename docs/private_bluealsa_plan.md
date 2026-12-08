@@ -58,7 +58,7 @@
 
 `bluealsad` is built with the deployed configure flags (§5.2) and run with
 `-p a2dp-sink --all-codecs -c-opus`
-(`bluealsactl status` → `SBC MP3 AAC aptX aptX-HD FastStream LC3plus`).
+(`bluealsactl status` → `SBC MP3 AAC aptX aptX-HD FastStream`).
 Instruction/vector counts are from `objdump` on the **installed** libraries.
 
 | Codec | Library (Debian) | Used in a2dp-sink? | SIMD status of distro build | Decision |
@@ -251,7 +251,7 @@ AAC_CFLAGS="-I$PREFIX/include" AAC_LIBS="-L$PREFIX/lib -lfdk-aac" \
   --enable-rfcomm \
   --disable-asha \
   --disable-ldac \
-  --enable-lc3plus \
+  --disable-lc3plus \
   --enable-faststream \
   --enable-opus \
   --enable-mp3lame \
@@ -295,7 +295,7 @@ Notes:
 
 | binary | source | codec libs linked? | install path |
 |---|---|---|---|
-| `bluealsad` | `src/` | **9** (fdk-aac, freeaptx, mpg123, sbc, opus, lc3, LC3plus, lame, spandsp) | `/usr/local/bin` |
+| `bluealsad` | `src/` | **8** (fdk-aac, freeaptx, mpg123, sbc, opus, lc3, lame, spandsp) | `/usr/local/bin` |
 | `bluealsa-aplay` | `utils/aplay/` | none (only `libsamplerate`) | `/usr/local/bin` |
 | `bluealsactl` | `src/bluealsactl/` | none | `/usr/local/bin` |
 | `bluealsa-rfcomm` | `utils/rfcomm/` | none | `/usr/local/bin` |
@@ -377,7 +377,7 @@ gain is only Cortex-A72 scheduling, not SIMD.
 ### 6.4 Intentionally not built
 
 - **mpg123** — hand-written aarch64 NEON asm, runtime detected.
-- **LC3plus** — already built with `-O2 -DOPTIM=2` + Cortex-A72 flags.
+- **LC3plus** — disabled in `scripts/build_bluealsa_pi.sh` (`--disable-lc3plus`); no private build.
 - **lame / opus / spandsp / liblc3** — not on the a2dp-sink path.
 
 ---
@@ -563,7 +563,7 @@ install is retried; the private files remain in `/usr/local` for diagnosis.
 |---|---|---|
 | 1 | Private tuned fdk-aac (AAC)? | **yes** (P0) |
 | 2 | Private tuned libsbc (SBC/FastStream)? | no — already NEON (licensing irrelevant for private use) |
-| 3 | Private tuned LC3plus? | no — already Cortex-A72-tuned, rarely negotiated |
+| 3 | Private tuned LC3plus? | no — disabled (`--disable-lc3plus`) in `scripts/build_bluealsa_pi.sh` |
 | 4 | Remove apt `bluez-alsa-utils`? | **yes** — after private install, per §9 |
 | 5 | Build all four binaries privately? | **yes** — including rfcomm (`--enable-rfcomm`) |
 | 6 | Edit systemd units to `/usr/local/bin`? | **yes** — required, needs explicit approval |

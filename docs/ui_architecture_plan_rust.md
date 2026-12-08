@@ -41,16 +41,15 @@ All input audio streams feed directly into the ALSA `default` PCM plug, flowing 
             │                   │                 │              │
             └───────────────────┴────────┬────────┴──────────────┘
                                          ▼
-                      [ALSA Default: pcm.!default]
-                                         │
-                                         ▼ (speexrate_medium resampler)
-                     [ALSA Source Aliases: src_bluetooth / src_mpd]
-                                         │
-                                         ▼
-                     [ALSA Loopback Card 0: hw:Loopback,0,0]
-                                         │
-                                         ▼ (48 kHz / 32-bit LE Capture)
-                   [CamillaDSP Engine (PID 434, Port 1234)]
+                      [ALSA Source Aliases]
+            src_bluetooth                  src_mpd
+                  │                           │
+                  ▼                           ▼
+         [hw:Loopback,0,0]           [hw:Loopback,0,1]
+                  │                           │
+                  └─────────────┬─────────────┘
+                                ▼ (dynamic capture switch via audio-manager)
+                  [CamillaDSP Engine (Port 1234)]
                       ├── Master Gain & Stream Rate Adjust
                       ├── Mono Sum & Headroom Attenuation (-6 dB)
                       ├── Ch0 (Subwoofer): 45Hz HPF + 180Hz LPF + Limiter (-3.5dB)

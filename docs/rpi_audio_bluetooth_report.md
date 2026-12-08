@@ -14,7 +14,7 @@ The target machine is a **Raspberry Pi 4 Model B** running **DietPi (Debian 13 T
 The system features:
 - **Audio Output:** High-resolution digital I2S connected directly to an **InnoMaker Merus MA12070P Class-D Amplifier HAT**, actively managed and crossover-filtered via **CamillaDSP**.
 - **Audio Output Overlay:** Uses upstream `dtoverlay=hifiberry-dac` (`sndrpihifiberry`) for pure I2S clock/PCM, while `audio-manager` owns the Merus MA12070P over I2C-1 (`0x20`) and GPIO14/15/23.
-- **Bluetooth Stack:** External **TP-Link UB500 (Bluetooth 5.0)** USB adapter with onboard Wi-Fi and Bluetooth disabled in hardware/device-tree. Custom-compiled **BlueALSA v5.0.0** cross-built for **Cortex-A72** (`-O3 -mcpu=cortex-a72+crc+simd -ftree-vectorize` via Podman `scripts/build_bluealsa_pi.sh`, private `/usr/local` build), featuring high-resolution codec support (aptX-HD, aptX, AAC, LC3plus, MP3, SBC-XQ+) and `libsamplerate` adaptive resampling.
+- **Bluetooth Stack:** External **TP-Link UB500 (Bluetooth 5.0)** USB adapter with onboard Wi-Fi and Bluetooth disabled in hardware/device-tree. Custom-compiled **BlueALSA v5.0.0** cross-built for **Cortex-A72** (`-O3 -mcpu=cortex-a72+crc+simd -ftree-vectorize` via Podman `scripts/build_bluealsa_pi.sh`, private `/usr/local` build), featuring high-resolution codec support (aptX-HD, aptX, AAC, MP3, SBC-XQ+; LC3plus disabled via `--disable-lc3plus`) and `libsamplerate` adaptive resampling.
 - **Display & Touch:** **Freenove 4.3" MIPI DSI Display (800x480 IPS)** driven via DRM/KMS (`vc4-kms-dsi-7inch`, `screen-manager` with Skia OpenGL on `V3D 4.2` LLVM-free Mesa) and capacitive touch (`raspberrypi-ts`).
 - **Physical Controls & Sensors:** 4-pin PWM cooling fan with tachometer feedback, 1-Wire DS18B20 digital temperature sensor, BH1750 ambient light sensor over I2C, and a TOP-UP EC12 rotary encoder with an integrated RGB LED and push button.
 - **Hardware Telemetry Suites:** Native Rust diagnostic CLIs (`amp-info`, `bt-info`, `dsp-info`, `temp-read`, `light-read`, `fan-ctl`, `encoder-test`, `backlight-ctl`).
@@ -116,7 +116,7 @@ Because the custom Merus overlay strips `pinctrl` and the Freenove display uses 
 ```
 [Smartphone / Client (e.g. Pixel 10 Pro XL)]
                      │
-                     ▼ (Bluetooth A2DP: aptX-HD / LC3plus / AAC / SBC-XQ+)
+                     ▼ (Bluetooth A2DP: aptX-HD / AAC / SBC-XQ+)
        [TP-Link UB500 BT Controller]
                      │
                      ▼
@@ -617,7 +617,7 @@ systemctl daemon-reload
 systemctl restart bluetooth
 ```
 
-### 10.6. Building Fraunhofer LC3plus & BlueALSA v5.0.0 (Cortex-A72 Podman Cross-Build)
+### 10.6. Building BlueALSA v5.0.0 (Cortex-A72 Podman Cross-Build)
 
 > **Authoritative build (current):** The BlueALSA v5.0.0 stack is cross-compiled
 > in a `debian:trixie-slim` Podman container via `scripts/build_bluealsa_pi.sh`
