@@ -3,7 +3,7 @@
 > Status: **updated for Pi 4** (2026-12-07) — cross-compiled `MPD v0.25` with
 > Cortex-A72 tuning (`-mcpu=cortex-a72+crc+simd`) and `ffmpeg=disabled`, verified
 > ABI (`GLIBC <= 2.41`, `GLIBCXX <= 3.4.33`), deployed to `/usr/local/bin/mpd`
-> on Pi 4 (`192.168.2.179`), and verified active with `src_mpd` → `hw:Loopback,0,1`
+> on Pi 4, and verified active with `src_mpd` → `hw:Loopback,0,1`
 > → `camilladsp` → `audio-manager`.
 > Scope: cross-compile latest upstream [`MusicPlayerDaemon/MPD`](https://github.com/MusicPlayerDaemon/MPD)
 > **`v0.25`** (`e411a30052b1417523f8d9032ac9a69596ed098b`) with Cortex-A72 tuning
@@ -39,7 +39,7 @@ Cortex-A72 optimization (`-O3 -mcpu=cortex-a72+crc+simd`) and installing it to
   installed (no `/usr/bin/mpd`, no loopback-only `mpd.socket`). Only runtime
   shared libraries and `mpc` are installed via `apt`.
 - **Drop-in compatibility with live `audio-manager`:** Matches live
-  `/etc/asound.conf` (`device "src_rmpd"` → `hw:Loopback,0,1`) and MPD TCP port
+  `/etc/asound.conf` (`device "src_mpd"` → `hw:Loopback,0,1`) and MPD TCP port
   `6600` (`0.0.0.0:6600`).
 
 ---
@@ -63,47 +63,41 @@ Cortex-A72 optimization (`-O3 -mcpu=cortex-a72+crc+simd`) and installing it to
 
 ## 3. Audio Output Routing & Live `audio-manager` Integration
 
-Verified live on `192.168.2.120`:
+Verified live on the live Pi 4:
 - `/etc/asound.conf` defines isolated per-source ALSA Loopback aliases:
   - `pcm.src_bluetooth` → `plug` → `hw:Loopback,0,0` (`bluealsa-aplay`)
-  - `pcm.src_rmpd` → `plug` → `hw:Loopback,0,1` (`mpd`)
-- Live `audio-manager` (`PID 15414`) dynamically switches CamillaDSP's capture
-  device between `hw:Loopback,1,0` and `hw:Loopback,1,1` and connects over MPD
-  TCP (`:6600`) to pause the MPD source when Bluetooth preempts.
+  - `pcm.src_mpd` → `plug` → `hw:Loopback,0,1` (`mpd`)
+- `audio-manager` dynamically switches CamillaDSP's capture device between
+  `hw:Loopback,1,0` and `hw:Loopback,1,1` and connects over MPD TCP (`:6600`)
+  to pause the MPD source when Bluetooth preempts.
 
 ```text
 pcm.src_bluetooth  →  plug  →  hw:Loopback,0,0   (bluealsa-aplay)
-pcm.src_rmpd       →  plug  →  hw:Loopback,0,1   (mpd v0.25)
+pcm.src_mpd        →  plug  →  hw:Loopback,0,1   (mpd v0.25)
         │
         ▼  (audio-manager dynamically routes capture_device + sample rate)
-camilladsp.service (active 2-way crossover & limiters)
+camilladsp.service (passthrough / DSP)
         │
         ▼
 hw:sndrpihifiberry,0 (S32_LE, Merus MA12070P amp; volume owned by audio-manager)
 ```
 
-`mpd` targets `device "src_rmpd"` with `mixer_type "none"`:
+`mpd` targets `device "src_mpd"` with `mixer_type "null"`:
 
 ```text
 audio_output {
     type        "alsa"
     name        "ALSA"
-    device      "src_rmpd"
-    mixer_type  "none"
+    device      "src_mpd"
+    mixer_type  "null"
 }
 ```
-
-> **Baseline note:** `baseline/etc/asound.conf` on `origin/main` (`2490ef8`)
-> does not yet include the `pcm.src_rmpd` alias (that change lives on the
-> separate `audio-manager` multi-source branch already deployed to the Pi). This
-> PR intentionally does not modify `baseline/etc/asound.conf` or live
-> `/etc/asound.conf`; `device "src_rmpd"` expects the multi-source `/etc/asound.conf`.
 
 ---
 
 ## 4. Runtime & Cross-Build Dependencies (Verified Against Live Pi)
 
-### Pi Runtime Packages (`192.168.2.120`, Debian 13 Trixie `arm64`)
+### Pi Runtime Packages (Debian 13 Trixie `arm64`)
 
 **Already installed on Pi (13 packages):**
 
@@ -111,7 +105,6 @@ audio_output {
 | :--- | :--- | :--- |
 | `libasound2t64` | `1.2.14-1+rpt1+deb13u1` | ALSA output |
 | `libcurl4t64` | `8.14.1-2+deb13u4` | HTTP/HTTPS radio input & ICY metadata (`curl`) |
-| `libavcodec61`, `libavutil59` | `8:7.1.5-0+deb13u1+rpt2` | FFmpeg codecs/utils |
 | `libexpat1` | `2.9.0-1~deb13u1` | `.asx`, `.xspf`, `.rss` playlist plugins |
 | `libmpg123-0t64` | `1.32.10-1+deb13u1` | MP3 decoder |
 | `libflac14` | `1.5.0+ds-2` | FLAC / Ogg FLAC decoder |
@@ -164,7 +157,7 @@ and never modifies persistent files on the Pi.
    (`e411a30052b1417523f8d9032ac9a69596ed098b`), inject the `__wrap_log10f` →
    `log10f@GLIBC_2.17` trampoline into `src/Main.cxx`, generate a Meson cross
    file for `aarch64-linux-gnu` specifying:
-   - `c_args` / `cpp_args`: `-O3 -mcpu=cortex-a53+crc+simd -ftree-vectorize --sysroot=${SYSROOT}`
+   - `c_args` / `cpp_args`: `-O3 -mcpu=cortex-a72+crc+simd -ftree-vectorize --sysroot=${SYSROOT}`
    - `c_link_args` / `cpp_link_args`: `--sysroot=${SYSROOT} -Wl,--as-needed -Wl,--gc-sections -Wl,-O1 -Wl,--allow-shlib-undefined -Wl,--wrap=log10f -Wl,-rpath-link,${SYSROOT}/usr/lib/aarch64-linux-gnu -Wl,-rpath-link,${SYSROOT}/lib/aarch64-linux-gnu`
    - `pkg_config_libdir`: `${SYSROOT}/usr/lib/aarch64-linux-gnu/pkgconfig:${SYSROOT}/usr/share/pkgconfig`
    and compile `mpd` via `meson setup --wrap-mode=nodownload` + `ninja -C build mpd` (stripped).
@@ -297,10 +290,10 @@ WantedBy=multi-user.target
     `/home/dietpi/.local/state/rmpd`, and `/var/lib/systemd/linger/dietpi` are removed.
   - `systemctl is-active mpd.service` is `active` and `ss -tlpn` shows
     `0.0.0.0:6600`.
-  - TCP `192.168.2.120:6600` responds with `OK MPD 0.25.0` from LAN.
+  - TCP `<PI_IP>:6600` responds with `OK MPD 0.25.0` from LAN.
   - Playing HTTP and HTTPS radio streams (`bollywood.m3u`: `Hits Of Bollywood`,
     `Bollywood 2010's`, `Radio Udaan`, `Goldy Mukesh`) outputs through
-    `src_rmpd` → `hw:Loopback,0,1` (`FLOAT_LE`, `44100 Hz`, `period_size: 882`,
+    `src_mpd` → `hw:Loopback,0,1` (`FLOAT_LE`, `44100 Hz`, `period_size: 882`,
     `buffer_size: 4410` with `buffer_time "100000"`) → `camilladsp.service` →
     `audio-manager` (`rate_watch` locks `hw:Loopback,1,1` + `amp_controller`
     unmutes).

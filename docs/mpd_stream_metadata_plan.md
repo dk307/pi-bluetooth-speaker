@@ -1,10 +1,10 @@
 # MPD Audio Stream Metadata & Cover-Art Resolution Plan
 
-> **Status:** **Implemented & verified on Pi (`192.168.2.120`)** (2026-11-27).
+> **Status:** **Implemented & verified on Pi 4**.
 >
-> **Scope:** Reconcile Bluetooth and MPD (`v0.25`) metadata & cover-art pipelines in this repository (`speaker-mpd` + `screen-manager`), and add full metadata + cover-art resolution for MPD internet radio and audio streams (`http://`, `https://`, `.m3u8` HLS, ICY/SHOUTcast, Ogg/Opus/FLAC streams).
+> **Scope:** Reconcile Bluetooth and MPD (`v0.25`) metadata & cover-art pipelines in this repository (`speaker-mpd` + `speaker-cover-art` + `screen-manager`), and add full metadata + cover-art resolution for MPD internet radio and audio streams (`http://`, `https://`, `.m3u8` HLS, ICY/SHOUTcast, Ogg/Opus/FLAC streams).
 >
-> **Architecture note:** This appliance runs upstream C++ **MPD v0.25** (`/usr/local/bin/mpd`, `database=false`; see [`docs/mpd_plan.md`](mpd_plan.md)) — *not* `rmpd`. The `"rmpd"` / `src_rmpd` identifiers in `audio-manager` and `/etc/asound.conf` are preserved only as internal source/ALSA routing IDs. Unlike a standalone `mpd-art-daemon` writing to `/dev/fb0` or `/dev/shm/cover.png`, artwork and metadata belong inside `speaker-mpd` and `screen-manager`'s existing `mpd-monitor` worker + Slint UI (`NowPlayingSnapshot` + M3 `theme_engine`).
+> **Architecture note:** This appliance runs upstream C++ **MPD v0.25** (`/usr/local/bin/mpd`, `database=false`; see [`docs/mpd_plan.md`](mpd_plan.md)). `baseline/etc/asound.conf` routes MPD through `src_mpd` (`hw:Loopback,0,1`). Artwork and metadata run inside `speaker-mpd`, `speaker-cover-art` (see [`docs/cover_art_architecture.md`](cover_art_architecture.md)), and `screen-manager`'s `mpd-monitor` worker + Slint UI (`NowPlayingSnapshot` + M3 `theme_engine`). Station logos can also be bulk-installed via [`scripts/install_moode_station_logos.sh`](../scripts/install_moode_station_logos.sh).
 
 ---
 
@@ -78,7 +78,7 @@ Instead of a separate `mpd-art-daemon` binary, integrate into the existing works
 
 ## 4. Workspace Dependencies & Cross-Compilation Considerations
 
-Target hardware is **Raspberry Pi 3 Model B (`aarch64-unknown-linux-gnu`, Cortex-A53, 1 GiB RAM)** with strict workspace lints (`edition = "2024"`, `clippy::pedantic`).
+Target hardware is **Raspberry Pi 4 Model B (`aarch64-unknown-linux-gnu`, Cortex-A72)** with strict workspace lints (`edition = "2024"`, `clippy::pedantic`).
 
 * **`image` (`=0.25.10`):** Already in workspace `Cargo.toml` with `default-features = false, features = ["png", "jpeg"]`. Add `"webp"` if station/API artwork returns WebP.
 * **HTTP client (`ureq` `3.x` vs. `reqwest`):**

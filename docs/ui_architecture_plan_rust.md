@@ -1,15 +1,15 @@
 # Custom Peppy-Inspired Touch UI & Audio Console — Rust Architecture & Implementation Plan
 
 **Document:** `ui_architecture_plan_rust.md`  
-**Target Hardware:** Raspberry Pi 3 Model B (DietPi / Debian 13 Trixie `aarch64`)  
+**Target Hardware:** Raspberry Pi 4 Model B (DietPi / Debian 13 Trixie `aarch64`)  
 **Language & Runtime:** **Rust 2024 Edition (rustc 1.99.1 pinned)**  
-**GUI Framework:** **Slint (`slint-ui` =1.9.2 pinned)** — Native Linux Framebuffer (`/dev/fb0`) & DRM/KMS  
+**GUI Framework:** **Slint (`=1.19.0` pinned)** — DRM/KMS (`backend-linuxkms` + `backend-linuxkms-libinput`) & Skia OpenGL (`renderer-skia-opengl`)  
 **Async & Concurrency:** **Tokio =1.53.3** (Multi-Threaded Work-Stealing Runtime)  
-**Display:** Freenove 4.3" MIPI DSI Display (800x480 IPS Framebuffer `/dev/fb0`)  
-**Touchscreen:** Native VideoCore Firmware Touch Driver (`raspberrypi-ts` via Linux `evdev` / `libinput`)  
-**Audio Hardware:** InnoMaker Merus MA12070P I2S Amplifier (`card 1`) via CamillaDSP v4.1.3 Active Crossover  
+**Display:** Freenove 4.3" MIPI DSI Display (800×480 IPS, `vc4-kms-dsi-7inch` / `card0-DSI-1`)  
+**Touchscreen:** Native VideoCore Firmware Touch Driver (`raspberrypi-ts` via `libinput`)  
+**Audio Hardware:** InnoMaker Merus MA12070P I2S Amplifier (`hifiberry-dac` + I2C-1 `@0x20`) via CamillaDSP `5.0.0-beta.2`  
 **Hardware Controls:** TOP-UP EC12 Rotary Encoder + Push Switch + RGB LED, Noctua 4-Pin PWM Fan, DS18B20 Temp, BH1750 Lux  
-**Deployment Artifact:** Single, self-contained static executable (`/usr/local/bin/audio-ui`, ~15–20 MB stripped)  
+**Deployment Artifact:** Workspace binaries under `/usr/local/bin/` (`screen-manager`, `audio-manager`, `bt-manager`)  
 
 ---
 
@@ -18,7 +18,7 @@
 This document outlines the full architectural design, screen layouts, subsystem integrations, and implementation phases for a dedicated, audiophile-grade touch user interface for the Raspberry Pi Audio Server built entirely in **Rust** using **Slint**.
 
 ### Core Principles
-1. **Zero-Interpreter, Bare-Metal Performance:** Compiled directly to ARM64 native machine code with zero runtime garbage collection pauses. Starts in **< 150 ms**, uses **~25–40 MB of RAM** (active skin bitmaps + Tokio runtime + Slint render buffers), and draws **< 1.5% CPU** during active 60 FPS playback. This is 10× leaner than moOde Audio (~400 MB) and fits comfortably within the Pi 3's 917 MB total RAM.
+1. **Zero-Interpreter, Bare-Metal Performance:** Compiled directly to ARM64 native machine code with zero runtime garbage collection pauses. Uses **~64 MB RSS** (with LLVM-free `vc4,v3d` Mesa) and runs smoothly at 60 FPS on the Raspberry Pi 4. This is significantly leaner than Python/web stacks while delivering GPU-accelerated Skia OpenGL rendering.
 2. **Declarative Slint UI with Compile-Time Optimization:** Fluid UI layouts, vector curves, and theme switching are written in declarative `.slint` markup, compiled ahead-of-time (AOT) into Rust code with zero runtime layout overhead.
 3. **Peppy-Inspired Aesthetics:** Clean, high-contrast touch interface featuring high-visibility typography, large touch targets, smooth transitions, and iconic analog/digital **PeppyMeter dual VU meters** (Channel 0 = Subwoofer, Channel 1 = Coaxial Satellite).
 4. **Unified Multi-Source Audio Pipeline:** Native integration with **Bluetooth A2DP (active now)**, with modular support for external **USB CD Player**, and future network streaming protocols (**AirPlay via Shairport-Sync** and **UPnP/DLNA**). *Note: Secondary sources (CD Player, AirPlay, UPnP) only show up in the UI when explicitly enabled; currently they are disabled by default.*
@@ -41,16 +41,15 @@ All input audio streams feed directly into the ALSA `default` PCM plug, flowing 
             │                   │                 │              │
             └───────────────────┴────────┬────────┴──────────────┘
                                          ▼
-                      [ALSA Default: pcm.!default]
-                                         │
-                                         ▼ (speexrate_medium resampler)
-                     [pcm.dsp_dmix @ 48 kHz / 32-bit LE]
-                                         │
-                                         ▼
-                     [ALSA Loopback Card 0: hw:Loopback,0,0]
-                                         │
-                                         ▼ (48 kHz / 32-bit LE Capture)
-                   [CamillaDSP Engine (PID 434, Port 1234)]
+                      [ALSA Source Aliases]
+            src_bluetooth                  src_mpd
+                  │                           │
+                  ▼                           ▼
+         [hw:Loopback,0,0]           [hw:Loopback,0,1]
+                  │                           │
+                  └─────────────┬─────────────┘
+                                ▼ (dynamic capture switch via audio-manager)
+                  [CamillaDSP Engine (Port 1234)]
                       ├── Master Gain & Stream Rate Adjust
                       ├── Mono Sum & Headroom Attenuation (-6 dB)
                       ├── Ch0 (Subwoofer): 45Hz HPF + 180Hz LPF + Limiter (-3.5dB)
@@ -470,7 +469,7 @@ export component PeppyMeterView {
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ SYSTEM HEALTH & THERMAL STATUS                                [Fan Mode: Auto]│
 ├──────────────────────────┬──────────────────────────┬────────────────────────┤
-│ ENCLOSURE TEMPERATURE    │ BCM2837 SOC TEMPERATURE  │ NOCTUA COOLING FAN     │
+│ ENCLOSURE TEMPERATURE    │ BCM2711 SOC TEMPERATURE  │ NOCTUA COOLING FAN     │
 │       26.4 °C            │        48.2 °C           │    1420 RPM (45% PWM)  │
 │ 1-Wire DS18B20 (Valid)   │ Sysfs Thermal Zone 0     │ GPIO 6 Tach Feedback   │
 ├──────────────────────────┼──────────────────────────┼────────────────────────┤
@@ -516,7 +515,7 @@ export component PeppyMeterView {
 ---
 
 ### Screen 8: Ethernet Network Setup (DHCP & Static Configuration)
-* **Interface Status:** Displays `eth0` link speed (100 Mbps Full Duplex), MAC address, and current IP (`192.168.2.120`).
+* **Interface Status:** Displays `eth0` / `wlan0` link speed, MAC address, and current IP (<PI_IP>).
 * **Mode Selection:** `DHCP (Automatic)` vs. `Static IP (Manual)`.
 * **Touch Numeric Keypad:** Dedicated on-screen keypad to enter IP, Subnet Mask, Gateway, and DNS with 30-second failsafe rollback.
 
@@ -524,9 +523,9 @@ export component PeppyMeterView {
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ ETHERNET CONFIGURATION (eth0)                                [Mode: Static ▼]│
 ├──────────────────────────────────────┬───────────────────────────────────────┤
-│ IP ADDRESS:     192.168.2.120        │     [ 1 ]    [ 2 ]    [ 3 ]           │
+│ IP ADDRESS:     <pi-ip>        │     [ 1 ]    [ 2 ]    [ 3 ]           │
 │ SUBNET MASK:    255.255.255.0        │     [ 4 ]    [ 5 ]    [ 6 ]           │
-│ GATEWAY:        192.168.2.1          │     [ 7 ]    [ 8 ]    [ 9 ]           │
+│ GATEWAY:        <gateway-ip>         │     [ 7 ]    [ 8 ]    [ 9 ]           │
 │ PRIMARY DNS:    1.1.1.1              │     [ . ]    [ 0 ]    [ ⌫ ]           │
 ├──────────────────────────────────────┴───────────────────────────────────────┤
 │ [ 💾 Apply Configuration (30s Failsafe Rollback) ]          [ Revert / Cancel]│
@@ -734,14 +733,14 @@ async-trait = "=0.1.86"
 
 [features]
 default = []
-simulator = ["slint/backend-winit", "slint/renderer-femtovg"]
+simulator = ["slint/backend-winit", "slint/renderer-skia-opengl"]
 
 [dev-dependencies]
 tokio-test = "=0.4.4"
 tempfile = "=3.17.1"
 
 [build-dependencies]
-slint-build = "=1.9.2"
+slint-build = "=1.19.0"
 
 [profile.release]
 opt-level = 3
@@ -754,20 +753,21 @@ incremental = false
 
 ---
 
-### 5.3. Compiler Optimization Matrix: ARM NEON SIMD & Cortex-A53 Codegen Tuning
+### 5.3. Compiler Optimization Matrix: ARM NEON SIMD & Cortex-A72 Codegen Tuning
 
-To extract the absolute maximum performance from the Raspberry Pi 3's Broadcom BCM2837 SoC (quad-core ARM Cortex-A53 @ 1.2 GHz), compilation is strictly configured via **`.cargo/config.toml`** and release profile flags:
+To extract maximum performance from the Raspberry Pi 4's Broadcom BCM2711 SoC (quad-core ARM Cortex-A72), compilation is configured via **`.cargo/config.toml`** and release profile flags:
 
 ```toml
 # File: .cargo/config.toml
-[build]
-target = "aarch64-unknown-linux-gnu"
+[target.aarch64-unknown-linux-gnu]
+linker = "aarch64-linux-gnu-gcc"
 rustflags = [
-    # 1. Target the exact in-order dual-issue pipeline of the BCM2837 Cortex-A53
-    "-C", "target-cpu=cortex-a53",
+    # 1. Target the out-of-order 3-wide superscalar pipeline of the BCM2711 Cortex-A72
+    "-C", "target-cpu=cortex-a72",
 
-    # 2. Force hardware ARM NEON 128-bit vectorization & ARMv8 hardware floating point
-    "-C", "target-feature=+neon,+fp-armv8",
+    # 2. Enable ARM NEON 128-bit vectorization, hardware floating point, and CRC32
+    #    (BCM2711 omits the optional ARMv8 Crypto Extension; disable -aes,-sha2)
+    "-C", "target-feature=+neon,+crc,-aes,-sha2",
 
     # 3. LLVM vectorizer passes for pixel blitting, Slint rasterization & meter math
     "-C", "llvm-args=-vectorize-loops",
@@ -782,11 +782,10 @@ rustflags = [
 
 #### Detailed Breakdown of Codegen Optimizations:
 
-| Optimization Flag | Layer | How It Optimizes the Pi 3 Appliance |
+| Optimization Flag | Layer | How It Optimizes the Pi 4 Appliance |
 | :--- | :--- | :--- |
-| **`target-cpu=cortex-a53`** | LLVM Codegen | Configures LLVM’s instruction scheduler specifically for the Cortex-A53’s 8-stage dual-issue in-order superscalar pipeline and L1/L2 cache latency, avoiding pipeline stalls. |
-| **`target-feature=+neon`** | ARM SIMD | Activates the 128-bit **ARM NEON vector execution units**. Slint's software renderer and image alpha-blending process **4 pixels (16 bytes) per instruction cycle**, accelerating needle rendering and glass reflections by over 300%. |
-| **`target-feature=+fp-armv8`** | Floating Point | Enforces hardware ARMv8 VFPv4 floating-point instructions for real-time logarithmic VU needle ballistics and CamillaDSP dBFS scaling. |
+| **`target-cpu=cortex-a72`** | LLVM Codegen | Configures LLVM’s instruction scheduler specifically for the Cortex-A72’s out-of-order superscalar pipeline and L1/L2 cache latency. |
+| **`target-feature=+neon,+crc,-aes,-sha2`** | ARM SIMD | Activates 128-bit **ARM NEON** and CRC32 while explicitly disabling AES/SHA2 crypto extensions absent on BCM2711. |
 | **`-vectorize-loops / -slp`** | LLVM Passes | Enables Superword-Level Parallelism (SLP) vectorization, merging scalar operations into single NEON vector instructions automatically across image scaling loops. |
 | **`lto = "fat"`** | Linker (LTO) | Monolithic cross-crate Link-Time Optimization. Allows LLVM to inline functions across `slint`, `tokio`, `image`, and `zbus` boundaries, turning cross-module function calls into direct machine code. |
 | **`codegen-units = 1`** | Rustc | Eliminates multi-threading during final machine code generation so LLVM has global visibility over the entire binary, unlocking aggressive dead-code elimination. |
@@ -833,7 +832,7 @@ rustflags = [
 - Implement typed BlueZ proxy traits using `zbus`.
 - Implement device enumeration, pairing trust, and 180s discoverable toggle.
 - Implement native `org.bluez.Agent1` D-Bus agent directly inside Rust (auto-authorize & auto-trust).
-- Decommission and disable legacy Python `bt-agent.service` (`/usr/local/bin/bt-auto-trust-agent.py`).
+- `bt-manager` natively hosts `org.bluez.Agent1` (zero Python daemons).
 - Add AVRCP track metadata listener (Title, Artist, Album, Progress, Volume).
 
 ### Phase 3: Framebuffer UI Framework in Slint
@@ -869,75 +868,37 @@ rustflags = [
   - All I2C access must be serialized through a shared `Arc<Mutex<rppal::i2c::I2c>>` wrapper to prevent bus contention.
 - Integrate DS18B20 1-Wire temperature polling (sysfs read at `/sys/bus/w1/devices/28-*/w1_slave`) and BH1750 auto-backlight dimming curve.
 
-### Phase 6: CD Player Interface & Stubs for AirPlay/UPnP
-- Implement CD Player UI screen with spinning disc animation and track list.
-- Build backend disc detection using UDisks2 D-Bus interface via `zbus` (object path `/org/freedesktop/UDisks2/block_devices/sr0`).
-- **mpv CD Audio Playback Backend:**
-  - Spawn `mpv --idle --input-ipc-server=/tmp/mpv-cd.sock --ao=alsa --audio-device=alsa/dsp_dmix cdda://` as a managed child process.
-  - Control via JSON IPC over Unix socket (`tokio::net::UnixStream`) — commands: `loadfile cdda://1-`, `seek`, `playlist-next/prev`, `pause`, `stop`.
-  - Query CDDB/MusicBrainz by disc TOC for track metadata.
-- Add AirPlay and UPnP status listeners for seamless source switching.
+### Phase 6: Multi-Source & UPnP/MPD Integration
+- Route MPD (`speaker-mpd` + `src_mpd` → `hw:Loopback,0,1`) and UPnP (`upmpdcli` → MPD) through `audio-manager`'s multi-source arbiter (`services/audio-manager/src/sources/`).
 
 ### Phase 7: Boot Splash (POST) & Interactive Diagnostics Screen
 - Implement startup Power-On Self-Test (POST) checking sound cards, DSP socket, Bluetooth, sensors, fan, and display before opening main view.
 - Build interactive hardware diagnostics screen (`Screen 10`).
 
-### Phase 8: Appliance Hardening & Systemd Deployment
-- Deploy `/etc/systemd/system/audio-ui.service` with framebuffer permissions and restart policies.
-- Configure silent boot parameters in `cmdline.txt` (suppress console flicker and cursor).
-- Implement DSI backlight udev rules and 180° touch coordinate inversion matrix.
-- Integrate modal QWERTY touch keyboard for Bluetooth renaming and network setup.
-- Add MA12070P I2C fault latch alert banner with 1-tap hardware reset.
+- **Systemd & Services:** `screen-manager.service` (`SLINT_BACKEND=linuxkms-skia-opengl`, LLVM-free Mesa via `mesa-vc4.conf`), `audio-manager.service`, `bt-manager.service` (native `org.bluez.Agent1`), `mpd.service`, `upmpdcli.service`, and `camilladsp.service`.
+- **UI & Shared Components:**
+  - `crates/title-breaker` (`speaker-title-breaker`): semantic two-line song-title splitter used by `NowPlayingView` so long titles break cleanly at structural delimiters or parentheticals instead of stranding single-word orphans.
+  - `crates/cover-art` (`speaker-cover-art`): unified cover-art cache, provider waterfall, and Cover Art Settings sub-screen.
+  - Shared `ExpressiveListRow` (`ui/list_row.slint`) and per-row source actions / player title routing (`source_action_button.slint`).
+  - **Vendored Material 1.1.0 patches:** `material_palette.slint` (`schemes` `in`→`in-out`, `color-scheme <=> Palette.color-scheme`), `material_typography.slint` / `material_style_metrics.slint` (`out`→`in-out`, compact 800×480 defaults, `border_radius_10`).
+  - **Slint build-cache note:** When only `.slint` files change, run `cargo clean -p screen-manager` before `cargo build -p screen-manager --target aarch64-unknown-linux-gnu --release` so stale `slint-build` fingerprints do not ship old UI code.
 
 ---
 
 ## 8. Appliance Production Hardening & Operational Edge Cases
 
 ### 8.1. Appliance Boot & Systemd Service Lifecycle
-* **Silent Boot Experience (Zero Console Flicker):**
-  * Suppress standard Linux kernel console output, text scroll, and blinking tty cursor on the DSI display via `/boot/firmware/cmdline.txt`:
-    ```text
-    console=tty3 loglevel=3 quiet vt.global_cursor_default=0
-    ```
-  * The compiled Rust binary takes over `/dev/fb0` in **< 150 ms**, rendering the clean splash logo instantly.
-* **Production Systemd Service Unit (`/etc/systemd/system/audio-ui.service`):**
-  ```ini
-  [Unit]
-  Description=Audiophile Appliance UI & Framebuffer Engine (Rust)
-  After=sound.target camilladsp.service bluealsa.service bluetooth.service systemd-udevd.service
-  Wants=camilladsp.service bluealsa.service
-
-  [Service]
-  Type=simple
-  User=dietpi
-  Group=dietpi
-  SupplementaryGroups=video input i2c gpio
-  WorkingDirectory=/opt/audio-ui
-  Environment=SLINT_BACKEND=linuxkms
-  Environment=FRAMEBUFFER=/dev/fb0
-  ExecStart=/usr/local/bin/audio-ui
-  Restart=always
-  RestartSec=1s
-  StandardOutput=journal
-  StandardError=journal
-
-  [Install]
-  WantedBy=multi-user.target
-  ```
-
-* **Service Consolidation & Decommissioning of `bt-agent.service`:**
-  * In the legacy setup, an external Python daemon `/usr/local/bin/bt-auto-trust-agent.py` was running as `bt-agent.service` to authorize Bluetooth connections.
-  * In the appliance architecture, `bt-manager` **natively implements the BlueZ `org.bluez.Agent1` D-Bus interface** using `zbus`.
-  * The legacy service is disabled and masked during deployment:
-    ```bash
-    systemctl disable --now bt-agent.service
-    systemctl mask bt-agent.service
-    ```
-  * **Result (Zero Python Daemons):** 100% of the runtime audio appliance services on DietPi are pure compiled binaries:
-    - **CamillaDSP:** Native Rust binary (`/usr/local/bin/camilladsp`)
-    - **Screen Console:** Native Rust binary (`/usr/local/bin/screen-manager`)
-    - **Bluetooth Manager & Agent:** Native Rust binary (`/usr/local/bin/bt-manager`)
-    - **BlueALSA & BlueZ:** Native C binaries (`/usr/local/bin/bluealsad`, `/usr/libexec/bluetooth/bluetoothd`)
+* **Production Systemd Service Unit (`baseline/etc/systemd/system/screen-manager.service`):**
+  * Runs `/usr/local/bin/screen-manager` directly on DRM/KMS (`SLINT_BACKEND=linuxkms-skia-opengl`) with `mesa-vc4.conf` pointing `LD_LIBRARY_PATH` at the LLVM-free `vc4,v3d` Mesa build.
+* **Native Bluetooth Agent (`bt-manager.service`):**
+  * `bt-manager` natively implements the BlueZ `org.bluez.Agent1` D-Bus interface using `zbus` (zero Python daemons on the appliance).
+  * **Compiled Runtime Services:**
+    - **CamillaDSP:** `/usr/local/bin/camilladsp`
+    - **Screen Console:** `/usr/local/bin/screen-manager`
+    - **Audio / Amp Manager:** `/usr/local/bin/audio-manager`
+    - **Bluetooth Manager & Agent:** `/usr/local/bin/bt-manager`
+    - **MPD & UPnP:** `/usr/local/bin/mpd` and `/usr/local/bin/upmpdcli`
+    - **BlueALSA & BlueZ:** `/usr/local/bin/bluealsad`, `/usr/libexec/bluetooth/bluetoothd`
 
 ---
 
@@ -946,9 +907,9 @@ rustflags = [
   1. **Optical CD Player (`cdda://`):** Highest priority. Inserting a disc or pressing Play sends an AVRCP `Pause` command to any connected Bluetooth smartphone and switches the active source pill.
   2. **Bluetooth A2DP (Smartphone):** Resumes on phone Play command or source pill selection.
   3. **AirPlay / UPnP:** Secondary network streaming inputs.
-* **Unified DSP Crossover Ingestion:**
-  * Both BlueALSA (`bluealsa-aplay`) and the CD player backend (`mpv --ao=alsa --audio-device=dsp_dmix`) route exclusively to the ALSA `dsp_dmix` plugin on `hw:Loopback,0,0`.
-  * CamillaDSP captures continuously from `hw:Loopback,1,0`, applying crossover filtering and limiters before outputting to the InnoMaker Merus amp (`hw:sndrpimerusamp,0`).
+* **Unified CamillaDSP Ingestion:**
+  * Bluetooth (`bluealsa-aplay` via `src_bluetooth` → `hw:Loopback,0,0`) and MPD (`mpd` via `src_mpd` → `hw:Loopback,0,1`) write to isolated `snd-aloop` subdevices while `audio-manager` switches CamillaDSP's capture device dynamically.
+  * CamillaDSP captures from the active `hw:Loopback,1,*` subdevice and outputs to the Merus MA12070P (`hw:sndrpihifiberry,0`).
 
 ---
 
@@ -990,13 +951,13 @@ rustflags = [
 
 ## 9. Comprehensive Testing, Mocking & Verification Strategy
 
-Developing an audiophile appliance with low-level Linux hardware bindings (`/dev/fb0`, `rppal` GPIO/I2C/PWM, 1-Wire sysfs, D-Bus, CamillaDSP WebSockets) requires a multi-layered testing rig. The goal is: **100% of the UI, state machines, and business logic must be testable locally on a workstation (x86_64 Linux/macOS/WSL) and in CI without requiring physical Raspberry Pi hardware.**
+Developing an audiophile appliance with low-level Linux hardware bindings (DRM/KMS, `rppal` GPIO/I2C/PWM, 1-Wire sysfs, D-Bus, CamillaDSP WebSockets) requires a multi-layered testing rig. The goal is: **100% of the UI, state machines, and business logic must be testable locally on a workstation (x86_64 Linux/macOS/WSL) and in CI without requiring physical Raspberry Pi hardware.**
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────┐
 │                        TESTING & VERIFICATION SUITE                    │
 ├───────────────────────────────────┬────────────────────────────────────┤
-│ LOCAL / CI (x86_64, No Hardware) │ TARGET HARDWARE (Live Pi 3 Model B)│
+│ LOCAL / CI (x86_64, No Hardware) │ TARGET HARDWARE (Live Pi 4 Model B)│
 ├───────────────────────────────────┼────────────────────────────────────┤
 │ • Slint Headless UI Tests         │ • Startup Power-On Self-Test (POST)│
 │ • Trait Mocks (GPIO/I2C/1-Wire)   │ • Screen 10: Interactive Diagnostics│
@@ -1200,9 +1161,9 @@ The simulator boots the full Slint UI in a native desktop window (via `backend-w
 
 ---
 
-### 9.6. On-Target Verification & Hardware POST (On the Live Pi 3)
+### 9.6. On-Target Verification & Hardware POST (On the Live Pi 4)
 
-When the binary is deployed to the physical appliance at `192.168.2.120`, verification proceeds in three automated tiers:
+When the binary is deployed to the physical appliance on the live Pi 4, verification proceeds in three automated tiers:
 
 1. **Self-Contained Power-On Self-Test (POST):**
    * Built directly into the boot sequence (`Screen 9: Splash Screen`).
@@ -1225,7 +1186,7 @@ When the binary is deployed to the physical appliance at `192.168.2.120`, verifi
 3. **Automated Baseline Audit Script ([`baseline/verify.sh`](../baseline/verify.sh)):**
    * Run remotely over SSH:
      ```bash
-     ssh root@192.168.2.120 "/root/baseline/verify.sh"
+     ssh root@$(cat PI_IP) "/root/baseline/verify.sh"
      ```
    * Verifies all 25 critical kernel modules, ports, sound cards, and systemd services.
 

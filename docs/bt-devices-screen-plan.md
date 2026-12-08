@@ -1,6 +1,6 @@
-# Implementation Plan: Bluetooth Device Management Screens
+# Bluetooth Device Management Screens
 
-**Worktree:** `/root/bt-devices-screen` · **Branch:** `feat/bt-devices-screen` (from `origin/main`, commit `c774b61`)
+**Status:** **Implemented** (#73)
 
 ## 1. Goal & Scope
 
@@ -540,7 +540,7 @@ consistency with the sibling icons. BlueZ icon slug → asset mapping in
    (then workspace `--fail-under-lines 85`)
 4. `cargo build --target aarch64-unknown-linux-gnu --release --bins`
 5. After editing `.slint` files: `rm -rf target/*/{debug,release}/build/screen-manager-* target/*/{debug,release}/.fingerprint/screen-manager-*` (AGENTS rule 12), then rebuild.
-6. Optional live check on `root@192.168.2.120` (deploy to `/tmp`, run, delete).
+6. Live check on `root@$(cat PI_IP)` (deploy to `/tmp`, run, delete).
 
 ## 11. PR sequencing (3 reviewable PRs off this branch)
 1. **PR-1 `speaker-bluetooth` admin + agent**: `device_admin.rs`,
@@ -565,7 +565,7 @@ consistency with the sibling icons. BlueZ icon slug → asset mapping in
 | `RemoveDevice` while the device streams audio | Disconnect-then-remove ordering in the worker; audio-manager volume path is untouched (`amp-volume` worker independent). |
 | Removing tab 2 breaks startup scripts | No caller passes `--tab` (verified: no systemd unit, script, or doc); indices 0,1,3,4,5 keep their meaning and `bt`/`bluetooth`/`2` open the new screen. |
 | Slint struct-array codegen friction | Fallback: single `[BtDeviceRow]` list plus a `mode` filter (still no fixed max). First compile in PR-3 proves it. |
-| Per-frame cost on BCM2837 | Ring at 30 fps only during pairing; row text updates deduped ≤ ~1/s (RSSI-only deltas suppressed in discovery mode, A14); scrollbar/gradient use `visible` not conditional `if`; `is_animating` narrowed to live animation sources (A9/A16). |
+| Per-frame cost on BCM2711 | Ring at 30 fps only during pairing; row text updates deduped ≤ ~1/s (RSSI-only deltas suppressed in discovery mode, A14); scrollbar/gradient use `visible` not conditional `if`; `is_animating` narrowed to live animation sources (A9/A16). |
 | Overflow cue falsely signals scrollability on short lists (audited A1) | Cue gated on `content_height > viewport_height`; the spec's "35 % exposed" 4th-card state is unreachable with 88/12/392 and is documented as a deviation. |
 
 ## 13. Decisions taken (user-confirmed + audit resolutions)
