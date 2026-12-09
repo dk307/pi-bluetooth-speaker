@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use speaker_mpd::{
-    DEFAULT_MPD_HOST, DEFAULT_MPD_PORT, MpdDevice, MpdEvent, MpdHost, MpdMockCommand,
+    DEFAULT_MPD_HOST, DEFAULT_MPD_PORT, MpdDevice, MpdError, MpdEvent, MpdHost, MpdMockCommand,
     MpdPlaybackState, MpdPort, MpdSubsystem, MpdTrack,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -251,6 +251,32 @@ async fn spawn_fake_mpd_server(
     spawn_fake_mpd_server_on(listener, handler)
 }
 
+async fn read_album_art_with_fake_server(
+    handler: impl Fn(String) -> String + Send + Sync + 'static,
+) -> (Result<Option<Vec<u8>>, MpdError>, Vec<String>) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_handler = std::sync::Arc::clone(&seen);
+    let port = spawn_fake_mpd_server(move |cmd| {
+        seen_handler.lock().unwrap().push(cmd.clone());
+        handler(cmd)
+    })
+    .await;
+
+    let mpd =
+        MpdDevice::with_endpoint(MpdHost::default(), port).with_timeout(Duration::from_secs(2));
+    let result = mpd.read_album_art("music/song.flac").await;
+    let commands = seen.lock().unwrap().clone();
+    (result, commands)
+}
+
+fn art_commands(commands: &[String]) -> Vec<&str> {
+    commands
+        .iter()
+        .map(String::as_str)
+        .filter(|cmd| cmd.starts_with("albumart ") || cmd.starts_with("readpicture "))
+        .collect()
+}
+
 #[tokio::test]
 async fn tcp_backend_executes_mpd_protocol_commands_and_handles_errors() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -328,6 +354,160 @@ async fn tcp_backend_executes_mpd_protocol_commands_and_handles_errors() {
     assert!(recorded.contains(&"stop".to_string()));
     assert!(recorded.contains(&"next".to_string()));
     assert!(recorded.contains(&"previous".to_string()));
+}
+
+#[tokio::test]
+async fn tcp_album_art_reassembles_chunks_using_server_offsets() {
+    let (result, commands) = read_album_art_with_fake_server(|cmd| match cmd.as_str() {
+        "albumart music/song.flac 0" => "size: 6\ntype: image/jpeg\nbinary: 3\nFOO\n".to_string(),
+        "albumart music/song.flac 3" => "size: 6\ntype: image/jpeg\nbinary: 3\nBAR\n".to_string(),
+        _ => String::new(),
+    })
+    .await;
+
+    assert_eq!(result.unwrap(), Some(b"FOOBAR".to_vec()));
+    assert_eq!(
+        art_commands(&commands),
+        vec!["albumart music/song.flac 0", "albumart music/song.flac 3"]
+    );
+}
+
+#[tokio::test]
+async fn tcp_album_art_falls_back_from_albumart_ack_to_readpicture() {
+    let (result, commands) = read_album_art_with_fake_server(|cmd| match cmd.as_str() {
+        "albumart music/song.flac 0" => "ACK [2@0] {albumart} NoExist\n".to_string(),
+        "readpicture music/song.flac 0" => "size: 3\nbinary: 3\nPIC\n".to_string(),
+        _ => String::new(),
+    })
+    .await;
+
+    assert_eq!(result.unwrap(), Some(b"PIC".to_vec()));
+    assert_eq!(
+        art_commands(&commands),
+        vec![
+            "albumart music/song.flac 0",
+            "readpicture music/song.flac 0"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn tcp_album_art_missing_or_empty_falls_back_to_readpicture() {
+    // A bare OK has no binary frame, so `albumart` is treated as missing.
+    let (missing_result, missing_commands) =
+        read_album_art_with_fake_server(|cmd| match cmd.as_str() {
+            "readpicture music/song.flac 0" => "ACK [2@0] {readpicture} NoExist\n".to_string(),
+            _ => String::new(),
+        })
+        .await;
+    assert_eq!(missing_result.unwrap(), None);
+    assert_eq!(
+        art_commands(&missing_commands),
+        vec![
+            "albumart music/song.flac 0",
+            "readpicture music/song.flac 0"
+        ]
+    );
+
+    // A zero-byte binary frame is also treated as missing art, not as a
+    // successfully decoded empty image.
+    let (empty_result, empty_commands) =
+        read_album_art_with_fake_server(|cmd| match cmd.as_str() {
+            "albumart music/song.flac 0" => "size: 6\nbinary: 0\n\n".to_string(),
+            "readpicture music/song.flac 0" => "ACK [2@0] {readpicture} NoExist\n".to_string(),
+            _ => String::new(),
+        })
+        .await;
+    assert_eq!(empty_result.unwrap(), None);
+    assert_eq!(
+        art_commands(&empty_commands),
+        vec![
+            "albumart music/song.flac 0",
+            "readpicture music/song.flac 0"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn tcp_album_art_rejects_oversized_and_malformed_responses() {
+    // The declared total is checked before trusting the chunk, so an
+    // over-limit header is rejected without waiting for 16 MiB of payload.
+    let (oversized_result, oversized_commands) =
+        read_album_art_with_fake_server(|cmd| match cmd.as_str() {
+            "albumart music/song.flac 0" => "size: 16777217\nbinary: 3\nFOO\n".to_string(),
+            _ => String::new(),
+        })
+        .await;
+    let oversized_err = oversized_result.unwrap_err();
+    assert!(oversized_err.is_protocol_error());
+    assert!(
+        oversized_err
+            .summary()
+            .contains("albumart size exceeds 16777216 byte limit")
+    );
+    assert_eq!(
+        art_commands(&oversized_commands),
+        vec!["albumart music/song.flac 0"]
+    );
+
+    // A non-numeric declared size is a typed-response protocol error rather
+    // than a missing-art fallback.
+    let (malformed_result, malformed_commands) =
+        read_album_art_with_fake_server(|cmd| match cmd.as_str() {
+            "albumart music/song.flac 0" => "size: nope\nbinary: 3\nFOO\n".to_string(),
+            _ => String::new(),
+        })
+        .await;
+    let malformed_err = malformed_result.unwrap_err();
+    assert!(malformed_err.is_protocol_error());
+    assert_ne!(malformed_err.summary(), "");
+    assert_eq!(
+        art_commands(&malformed_commands),
+        vec!["albumart music/song.flac 0"]
+    );
+}
+
+#[tokio::test]
+async fn tcp_album_art_times_out_when_server_stalls() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = MpdPort::new(listener.local_addr().unwrap().port()).unwrap();
+
+    tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let (reader, mut writer) = stream.into_split();
+        if writer.write_all(b"OK MPD 0.24.0\n").await.is_err() {
+            return;
+        }
+
+        let mut lines = BufReader::new(reader).lines();
+        let mut idling = false;
+        while let Ok(Some(line)) = lines.next_line().await {
+            if line == "idle" {
+                idling = true;
+                continue;
+            }
+            if line == "noidle" {
+                if idling {
+                    idling = false;
+                    if writer.write_all(b"OK\n").await.is_err() {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if line.starts_with("albumart ") || line.starts_with("readpicture ") {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                break;
+            }
+        }
+    });
+
+    let mpd =
+        MpdDevice::with_endpoint(MpdHost::default(), port).with_timeout(Duration::from_millis(50));
+    let err = mpd.read_album_art("music/song.flac").await.unwrap_err();
+    assert!(err.is_timeout());
 }
 
 #[tokio::test]
