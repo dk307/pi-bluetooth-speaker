@@ -21,7 +21,7 @@ use crate::connection::{BtAddress, BtError};
 const QUEUE_CAPACITY: usize = 32;
 
 /// User-initiated device action dispatched from the render thread to the worker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceCommand {
     /// Force an immediate authoritative device-list publish.
     Refresh,
@@ -39,6 +39,8 @@ pub enum DeviceCommand {
     Pair(BtAddress),
     /// Cancel an in-flight pairing attempt.
     CancelPairing,
+    /// Update the speaker's `BlueZ` `Adapter1.Alias` via D-Bus.
+    SetAdapterAlias(Box<str>),
 }
 
 /// Thread-safe queue bridging Slint render-thread callbacks and the worker.
@@ -61,11 +63,9 @@ impl DeviceCommandQueue {
 
     /// Enqueues a device command for execution on the `bt-monitor` worker.
     ///
-    /// # Errors
-    /// Never: a poisoned mutex is recovered with `into_inner` so the enqueue
-    /// still lands. When the 32-entry backlog is full the new command is
-    /// dropped and logged at warn level.
-    pub fn push(&self, command: DeviceCommand) {
+    /// Returns `true` if the command was queued, or `false` if the 32-entry
+    /// backlog is full (in which case the command is dropped and logged).
+    pub fn try_push(&self, command: DeviceCommand) -> bool {
         let mut lock = match self.queue.lock() {
             Ok(lock) => lock,
             Err(poisoned) => {
@@ -75,9 +75,21 @@ impl DeviceCommandQueue {
         };
         if lock.len() < QUEUE_CAPACITY {
             lock.push_back(command);
+            true
         } else {
             tracing::warn!("device command queue full; dropping {command:?}");
+            false
         }
+    }
+
+    /// Enqueues a device command for execution on the `bt-monitor` worker.
+    ///
+    /// # Errors
+    /// Never: a poisoned mutex is recovered with `into_inner` so the enqueue
+    /// still lands. When the 32-entry backlog is full the new command is
+    /// dropped and logged at warn level.
+    pub fn push(&self, command: DeviceCommand) {
+        let _ = self.try_push(command);
     }
 
     /// Returns `true` while no command is pending execution.

@@ -14,7 +14,8 @@ listening checks still pending.
 
 **Related:** [`camilladsp_5_upgrade.md`](camilladsp_5_upgrade.md) (the original beta.2 upgrade
 and dynamic sample-rate pipeline — historical, do not rewrite),
-[`audio_manager_plan.md`](audio_manager_plan.md).
+[`amp_event_driven_hifiberry_plan.md`](amp_event_driven_hifiberry_plan.md) (`rate_watch` /
+`dsp_watch` design).
 
 ---
 

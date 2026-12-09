@@ -7,6 +7,7 @@ members = [
     "crates/bluetooth",
     "crates/cover-art",
     "crates/mpd",
+    "crates/hostname",
     "crates/title-breaker",
     "services/screen-manager",
     "services/bt-manager",
@@ -27,6 +28,7 @@ speaker-dsp = { path = "crates/dsp" }
 speaker-bluetooth = { path = "crates/bluetooth" }
 speaker-cover-art = { path = "crates/cover-art" }
 speaker-mpd = { path = "crates/mpd" }
+speaker-hostname = { path = "crates/hostname" }
 speaker-title-breaker = { path = "crates/title-breaker" }
 mpd_client = "=1.4.1"
 

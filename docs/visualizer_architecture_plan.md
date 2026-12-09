@@ -10,7 +10,7 @@
 Implements the full-screen (`800×480`) real-time audio visualizer in `speaker-dsp` and `screen-manager` driven by CamillaDSP 5.0.0-beta.3 native `SubscribeSpectrum` WebSocket streaming:
 
 - **Two Full-Screen Visualizer Modes** (extensible `VisualizerMode` enum):
-  1. **Radial FFT (`RadialFft`)** — 48-bar bilateral radial FFT around central circular album cover art (`r_inner = 116 px`, `max_bar_len = 108 px`, `r_outer = 224 px`), rendered via a precomputed-LUT `228×228` ping-pong `SharedPixelBuffer` upscaled `2×` by the GPU sampler.
+  1. **Radial FFT (`RadialFft`)** — 48-bar bilateral radial FFT around central circular album cover art (`r_inner = 116 px`, `max_bar_len = 108 px`, `r_outer = 224 px`), rendered at native `456×456` on Raspberry Pi 4 (VideoCore VI `V3D 4.2`) via an OpenGL ES 3.1 ping-pong `GL_RGBA8` FBO shader renderer (`services/screen-manager/src/visualizer/radial_gpu.rs` using `set_rendering_notifier` + `BorrowedOpenGLTextureBuilder`), with automatic CPU `SharedPixelBuffer` fallback for offscreen tests.
   2. **24-Band ERB Spectrum (`LinearSpectrum`)** — Glasberg–Moore ERB-spaced bars (`30 Hz – 18 kHz`) with `+3.0 dB/octave` pink-noise tilt (1 kHz ref), frame-rate-independent ballistics, 3 px peak-hold caps, and toggleable retro horizontal-slit LED mask PNG overlay.
 - **Navigation, Auto-Start & Settings**:
   - Launched from the Now Playing cover-art / visualizer button or via the **Auto-Start Visualizer** single-shot timer (`1..=60 s`, default `5 s`, enabled by default when playback starts on Now Playing with no overlays open).
@@ -27,6 +27,6 @@ Implements the full-screen (`800×480`) real-time audio visualizer in `speaker-d
 3. **Thread & Timer Split:**
    - **Background worker thread** (`SYS_gettid` + `setpriority(PRIO_PROCESS, tid, 15)` on Linux): owns the Tokio `current_thread` runtime and WebSocket read/parse, publishing into `LatestFrameSlot<SpectrumSnapshot>`.
    - **Slint UI `Timer` (`30 ms` or `16 ms` when 60 FPS is enabled)**: drains `LatestFrameSlot`, steps frame-rate-independent spectrum ballistics (`15 ms` attack / `180 ms` decay, `500 ms` peak-hold latch + linear dB decay), and updates only the active mode's Slint target (with a `0.003` sub-pixel deadband skip).
-4. **Pi 3 Rendering Optimizations:**
+4. **Pi 4 Rendering Optimizations:**
    - `bg_column` (`visible: !root.visualizer_active`) and `NowPlayingView` (`animations_paused`) pause hidden background work while the full-screen visualizer is open.
    - `cache-rendering-hint: true` caches static reference rings, the circular cover-art hub, and the LED mask PNG into GPU FBOs.

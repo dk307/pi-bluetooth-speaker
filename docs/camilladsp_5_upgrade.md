@@ -1,7 +1,7 @@
 # CamillaDSP 5.0.0-beta.2 Upgrade & Dynamic Sample-Rate Pipeline
 
 **Branch:** `feat/camilladsp`  
-**Target Hardware:** Raspberry Pi 3 Model B (`aarch64-unknown-linux-gnu`, Debian 13 Trixie / glibc 2.41)
+**Target Hardware:** Raspberry Pi 4 Model B (`aarch64-unknown-linux-gnu`, Debian 13 Trixie / glibc 2.41)
 
 ---
 
@@ -13,7 +13,7 @@
    - `dsp-info` now reads the live configuration (`samplerate`, `chunksize`, `capture_device`, `playback_device`, `pipeline_stages`) directly from CamillaDSP via `GetConfigJson`.
 
 2. **CamillaDSP `5.0.0-beta.2` Build & Upgrade:**
-   - Added [`scripts/build_camilladsp_pi.sh`](../scripts/build_camilladsp_pi.sh) to cross-compile `HEnquist/camilladsp` at pinned tag `v5.0.0-beta.2` (`1ea8b9c5518bf9df7ae612d3b51bd791ceb46269`) for `aarch64-unknown-linux-gnu` (Cortex-A53, NEON, fat LTO, `log10f@GLIBC_2.17` symver), validate `/etc/camilladsp/crossover.yml`, back up `4.1.3` to `/usr/local/bin/camilladsp-4.1.3`, and restart `camilladsp.service`.
+   - Added [`scripts/build_camilladsp_pi.sh`](../scripts/build_camilladsp_pi.sh) to cross-compile `HEnquist/camilladsp` at pinned tag `v5.0.0-beta.2` (`1ea8b9c5518bf9df7ae612d3b51bd791ceb46269`) for `aarch64-unknown-linux-gnu` (Cortex-A72, NEON, fat LTO, `log10f@GLIBC_2.17` symver), validate `/etc/camilladsp/crossover.yml`, back up `4.1.3` to `/usr/local/bin/camilladsp-4.1.3`, and restart `camilladsp.service`.
    - Migrated `silence_timeout` → `silence_timeout_s` in `baseline/etc/camilladsp/crossover.yml`.
 
 3. **Official `camilladsp-schema` Crate Adoption:**

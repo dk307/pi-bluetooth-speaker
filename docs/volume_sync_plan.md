@@ -71,7 +71,7 @@ Phone volume buttons (AVRCP absolute volume, 0-127)
 
 ### Hardware
 - **DAC/Amp**: Merus MA12070P (Mono, 0-144 raw, fake dB scale 0-70=mute)
-- **Bluetooth**: Raspberry Pi 3 Model B (BCM2837), BlueZ 5.55+, bluealsa v5.0.0
+- **Bluetooth**: Raspberry Pi 4 Model B (BCM2711), BlueZ 5.55+, bluealsa v5.0.0
 
 ### Working Config (Minimal)
 ```ini
@@ -126,7 +126,7 @@ Evidence:
 - Increase `--pcm-buffer-time=500000` (500ms) and `--pcm-period-time=100000` (100ms)
 - Prevents underrun → bluealsa-aplay keeps subscription → native sync works
 - **Status**: Applied, needs stability testing under load
-- **Risk**: May not fully prevent underruns on Pi 3
+- **Risk**: May not fully prevent underruns on constrained hardware
 
 ### Option 2: Upgrade bluealsa to v5.1+ or Latest
 - Newer versions may include AVRCP target support

@@ -1,8 +1,7 @@
 # Material 3 Dynamic Cover-Art Auto-Theming Plan
 
-**Branch:** `feat/m3-auto-theming`  
-**Worktree:** `/root/pi-bluetooth-speaker-m3-auto-theming`  
-**Target Service:** `services/screen-manager` (Raspberry Pi 3B, `aarch64-unknown-linux-gnu`, 800×480 display, Slint `=1.19.0`, vendored `@material`)  
+**Status:** **Implemented** (#106)  
+**Target Service:** `services/screen-manager` (Raspberry Pi 4, `aarch64-unknown-linux-gnu`, 800×480 display, Slint `=1.19.0`, vendored `@material`)  
 **Source Reference:** `Slint Material 3 Auto-Theming.pdf` (audited against the live codebase and `crates.io`)
 
 ---
@@ -11,7 +10,7 @@
 
 Implement Android Material You–style dynamic cover-art theming in `services/screen-manager` using Google's Material Color Utilities (`mcu-material-color = "=0.2.3"`), driving the existing writable `MaterialPalette.schemes` global directly.
 
-Rather than replacing our 5 hand-crafted audio presets (`McIntoshBlue`, `MarantzAmber`, `CyberpunkNeon`, `StudioDark`, `Peppy`), the color engine supports a user-selectable adaptation spectrum—from exact predefined presets up to full cover-art-derived Material 3 dark schemes—while keeping all heavy pixel quantization off the Slint render thread and avoiding Pi 3 GPU/CPU frame-rate regressions.
+Rather than replacing our 5 hand-crafted audio presets (`McIntoshBlue`, `MarantzAmber`, `CyberpunkNeon`, `StudioDark`, `Peppy`), the color engine supports a user-selectable adaptation spectrum—from exact predefined presets up to full cover-art-derived Material 3 dark schemes—while keeping all heavy pixel quantization off the Slint render thread and avoiding GPU/CPU frame-rate regressions.
 
 ---
 
@@ -27,7 +26,7 @@ The current `screen-manager` architecture already satisfies most prerequisites:
 | **Settings UI Control** | `settings_view.slint` and `settings_catalog.rs` already implement `SettingControlKind::selector` (`< Prev \| Value \| Next >`). | Register `SettingId::CoverThemeMode` in `SETTINGS_CATALOG` (`SettingTier::Basic`); zero bespoke widget boilerplate. |
 | **Visualizer Sync** | `ui/visualizer_bridge.rs::radial_palette()` reads `MaterialPalette` dynamically and diffs `last_radial_palette`. | Radial FFT adapts automatically. |
 | **Baked CPU Pixel Buffers** | `AmbientWaveSprites` (`theme.rs`) reads `material_base_colors()` directly; `MarqueeText` (`shell.rs::refresh_marquee_strip`) bakes `MaterialPalette.on_background` (and `on_select_theme` currently omits calling it). | Centralize all theme updates through one `apply_resolved_theme` helper that updates `MaterialPalette`, rebuilds `AmbientWaveSprites` iff `(primary, secondary)` changed, and re-rasterizes the marquee strip iff `on_background` changed. |
-| **Pi 3 Redraw Cost** | Full-window 800×480 redraws on VideoCore IV cost ~30 ms (~60–70% CPU at 60 Hz); `MarqueeText` strip and `AmbientWaveSprites` cannot animate via Slint `animate color`. | **Do not** attach `animate background` to `MainWindow` or `cache-rendering-hint: true` containers in the initial PR. Land instant palette updates first; evaluate tightly scoped accent animations (`<= 200ms`) separately on live Pi 3 hardware. |
+| **Full-Window Redraw Cost** | Full-window 800×480 redraws cost significant GPU/CPU time at 60 Hz; `MarqueeText` strip and `AmbientWaveSprites` cannot animate via Slint `animate color`. | **Do not** attach `animate background` to `MainWindow` or `cache-rendering-hint: true` containers. Palette updates are applied instantaneously; scoped element-level animations can be evaluated separately. |
 
 ---
 
@@ -156,8 +155,8 @@ pub enum CoverThemeMode {
 - Wire `cover_theme_mode` property on `MainWindow` (or `AppTheme`), `config_from_window`, `apply_config_to_window`, and `on_setting_step` so changing the selector immediately re-applies the resolved theme and persists to disk.
 
 ### Step 6 — Animations (Deferred / Hardware-Gated)
-- Keep initial PR animation-free to guarantee zero Pi 3 frame-rate regression during track switches.
-- If smooth cross-fades are desired after verifying Pi 3 frame times, add scoped element-level `animate` blocks (`<= 200ms`) in a dedicated follow-up after measuring CPU/frame time on `root@192.168.2.120`.
+- Palette updates are instant to guarantee zero frame-rate regression during track switches.
+- If smooth cross-fades are desired later, add scoped element-level `animate` blocks (`<= 200ms`) after measuring CPU/frame time on `root@$(cat PI_IP)`.
 
 ### Step 7 — Integration Tests & Local Quality Gates
 All tests reside exclusively under `services/screen-manager/tests/` (never `#[cfg(test)]` in `src/`):
@@ -193,9 +192,9 @@ All tests reside exclusively under `services/screen-manager/tests/` (never `#[cf
 
 ---
 
-## 7. Verification on Live Pi 3 Hardware (Optional Non-Destructive Check)
+## 7. Verification on Live Pi 4 Hardware (Non-Destructive Check)
 
-Once compiled for `aarch64-unknown-linux-gnu`, verify on `root@192.168.2.120` (following `AGENTS.md` §1 non-destructive `/tmp/` rules) or via `render_dump_diagnostic`:
+Once compiled for `aarch64-unknown-linux-gnu`, verify on `root@$(cat PI_IP)` (following `AGENTS.md` §1 non-destructive `/tmp/` rules) or via `render_dump_diagnostic`:
 - Surface vs. card contrast (`surface`, `surface_container`, `surface_container_high`) at off-axis viewing angles on the 800×480 TFT panel in `AutoCover` mode.
 - CPU usage and frame timing during rapid track skipping.
 
@@ -205,4 +204,4 @@ Once compiled for `aarch64-unknown-linux-gnu`, verify on `root@192.168.2.120` (f
 
 1. **Default `CoverThemeMode`:** `SubtleTint` (dynamic out of the box when cover art is present; exact preset when no art).
 2. **Settings Selector Options:** Expose all 4 (`Off`, `Harmonize`, `Subtle Tint`, `Auto Cover`).
-3. **Color Animations:** Skipped in this PR (instant color updates, zero Pi 3 frame-drop risk).
+3. **Color Animations:** Skipped (instant color updates, zero frame-drop risk).

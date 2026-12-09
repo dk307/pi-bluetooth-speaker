@@ -1,6 +1,6 @@
 # NetworkManager Migration & Stable DHCP Setup on DietPi
 
-This document records how DietPi's default `ifupdown` networking stack on the Raspberry Pi 3 Model B (`aarch64`, Debian 13 Trixie) was replaced with `NetworkManager`, including zero-lockout Wi-Fi migration over SSH and stable MAC-based DHCPv4/DHCPv6 identifier configuration.
+This document records how DietPi's default `ifupdown` networking stack on the Raspberry Pi 4 Model B (`aarch64`, Debian 13 Trixie) was replaced with `NetworkManager`, including zero-lockout Wi-Fi migration over SSH, stable MAC-based DHCPv4/DHCPv6 identifier configuration, and the on-device Network Settings UI in `screen-manager`.
 
 ---
 
@@ -9,7 +9,7 @@ This document records how DietPi's default `ifupdown` networking stack on the Ra
 - **Breaks `dietpi-config` networking:** Do not use `dietpi-config` to change network settings afterward; it writes to `/etc/network/interfaces` (`ifupdown`) and will conflict with `NetworkManager`.
 - **DietPi boot-wait scripts:** Some DietPi scripts expect `ifupdown`; `NetworkManager-wait-online.service` is enabled so services wait for an active IP before starting.
 - **Higher resource usage:** `NetworkManager` runs a persistent daemon and uses more RAM than `ifupdown`.
-- **DHCP lease IP change:** `NetworkManager` uses a different DHCP client identifier than `ifupdown`'s `dhclient`, which can cause the router to assign a new IP (in our case, `192.168.2.120` → `192.168.2.121` / `dietpi.home.arpa`) until router reservations are updated.
+- **DHCP lease IP change:** `NetworkManager` uses a different DHCP client identifier than `ifupdown`'s `dhclient`, which can cause the router to assign a new IP until router reservations are updated.
 
 ---
 
@@ -160,6 +160,19 @@ Observed values on this Pi's `wlan0`:
 - `DHCP4.OPTION[2]: dhcp_client_identifier = 01:b8:27:eb:19:35:84`
 - `DHCP6.OPTION[1]: dhcp6_client_id = 00:03:00:01:b8:27:eb:19:35:84`
 - `DHCP6.OPTION[4]: iaid = eb:19:35:84`
-- Active addresses: `192.168.2.121/24` and `2601:646:898b:7502::39f8/128` (`DietPi.home.arpa`)
+- Active addresses: `<dhcpv4-address>` and `<dhcpv6-address>` (`DietPi.home.arpa`)
 
 Use the `dhcp_client_identifier` / MAC and `dhcp6_client_id` (DUID) values printed for your own device (on this Pi: `b8:27:eb:19:35:84` / `01:b8:27:eb:19:35:84` for IPv4 and `00:03:00:01:b8:27:eb:19:35:84` for DHCPv6) when creating static reservations on the router.
+
+---
+
+## 7. On-Device Network Settings UI (`screen-manager`, #119)
+
+`screen-manager` exposes touch-friendly Wi-Fi and Ethernet management on the 800×480 display via `NetworkManager` D-Bus:
+
+- **Backend (`services/screen-manager/src/network/`):**
+  - `nm_backend.rs` / `nm_api.rs` — `zbus` client talking to `org.freedesktop.NetworkManager` (device enumeration, Wi-Fi AP scanning, connection activation, forget/disconnect, and IP/MAC/SSID status), paired with `mock.rs` for host tests.
+  - `nm_adapter.rs` / `types.rs` — background worker bridging NetworkManager state snapshots and commands to the UI thread without blocking rendering.
+- **Slint UI (`services/screen-manager/ui/network_settings.slint`):**
+  - Reached from Settings → Network.
+  - Displays Ethernet and Wi-Fi status, nearby Wi-Fi scan list with signal strength & security badges, and an on-screen virtual keyboard for entering WPA passphrases.
