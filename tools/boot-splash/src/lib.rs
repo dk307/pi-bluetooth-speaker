@@ -303,22 +303,25 @@ pub fn open_and_draw_with_handoff(
     wait_timeout: Duration,
     handoff_timeout: Duration,
 ) -> io::Result<()> {
+    let was_vc4 = is_vc4_fb(fb_name_path);
     let _initial = draw_once(fb_path, wait_timeout)?;
-    if is_vc4_fb(fb_name_path) {
+    if was_vc4 {
         return Ok(());
     }
 
     let start = Instant::now();
-    while start.elapsed() < handoff_timeout {
-        thread::sleep(FB_POLL_INTERVAL);
+    loop {
         if is_vc4_fb(fb_name_path) {
             if let Err(err) = draw_once(fb_path, Duration::from_millis(100)) {
                 eprintln!("boot-splash: vc4drmfb handoff repaint skipped: {err}");
             }
             return Ok(());
         }
+        if start.elapsed() >= handoff_timeout {
+            return Ok(());
+        }
+        thread::sleep(FB_POLL_INTERVAL);
     }
-    Ok(())
 }
 
 /// Returns `true` when `fb_name_path` reports `vc4drmfb`.

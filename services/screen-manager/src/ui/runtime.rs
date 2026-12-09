@@ -158,25 +158,37 @@ struct BootDrain {
     checks: Option<std::thread::JoinHandle<()>>,
     cancel: Arc<AtomicBool>,
     checks_done: bool,
+    all_passed: bool,
     started: Instant,
     deadline: Duration,
 }
 
 impl BootDrain {
     /// Drains pending boot-check updates through `set`; returns
-    /// `Some((checks, checks_done))` once the boot phase is over (all checks
-    /// settled or the deadline expired), taking the worker handle so the
+    /// `Some((checks, checks_done, all_ok))` once the boot phase is over (all
+    /// checks settled or the deadline expired), taking the worker handle so the
     /// finish path runs exactly once.
     fn poll(
         &mut self,
         set: &mut dyn FnMut(BootCheckLine, f32),
-    ) -> Option<(Option<std::thread::JoinHandle<()>>, bool)> {
-        self.checks_done |= daemon::drain_boot_updates(set, &self.rx);
+    ) -> Option<(Option<std::thread::JoinHandle<()>>, bool, bool)> {
+        let mut all_passed = self.all_passed;
+        self.checks_done |= daemon::drain_boot_updates(
+            &mut |line, progress| {
+                if !line.running && !line.ok {
+                    all_passed = false;
+                }
+                set(line, progress);
+            },
+            &self.rx,
+        );
+        self.all_passed = all_passed;
         let timed_out = self.started.elapsed() >= self.deadline;
         if timed_out && !self.checks_done {
             self.cancel.store(true, Ordering::Relaxed);
         }
-        (self.checks_done || timed_out).then(|| (self.checks.take(), self.checks_done))
+        let all_ok = self.checks_done && self.all_passed;
+        (self.checks_done || timed_out).then(|| (self.checks.take(), self.checks_done, all_ok))
     }
 
     /// Abandons a still-running worker after an early loop exit (preview
@@ -203,13 +215,14 @@ fn start_boot_phase(
     probe: BootProbe,
     deadline: Duration,
     apply: impl Fn(BootCheckLine, f32) + 'static,
-    settled: impl FnOnce() + 'static,
+    settled: impl FnOnce(bool) + 'static,
 ) -> (Rc<Timer>, Rc<RefCell<BootDrain>>) {
     let cancel = Arc::new(AtomicBool::new(false));
     let (rx, checks) = spawn_boot_checks(probe, Arc::clone(&cancel));
     let drain = Rc::new(RefCell::new(BootDrain {
         rx,
         checks_done: checks.is_none(),
+        all_passed: true,
         checks,
         cancel,
         started: Instant::now(),
@@ -224,13 +237,13 @@ fn start_boot_phase(
         let finished = drain_state
             .borrow_mut()
             .poll(&mut |line, progress| apply(line, progress));
-        if let Some((checks, checks_done)) = finished {
+        if let Some((checks, checks_done, all_ok)) = finished {
             daemon::finish_boot_worker(checks, checks_done);
             if let Some(timer) = timer_weak.upgrade() {
                 timer.stop();
             }
             if let Some(settled) = settled.take() {
-                settled();
+                settled(all_ok);
             }
         }
     });
@@ -254,7 +267,7 @@ fn run_splash(probe: BootProbe, preview_secs: Option<u64>, theme: Option<ThemePr
                 splash.set_progress(progress);
             }
         },
-        request_quit,
+        |_| request_quit(),
     );
     let _timer = timer;
 
@@ -640,15 +653,23 @@ fn run_appliance(
                 window.set_boot_progress(progress);
             }
         },
-        move || {
-            tracing::info!("All boot checks settled; holding ready state before hiding splash");
+        move |all_ok| {
             if let Some(window) = settle_window.upgrade() {
                 window.set_boot_progress(1.0);
-                window.set_boot_current_check(BootCheckLine {
-                    text: slint::SharedString::from("All systems ready"),
-                    running: false,
-                    ok: true,
-                });
+                if all_ok {
+                    tracing::info!(
+                        "All boot checks settled; holding ready state before hiding splash"
+                    );
+                    window.set_boot_current_check(BootCheckLine {
+                        text: slint::SharedString::from("All systems ready"),
+                        running: false,
+                        ok: true,
+                    });
+                } else {
+                    tracing::warn!(
+                        "Boot checks finished with failures or timeout; holding status before hiding splash"
+                    );
+                }
             }
             Timer::single_shot(SPLASH_READY_HOLD, move || {
                 if let Some(window) = settle_window.upgrade() {

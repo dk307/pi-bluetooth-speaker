@@ -15,14 +15,14 @@ component CheckRow inherits HorizontalLayout {
 
     Text {
         text: check.running ? "●" : (check.ok ? "✓" : "✗");
-        color: check.running ? MaterialPalette.on_surface_variant
+        color: check.running ? #8b949e
             : (check.ok ? MaterialPalette.primary : MaterialPalette.error);
         vertical-alignment: center;
         font-size: 28px;
     }
     Text {
         text: check.text;
-        color: MaterialPalette.on_surface;
+        color: #f0f6fc;
         font-size: 28px;
         vertical-alignment: center;
         overflow: elide;

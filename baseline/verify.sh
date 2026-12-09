@@ -94,7 +94,7 @@ check "/usr/local/bin/temp-read present and executable" "[ -x /usr/local/bin/tem
 echo ""
 echo "--- 7. Graphics, Quiet Appliance Console & Memory Optimization ---"
 check "Firmware splash disabled in /boot/firmware/config.txt" "grep -q '^disable_splash=1' /boot/firmware/config.txt"
-check "Kernel cmdline quiet, fbcon=map:9 & console off tty1" "! grep -qE '(^| )console=tty1( |$)' /boot/firmware/cmdline.txt && grep -q 'quiet' /boot/firmware/cmdline.txt && grep -q 'loglevel=0' /boot/firmware/cmdline.txt && grep -q 'logo.nologo' /boot/firmware/cmdline.txt && grep -q 'vt.global_cursor_default=0' /boot/firmware/cmdline.txt && grep -q 'fbcon=map:9' /boot/firmware/cmdline.txt && grep -q 'systemd.show_status=false' /boot/firmware/cmdline.txt"
+check "Kernel cmdline quiet, fbcon=map:9 & console off tty1" "! grep -qE '(^|[[:space:]])console=tty1([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])quiet([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])loglevel=0([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])logo\.nologo([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])vt\.global_cursor_default=0([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])fbcon=map:9([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])systemd\.show_status=false([[:space:]]|$)' /boot/firmware/cmdline.txt"
 check "Systemd quiet-appliance.conf exists" "[ -s /etc/systemd/system.conf.d/quiet-appliance.conf ]"
 check "getty@tty1.service is masked" "[ \"\$(systemctl is-enabled getty@tty1.service 2>/dev/null || true)\" = 'masked' ]"
 if [ -x /usr/local/bin/boot-splash ]; then
