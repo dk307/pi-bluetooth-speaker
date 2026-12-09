@@ -34,6 +34,8 @@ pub const EMBLEM_DIM: u32 = 320;
 
 const EMBLEM_RGB: &[u8] = include_bytes!("../../../assets/splash/splash_emblem.rgb");
 
+const _: () = assert!(EMBLEM_RGB.len() == EMBLEM_DIM as usize * EMBLEM_DIM as usize * 3);
+
 /// Pixel format supported by the framebuffer renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FramebufferFormat {
@@ -97,7 +99,12 @@ pub const fn pack_xrgb8888(r: u8, g: u8, b: u8) -> [u8; 4] {
 /// Does nothing if `buf` is smaller than `info.required_len()`.
 pub fn render_splash(buf: &mut [u8], info: &FramebufferInfo) {
     let needed = info.required_len();
-    if buf.len() < needed || info.width == 0 || info.height == 0 {
+    let min_stride = info.width as usize * info.format.bytes_per_pixel();
+    if buf.len() < needed
+        || info.width == 0
+        || info.height == 0
+        || (info.stride_bytes as usize) < min_stride
+    {
         return;
     }
 

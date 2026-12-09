@@ -96,6 +96,17 @@ fn undersized_or_zero_buffer_is_a_no_op() {
     let mut tiny = [0xAAu8; 16];
     render_splash(&mut tiny, &info);
     assert_eq!(tiny, [0xAAu8; 16]);
+
+    // Stride smaller than width * bpp must also be a safe no-op.
+    let bad_stride = FramebufferInfo {
+        width: 800,
+        height: 480,
+        stride_bytes: 800,
+        format: FramebufferFormat::Rgb565,
+    };
+    let mut bad_buf = vec![0xBBu8; bad_stride.required_len()];
+    render_splash(&mut bad_buf, &bad_stride);
+    assert!(bad_buf.iter().all(|&b| b == 0xBB));
 }
 
 #[test]

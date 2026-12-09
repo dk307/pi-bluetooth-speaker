@@ -228,44 +228,67 @@ impl BootProbe {
         }
 
         stop.store(true, Ordering::Relaxed);
-        let elapsed_ms = start.elapsed().as_millis() as u64;
-        if settled_count == total {
-            tracing::info!(
-                settled = settled_count,
-                total,
-                elapsed_ms,
-                "All boot checks completed"
-            );
-        } else if cancel.load(Ordering::Relaxed) {
-            tracing::info!(
-                settled = settled_count,
-                total,
-                elapsed_ms,
-                "Boot checks cancelled"
-            );
-        } else {
-            // Timed out: emit a clear failure for the first pending check and
-            // drive progress to completion.
-            tracing::warn!(
-                settled = settled_count,
-                total,
-                elapsed_ms,
-                "Boot checks timed out"
-            );
-            if let Some(id) = BootCheckId::ALL.into_iter().find(|id| !settled[id.index()]) {
-                sink(BootCheckUpdate {
-                    id,
-                    status: BootCheckStatus::Failed,
-                    text: format!("[{settled_count}/{total}] {}: timed out", id.label()).into(),
-                    progress: 1.0,
-                });
-            }
-        }
+        reap_finished_panics(&mut handles);
+        finish_boot_run(settled, settled_count, start.elapsed(), cancel, sink);
     }
 }
 
 type ProbeResultMsg = (BootCheckId, Result<Box<str>, Box<str>>);
 type WorkerSlot = (BootCheckId, Option<std::thread::JoinHandle<()>>);
+
+fn finish_boot_run(
+    settled: [bool; BootCheckId::ALL.len()],
+    settled_count: usize,
+    elapsed: Duration,
+    cancel: &AtomicBool,
+    sink: &mut dyn FnMut(BootCheckUpdate),
+) {
+    let total = BootCheckId::ALL.len();
+    let elapsed_ms = elapsed.as_millis() as u64;
+    if settled_count == total {
+        tracing::info!(
+            settled = settled_count,
+            total,
+            elapsed_ms,
+            "All boot checks completed"
+        );
+    } else if cancel.load(Ordering::Relaxed) {
+        tracing::info!(
+            settled = settled_count,
+            total,
+            elapsed_ms,
+            "Boot checks cancelled"
+        );
+    } else {
+        tracing::warn!(
+            settled = settled_count,
+            total,
+            elapsed_ms,
+            "Boot checks timed out"
+        );
+        if let Some(id) = BootCheckId::ALL.into_iter().find(|id| !settled[id.index()]) {
+            sink(BootCheckUpdate {
+                id,
+                status: BootCheckStatus::Failed,
+                text: format!("[{settled_count}/{total}] {}: timed out", id.label()).into(),
+                progress: 1.0,
+            });
+        }
+    }
+}
+
+fn reap_finished_panics(handles: &mut [WorkerSlot]) {
+    // Re-raise panics from workers that exited without sending a result
+    // (M-PANIC-ON-BUG); genuinely hung workers stay detached.
+    for (_, slot) in handles {
+        if let Some(h) = slot.take()
+            && h.is_finished()
+            && let Err(panic_payload) = h.join()
+        {
+            std::panic::resume_unwind(panic_payload);
+        }
+    }
+}
 
 fn emit_settled_check(
     id: BootCheckId,

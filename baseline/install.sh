@@ -54,6 +54,9 @@ echo "==> [3/8] Installing boot firmware config and silencing boot console..."
 cp "${SCRIPT_DIR}/boot/firmware/config.txt" /boot/firmware/config.txt
 
 if [ -f /boot/firmware/cmdline.txt ]; then
+    if [ ! -f /boot/firmware/cmdline.txt.pre-quiet.bak ]; then
+        cp /boot/firmware/cmdline.txt /boot/firmware/cmdline.txt.pre-quiet.bak
+    fi
     cmdline_line="$(tr '\n' ' ' < /boot/firmware/cmdline.txt | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')"
     # Redirect console off tty1 so kernel/userspace text never appears on the DSI panel.
     cmdline_line="$(printf '%s' "${cmdline_line}" | sed -E 's/(^| )console=tty1( |$)/\1console=tty3\2/g')"

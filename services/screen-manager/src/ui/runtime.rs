@@ -222,7 +222,7 @@ fn start_boot_phase(
     let drain = Rc::new(RefCell::new(BootDrain {
         rx,
         checks_done: checks.is_none(),
-        all_passed: true,
+        all_passed: checks.is_some(),
         checks,
         cancel,
         started: Instant::now(),
