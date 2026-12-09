@@ -74,7 +74,7 @@ In `services/screen-manager/`:
 2. **Host tests & coverage (in `/root/pi-bluetooth-speaker-appliance-boot`):**
    - Add hermetic integration tests for `boot-splash` (RGB565 + XRGB8888 framebuffer rendering) and `BootProbe` (concurrent polling, retry-until-ready, timeout, and cancellation).
    - Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo llvm-cov --workspace --target x86_64-unknown-linux-gnu --fail-under-lines 85 --fail-under-functions 85`, and `cargo build --target aarch64-unknown-linux-gnu --release --bins`.
-3. **Hardware verification on Pi 4 (`192.168.2.179`) — Verified:**
-   - `boot-splash` (`PID 118`) renders `simplefb` at `3.57s` (`5 ms`) and repaints `vc4drmfb` at `4.66s` (`put=0, blank=0, pan=0`).
-   - `screen-manager` starts at `6.12s` (before `dbus`, `audio-manager`, `bt-manager`), completes all 6 checks in `817 ms`, and opens `MainWindow` at `~9.4s` (full `graphical.target` at `15.12s`).
+3. **Hardware verification on Pi 4 (`192.168.2.179`) — Verified (Cold Boot):**
+   - `boot-splash` (`PID 122`) renders `simplefb` at `3.52s` monotonic (`8 ms`) and repaints `32 bpp` `Xrgb8888` `vc4drmfb` (`video=DSI-1:800x480-32@60`, stride `3200`) at `4.58s` (`put=0, blank=0, pan=0`).
+   - `screen-manager` (`DefaultDependencies=no`) starts at `@2.09s` userspace (`4.79s` monotonic — ahead of `dbus` `6.45s`, `audio-manager` `6.49s`, `camilladsp` `6.50s`), completes all 6 concurrent `BootProbe` checks in `1620 ms` (`Sensors & Bus` at `865 ms`, hidden in parallel behind `CamillaDSP`), and opens `MainWindow` at `~8.8s` monotonic (`~14–15s` wall-clock including `~5–6s` EEPROM/firmware pre-kernel boot; full `graphical.target` at `15.08s` monotonic).
    - `baseline/verify.sh`: **46 Passed, 0 Failed**.
