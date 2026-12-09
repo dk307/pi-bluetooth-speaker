@@ -1,7 +1,10 @@
 [Unit]
 Description=DietPi Touchscreen Appliance Console & Screen Manager
-After=local-fs.target systemd-modules-load.service
+DefaultDependencies=no
+After=systemd-remount-fs.service systemd-modules-load.service systemd-udevd.service
 Wants=boot-splash.service
+Conflicts=shutdown.target
+Before=shutdown.target
 
 [Service]
 Type=simple

@@ -14,7 +14,7 @@ All changes in `baseline/`:
 2. **Kernel command line (idempotent single-line update in `baseline/install.sh`)**
    - Preserve the per-SD-card `root=PARTUUID=...` in `/boot/firmware/cmdline.txt` and keep the file strictly single-line and idempotent across re-runs:
      - Replace `console=tty1` with `console=tty3`.
-     - Ensure `quiet loglevel=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 fbcon=map:9 systemd.show_status=false rd.systemd.show_status=false` are present without duplicating existing tokens (`fbcon=map:9` detaches `fbcon` from `/dev/fb0` so kernel/systemd console text never overwrites the framebuffer).
+     - Ensure `quiet loglevel=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 fbcon=map:9 video=DSI-1:800x480-32@60 systemd.show_status=false rd.systemd.show_status=false` are present without duplicating existing tokens (`fbcon=map:9` detaches `fbcon` from `/dev/fb0` so kernel/systemd console text never overwrites the framebuffer; `video=DSI-1:800x480-32@60` runs `vc4drmfb` at 32 bpp `Xrgb8888` to avoid `#0B0B0B` → `#080808` RGB565 quantization shift at Slint handoff).
 3. **Systemd status & TTY1 login suppression**
    - Add `baseline/etc/systemd/system.conf.d/quiet-appliance.conf` with `ShowStatus=no` so systemd never prints `[ OK ]` / `Starting ...` lines to the display.
    - Mask `getty@tty1.service` in `baseline/install.sh` (`systemctl mask getty@tty1.service`) so neither the Debian login prompt nor DietPi's `tty1` banner appears on the DSI screen (`tty2`/`tty3` and SSH remain available for recovery).
@@ -39,10 +39,12 @@ In `baseline/etc/systemd/system/screen-manager.service`:
 
 1. **Remove late-boot blockers:**
    - Remove `network.target`, `sound.target`, `camilladsp.service`, and `bt-manager.service` from `After=` and `Wants=`.
-   - Order only on local early-boot prerequisites:
-     - `After=local-fs.target systemd-modules-load.service`
+   - Order only on local early-boot prerequisites (decoupled from `sysinit.target` / `basic.target`):
+     - `DefaultDependencies=no`
+     - `After=systemd-remount-fs.service systemd-modules-load.service systemd-udevd.service`
      - `Wants=boot-splash.service`
-   - Running `boot-splash.service` (`WantedBy=sysinit.target`) and `screen-manager.service` (`After=local-fs.target systemd-modules-load.service`) in parallel overlaps `screen-manager` Mesa/Skia initialization with `vc4` binding.
+     - `Conflicts=shutdown.target` / `Before=shutdown.target`
+   - Running `boot-splash.service` (`WantedBy=sysinit.target`) and `screen-manager.service` (`After=systemd-remount-fs.service systemd-modules-load.service systemd-udevd.service`) overlaps `screen-manager` Mesa/Skia initialization with `local-fs.target` and D-Bus startup.
    - Do **not** hardcode `/dev/dri/card0` (on Pi 4, `card0` is `v3d` and `card1` is `vc4`).
    - Keep `WantedBy=multi-user.target` so `screen-manager` launches in parallel with `dbus`, `network`, `camilladsp`, `audio-manager`, `bluetooth`, `bluealsa`, `bt-manager`, `mpd`, and `upmpdcli`.
 

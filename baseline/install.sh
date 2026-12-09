@@ -60,7 +60,7 @@ if [ -f /boot/firmware/cmdline.txt ]; then
     cmdline_line="$(tr '\n' ' ' < /boot/firmware/cmdline.txt | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')"
     # Redirect console off tty1 so kernel/userspace text never appears on the DSI panel.
     cmdline_line="$(printf '%s' "${cmdline_line}" | sed -E 's/(^| )console=tty1( |$)/\1console=tty3\2/g')"
-    for token in quiet loglevel=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 fbcon=map:9 systemd.show_status=false rd.systemd.show_status=false; do
+    for token in quiet loglevel=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 fbcon=map:9 video=DSI-1:800x480-32@60 systemd.show_status=false rd.systemd.show_status=false; do
         case " ${cmdline_line} " in
             *" ${token} "*) ;;
             *) cmdline_line="${cmdline_line} ${token}" ;;
