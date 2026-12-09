@@ -12,6 +12,8 @@ baseline/
 ├── install.sh                     # Automated end-to-end clean installation & provisioning script
 ├── verify.sh                      # Automated 40-point audit & validation test suite
 ├── boot/
+│   ├── dietpi.txt                 # DietPi first-boot preconfig (unattended install; copy to boot partition root)
+│   ├── dietpi-wifi.txt            # DietPi Wi-Fi credentials preconfig (SSID/PSK for first boot)
 │   └── firmware/
 │       └── config.txt             # Boot firmware configuration (/boot/firmware/config.txt)
 ├── etc/
@@ -59,6 +61,17 @@ baseline/
 ---
 
 ## 2. Quick Start: Recreating from Scratch on a Fresh Install
+
+### 2.1 Zero-Touch First Boot (DietPi Preconfig)
+
+[`boot/dietpi.txt`](boot/dietpi.txt) and [`boot/dietpi-wifi.txt`](boot/dietpi-wifi.txt) are upstream DietPi first-boot preconfiguration files. Copy **both** to the **root of the image's FAT boot partition** (e.g. `/boot/firmware/` on Debian 13 / DietPi, or the `FAT32` partition when flashing from a PC) **before the first boot**. DietPi consumes them during its unattended first-run setup, so the appliance comes up with no interactive prompts:
+
+- `dietpi.txt` — `AUTO_SETUP_AUTOMATED=1`, root password `dietpi` (`AUTO_SETUP_GLOBAL_PASSWORD`), US keyboard layout, 1093 MB swapfile, serial console disabled, survey opted out, Wi-Fi enabled.
+- `dietpi-wifi.txt` — entry 0 holds the `brahma8` SSID and pre-shared key so the device joins Wi-Fi on first boot (DHCP, same as the running appliance).
+
+On a fresh DietPi install these files are copied to `/boot/` by DietPi's partition-resize step; they are inert afterwards. `install.sh` does not reinstall them — they only matter before the very first boot.
+
+### 2.2 Install the Baseline
 
 On a fresh Debian 13 (Trixie) or DietPi aarch64 installation on a Raspberry Pi 4:
 

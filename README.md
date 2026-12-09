@@ -65,7 +65,7 @@ pi-bluetooth-speaker/
 │   ├── README.md             # Baseline provisioning guide
 │   ├── install.sh            # Automated end-to-end setup script
 │   ├── verify.sh             # 25-point automated hardware/services audit
-│   ├── boot/                 # Firmware config, cmdline, and custom Merus Amp DTBO
+│   ├── boot/                 # DietPi first-boot preconfig + firmware config.txt
 │   ├── etc/                  # ALSA, BlueALSA, CamillaDSP, MPD, D-Bus, and Systemd unit files
 │   ├── patches/              # BlueZ 5.88 patches (track duration & mediaplayer refresh)
 │   └── scripts/              # Hardware diagnostic and test scripts
