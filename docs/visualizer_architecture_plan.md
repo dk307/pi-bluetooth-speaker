@@ -7,7 +7,7 @@
 
 ## 1. Scope & Architecture Overview
 
-Implements the full-screen (`800×480`) real-time audio visualizer in `speaker-dsp` and `screen-manager` driven by CamillaDSP 5.0.0-beta.2 native `SubscribeSpectrum` WebSocket streaming:
+Implements the full-screen (`800×480`) real-time audio visualizer in `speaker-dsp` and `screen-manager` driven by CamillaDSP 5.0.0-beta.3 native `SubscribeSpectrum` WebSocket streaming:
 
 - **Two Full-Screen Visualizer Modes** (extensible `VisualizerMode` enum):
   1. **Radial FFT (`RadialFft`)** — 48-bar bilateral radial FFT around central circular album cover art (`r_inner = 116 px`, `max_bar_len = 108 px`, `r_outer = 224 px`), rendered at native `456×456` on Raspberry Pi 4 (VideoCore VI `V3D 4.2`) via an OpenGL ES 3.1 ping-pong `GL_RGBA8` FBO shader renderer (`services/screen-manager/src/visualizer/radial_gpu.rs` using `set_rendering_notifier` + `BorrowedOpenGLTextureBuilder`), with automatic CPU `SharedPixelBuffer` fallback for offscreen tests.

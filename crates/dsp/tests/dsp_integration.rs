@@ -386,7 +386,7 @@ async fn spawn_mock_ws_server() -> (u16, tokio::task::JoinHandle<()>) {
 fn mock_ws_reply(cmd: &str) -> serde_json::Value {
     match cmd {
         "GetVersion" => {
-            serde_json::json!({"reply": "GetVersion", "result": "Ok", "value": "5.0.0-beta.2"})
+            serde_json::json!({"reply": "GetVersion", "result": "Ok", "value": "5.0.0-beta.3"})
         }
         "GetConfigTitle" => {
             serde_json::json!({"reply": "GetConfigTitle", "result": "Ok", "value": "Test Engine"})
@@ -451,7 +451,7 @@ async fn hardware_backend_websocket_roundtrip() {
     let dsp = DspDevice::with_host_and_port(DspHost::default(), DspPort::new(local_port).unwrap());
 
     let status = dsp.read_status_async().await.unwrap();
-    assert_eq!(status.version.as_deref(), Some("5.0.0-beta.2"));
+    assert_eq!(status.version.as_deref(), Some("5.0.0-beta.3"));
     assert_eq!(status.config_title.as_deref(), Some("Test Engine"));
     let cfg = status.config.as_ref().expect("GetConfigJson parsed");
     assert_eq!(cfg.samplerate, Some(96000));

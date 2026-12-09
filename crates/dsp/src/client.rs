@@ -1233,7 +1233,7 @@ impl DspDevice {
         // two round trips can be missed: any edge after SubscribeState is
         // buffered on `ws`, while any earlier state is observed by `query_state`.
         let mut ws = Self::connect_ws(&host, port).await?;
-        match Self::send_ws_command(&mut ws, &WsCommand::SubscribeState).await? {
+        match Self::send_ws_command(&mut ws, &WsCommand::SubscribeState {}).await? {
             WsReply::SubscribeState { result } => check_ws_result("SubscribeState", result)?,
             other => return Err(unexpected_reply("SubscribeState", &other)),
         }
@@ -1269,7 +1269,7 @@ impl DspDevice {
             loop {
                 tokio::select! {
                     () = tx.closed() => {
-                        if let Ok(payload) = serde_json::to_string(&WsCommand::StopSubscription) {
+                        if let Ok(payload) = serde_json::to_string(&WsCommand::StopSubscription {}) {
                             let _ = tokio::time::timeout(
                                 Duration::from_millis(500),
                                 ws.send(Message::Text(payload.into())),
@@ -1304,7 +1304,7 @@ impl DspDevice {
 
     async fn query_state(host: DspHost, port: DspPort) -> Result<ProcessingState, DspError> {
         let mut ws = Self::connect_ws(&host, port).await?;
-        let reply = Self::send_ws_command(&mut ws, &WsCommand::GetState).await?;
+        let reply = Self::send_ws_command(&mut ws, &WsCommand::GetState {}).await?;
         // Close with a proper WebSocket closing handshake: this poll runs at
         // 2-4 Hz for the lifecycle watcher, and dropping the stream without a
         // close frame makes the CamillaDSP socket server log a
@@ -1536,7 +1536,7 @@ impl DspDevice {
     }
 
     async fn reset_hardware_clipped(host: DspHost, port: DspPort) -> Result<(), DspError> {
-        Self::send_hardware_unit_cmd(host, port, WsCommand::ResetClippedSamples).await
+        Self::send_hardware_unit_cmd(host, port, WsCommand::ResetClippedSamples {}).await
     }
 
     async fn send_hardware_unit_cmd(
@@ -1565,56 +1565,58 @@ impl DspDevice {
             + StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
             + Unpin,
     {
-        let version = match Self::optional_ws_query(ws, &WsCommand::GetVersion).await {
+        let version = match Self::optional_ws_query(ws, &WsCommand::GetVersion {}).await {
             Some(WsReply::GetVersion {
                 result: WsResult::Ok,
                 value,
             }) => Some(value.into_boxed_str()),
             _ => None,
         };
-        let config_title = match Self::optional_ws_query(ws, &WsCommand::GetConfigTitle).await {
+        let config_title = match Self::optional_ws_query(ws, &WsCommand::GetConfigTitle {}).await {
             Some(WsReply::GetConfigTitle {
                 result: WsResult::Ok,
                 value,
             }) => Some(value.into_boxed_str()),
             _ => None,
         };
-        let config_path = match Self::optional_ws_query(ws, &WsCommand::GetConfigFilePath).await {
+        let config_path = match Self::optional_ws_query(ws, &WsCommand::GetConfigFilePath {}).await
+        {
             Some(WsReply::GetConfigFilePath {
                 result: WsResult::Ok,
                 value: Some(p),
             }) => Some(p.into_boxed_str()),
             _ => None,
         };
-        let config = match Self::optional_ws_query(ws, &WsCommand::GetConfigJson).await {
+        let config = match Self::optional_ws_query(ws, &WsCommand::GetConfigJson {}).await {
             Some(WsReply::GetConfigJson {
                 result: WsResult::Ok,
                 value,
             }) => parse_config_json_str(&value),
             _ => None,
         };
-        let resampler_load = match Self::optional_ws_query(ws, &WsCommand::GetResamplerLoad).await {
-            Some(WsReply::GetResamplerLoad {
-                result: WsResult::Ok,
-                value,
-            }) => Some(value),
-            _ => None,
-        };
-        let capture_rate = match Self::optional_ws_query(ws, &WsCommand::GetCaptureRate).await {
+        let resampler_load =
+            match Self::optional_ws_query(ws, &WsCommand::GetResamplerLoad {}).await {
+                Some(WsReply::GetResamplerLoad {
+                    result: WsResult::Ok,
+                    value,
+                }) => Some(value),
+                _ => None,
+            };
+        let capture_rate = match Self::optional_ws_query(ws, &WsCommand::GetCaptureRate {}).await {
             Some(WsReply::GetCaptureRate {
                 result: WsResult::Ok,
                 value,
             }) => u32::try_from(value).ok(),
             _ => None,
         };
-        let volume_db = match Self::optional_ws_query(ws, &WsCommand::GetVolume).await {
+        let volume_db = match Self::optional_ws_query(ws, &WsCommand::GetVolume {}).await {
             Some(WsReply::GetVolume {
                 result: WsResult::Ok,
                 value,
             }) => Some(value),
             _ => None,
         };
-        let muted = match Self::optional_ws_query(ws, &WsCommand::GetMute).await {
+        let muted = match Self::optional_ws_query(ws, &WsCommand::GetMute {}).await {
             Some(WsReply::GetMute {
                 result: WsResult::Ok,
                 value,
@@ -1640,7 +1642,7 @@ impl DspDevice {
     ) -> Result<DspStatus, DspError> {
         let mut ws = Self::connect_ws(&host, port).await?;
 
-        let state = match Self::send_ws_command(&mut ws, &WsCommand::GetState).await? {
+        let state = match Self::send_ws_command(&mut ws, &WsCommand::GetState {}).await? {
             WsReply::GetState { result, value } => {
                 check_ws_result("GetState", result)?;
                 ProcessingState::from(value)
@@ -1648,38 +1650,41 @@ impl DspDevice {
             other => return Err(unexpected_reply("GetState", &other)),
         };
         let processing_load =
-            match Self::send_ws_command(&mut ws, &WsCommand::GetProcessingLoad).await? {
+            match Self::send_ws_command(&mut ws, &WsCommand::GetProcessingLoad {}).await? {
                 WsReply::GetProcessingLoad { result, value } => {
                     check_ws_result("GetProcessingLoad", result)?;
                     value
                 }
                 other => return Err(unexpected_reply("GetProcessingLoad", &other)),
             };
-        let rate_adjust = match Self::send_ws_command(&mut ws, &WsCommand::GetRateAdjust).await? {
+        let rate_adjust = match Self::send_ws_command(&mut ws, &WsCommand::GetRateAdjust {}).await?
+        {
             WsReply::GetRateAdjust { result, value } => {
                 check_ws_result("GetRateAdjust", result)?;
                 f64::from(value)
             }
             other => return Err(unexpected_reply("GetRateAdjust", &other)),
         };
-        let buffer_level = match Self::send_ws_command(&mut ws, &WsCommand::GetBufferLevel).await? {
-            WsReply::GetBufferLevel { result, value } => {
-                check_ws_result("GetBufferLevel", result)?;
-                u32::try_from(value).map_err(|e| {
-                    DspError::protocol_error(format!("GetBufferLevel exceeded u32 range: {e}"))
-                })?
-            }
-            other => return Err(unexpected_reply("GetBufferLevel", &other)),
-        };
+        let buffer_level =
+            match Self::send_ws_command(&mut ws, &WsCommand::GetBufferLevel {}).await? {
+                WsReply::GetBufferLevel { result, value } => {
+                    check_ws_result("GetBufferLevel", result)?;
+                    u32::try_from(value).map_err(|e| {
+                        DspError::protocol_error(format!("GetBufferLevel exceeded u32 range: {e}"))
+                    })?
+                }
+                other => return Err(unexpected_reply("GetBufferLevel", &other)),
+            };
         let clipped_samples =
-            match Self::send_ws_command(&mut ws, &WsCommand::GetClippedSamples).await? {
+            match Self::send_ws_command(&mut ws, &WsCommand::GetClippedSamples {}).await? {
                 WsReply::GetClippedSamples { result, value } => {
                     check_ws_result("GetClippedSamples", result)?;
                     value as u64
                 }
                 other => return Err(unexpected_reply("GetClippedSamples", &other)),
             };
-        let stop_reason = match Self::send_ws_command(&mut ws, &WsCommand::GetStopReason).await? {
+        let stop_reason = match Self::send_ws_command(&mut ws, &WsCommand::GetStopReason {}).await?
+        {
             WsReply::GetStopReason { result, value } => {
                 check_ws_result("GetStopReason", result)?;
                 StopReason::from(value)
@@ -1731,7 +1736,7 @@ impl DspDevice {
         if let Ok(WsReply::GetSignalLevels {
             result: WsResult::Ok,
             value: levels,
-        }) = Self::send_ws_command(ws, &WsCommand::GetSignalLevels).await
+        }) = Self::send_ws_command(ws, &WsCommand::GetSignalLevels {}).await
         {
             return (
                 levels.capture_peak,
@@ -1740,28 +1745,28 @@ impl DspDevice {
                 levels.playback_rms,
             );
         }
-        let cap_p = match Self::optional_ws_query(ws, &WsCommand::GetCaptureSignalPeak).await {
+        let cap_p = match Self::optional_ws_query(ws, &WsCommand::GetCaptureSignalPeak {}).await {
             Some(WsReply::GetCaptureSignalPeak {
                 result: WsResult::Ok,
                 value,
             }) => value,
             _ => Vec::new(),
         };
-        let cap_r = match Self::optional_ws_query(ws, &WsCommand::GetCaptureSignalRms).await {
+        let cap_r = match Self::optional_ws_query(ws, &WsCommand::GetCaptureSignalRms {}).await {
             Some(WsReply::GetCaptureSignalRms {
                 result: WsResult::Ok,
                 value,
             }) => value,
             _ => Vec::new(),
         };
-        let play_p = match Self::optional_ws_query(ws, &WsCommand::GetPlaybackSignalPeak).await {
+        let play_p = match Self::optional_ws_query(ws, &WsCommand::GetPlaybackSignalPeak {}).await {
             Some(WsReply::GetPlaybackSignalPeak {
                 result: WsResult::Ok,
                 value,
             }) => value,
             _ => Vec::new(),
         };
-        let play_r = match Self::optional_ws_query(ws, &WsCommand::GetPlaybackSignalRms).await {
+        let play_r = match Self::optional_ws_query(ws, &WsCommand::GetPlaybackSignalRms {}).await {
             Some(WsReply::GetPlaybackSignalRms {
                 result: WsResult::Ok,
                 value,

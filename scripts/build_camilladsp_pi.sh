@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# build_camilladsp_pi.sh - Cross-compile and install CamillaDSP 5.0.0-beta.2 for Raspberry Pi 4.
+# build_camilladsp_pi.sh - Cross-compile and install CamillaDSP 5.0.0-beta.3 for Raspberry Pi 4.
 #
-# Clones HEnquist/camilladsp at the pinned v5.0.0-beta.2 tag, applies the
+# Clones HEnquist/camilladsp at the pinned v5.0.0-beta.3 tag, applies the
 # GLIBC_2.17 log10f symbol-versioning directive (matching crates/common/src/glibc.rs)
 # so the binary runs on Debian 13 Trixie (glibc 2.41), cross-compiles for
 # aarch64-unknown-linux-gnu (Cortex-A72, NEON+CRC, LTO), validates the target config
@@ -15,15 +15,15 @@
 #
 # Environment overrides:
 #   REMOTE_HOST (default: root@<PI_IP>)
-#   BUILD_DIR   (default: /tmp/camilladsp-5b2)
+#   BUILD_DIR   (default: /tmp/camilladsp-5b3)
 
 set -euo pipefail
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pi_host.sh"
-CAMILLADSP_TAG="v5.0.0-beta.2"
-CAMILLADSP_REV="1ea8b9c5518bf9df7ae612d3b51bd791ceb46269"
+CAMILLADSP_TAG="v5.0.0-beta.3"
+CAMILLADSP_REV="49ffe5be49fa49e1506fc081abeb7537e7a8169d"
 CAMILLADSP_REPO="https://github.com/HEnquist/camilladsp.git"
-BUILD_DIR="${BUILD_DIR:-/tmp/camilladsp-5b2}"
+BUILD_DIR="${BUILD_DIR:-/tmp/camilladsp-5b3}"
 
 BUILD_ONLY=0
 if [[ "${1:-}" == "--build-only" ]]; then

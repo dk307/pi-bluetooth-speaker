@@ -15,7 +15,7 @@ All checks ran non-destructively and restored original Pi state (`hw:Loopback,1,
    - Enabling `PCM Notify` on `iface=PCM,device=1,subdevice=1` while CamillaDSP held `hw:Loopback,1,0` open fired immediate ALSA ctl `VALUE` events (`(3,1,1,PCM Slave Active,0)`) on open/close of `hw:Loopback,0,1`.
    - `PCM Slave Active` (`device=1,subdevice=1`) flipped `off → on → off` and `PCM Slave Rate` reported `44100` while `subdevice=0` remained `off`.
    - **Important note:** When `PCM Slave Active` is `off`, `snd-aloop` defaults `PCM Slave Rate` to `48000` (not `0`), so `active` must always gate routing decisions.
-2. **CamillaDSP 5.0.0-beta.2 live `capture.device` switching (`ws://127.0.0.1:1234`):**
+2. **CamillaDSP 5.0.0-beta.3 live `capture.device` switching (`ws://127.0.0.1:1234`):**
    - `SetConfigJson` with `"device": "hw:Loopback,1,1"` and `"samplerate": 44100` returned `{"reply":"SetConfigJson","result":"Ok"}` without restarting `camilladsp.service`; subsequent `GetConfigJson` confirmed `hw:Loopback,1,1` at `44100`.
    - **Important note:** `SetConfigJson` applies asynchronously while the engine transitions through `Starting`: an immediate `GetConfigJson` after `SetConfigJson` can still return the previous config until `Starting` settles. `reconcile_with_engine` must skip divergence checks while `status.state == ProcessingState::Starting` (or within a short post-write settle window) to avoid duplicate pushes.
 3. **MPD TCP control (`127.0.0.1:6600`, MPD v0.25):**

@@ -404,7 +404,7 @@ async fn send_stop_and_close<S>(ws: &mut S)
 where
     S: SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
-    if let Ok(payload) = serde_json::to_string(&WsCommand::StopSubscription) {
+    if let Ok(payload) = serde_json::to_string(&WsCommand::StopSubscription {}) {
         let _ = tokio::time::timeout(
             Duration::from_millis(300),
             ws.send(Message::Text(payload.into())),
