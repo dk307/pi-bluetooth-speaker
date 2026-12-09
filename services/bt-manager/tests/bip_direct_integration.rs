@@ -2088,7 +2088,7 @@ fn sdp_element_reads_uint_size_encodings() {
     // size_idx 0 with a non-nil type carries one payload byte.
     let (elem, rest) = read(&[0x08, 0x2A]).expect("uint8");
     assert_eq!(elem, SdpElement::Uint(42));
-    assert!(rest.is_empty());
+    assert_eq!(rest, &[0u8; 0][..]);
     // size_idx 1/2/3/4 fixed widths fold big-endian into the u64 value.
     let (elem, _) = read(&[0x09, 0x12, 0x34]).expect("uint16");
     assert_eq!(elem, SdpElement::Uint(0x1234));
@@ -2103,7 +2103,7 @@ fn sdp_element_reads_uint_size_encodings() {
     assert_eq!(elem, SdpElement::Uint(42));
     // size_idx 5/6/7 length-prefixed widths.
     let (elem, _) = read(&[0x0D, 0x03, 0x01, 0x02, 0x03]).expect("uint size5");
-    assert_eq!(elem, SdpElement::Uint(0x010203));
+    assert_eq!(elem, SdpElement::Uint(0x01_0203));
     let (elem, _) = read(&[0x0E, 0x00, 0x02, 0x12, 0x34]).expect("uint size6");
     assert_eq!(elem, SdpElement::Uint(0x1234));
     let (elem, _) = read(&[0x0F, 0x00, 0x00, 0x00, 0x02, 0x12, 0x34]).expect("uint size7");
@@ -2158,7 +2158,7 @@ fn sdp_element_chains_rest_between_elements() {
     assert_eq!(elem, SdpElement::Uint(0x1234));
     let (elem, rest) = read(rest).expect("second");
     assert_eq!(elem, SdpElement::Uuid16(0x1103));
-    assert!(rest.is_empty());
+    assert_eq!(rest, &[0u8; 0][..]);
 }
 
 #[test]
