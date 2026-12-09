@@ -762,9 +762,15 @@ pub async fn handle_sources_signal(
 }
 
 /// Handles one `BlueALSA` `PropertiesChanged` signal: parses the PCM volume and
-/// forwards it to audio-manager when not deduplicated. Returns `Err(())` when
-/// the caller must reconnect (stream error/closed).
-async fn handle_bluealsa_props_signal(
+/// forwards it to audio-manager when not deduplicated.
+///
+/// # Errors
+/// Returns `Err(())` when the caller must reconnect (stream error/closed).
+#[expect(
+    clippy::result_unit_err,
+    reason = "internal reconnect signal for volume_sync loop"
+)]
+pub async fn handle_bluealsa_props_signal(
     signal: Option<Result<zbus::Message, zbus::Error>>,
     amp: &Proxy<'_>,
     state: &mut VolumeSyncState,
@@ -831,9 +837,15 @@ async fn handle_bluealsa_props_signal(
 }
 
 /// Handles one audio-manager `PropertiesChanged` signal: echoes are skipped,
-/// speaker-side level/mute changes are pushed to the phone. Returns
-/// `Err(())` when the caller must reconnect.
-async fn handle_amp_signal(
+/// speaker-side level/mute changes are pushed to the phone.
+///
+/// # Errors
+/// Returns `Err(())` when the caller must reconnect.
+#[expect(
+    clippy::result_unit_err,
+    reason = "internal reconnect signal for volume_sync loop"
+)]
+pub async fn handle_amp_signal(
     signal: Option<Result<zbus::Message, zbus::Error>>,
     bt: &BluetoothDevice,
     state: &mut VolumeSyncState,

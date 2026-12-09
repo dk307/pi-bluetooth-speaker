@@ -1,6 +1,10 @@
 //! Integration tests for the volume-sync state machine and D-Bus parsers.
 
 use std::collections::HashMap;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use bt_manager::volume_sync::{
@@ -402,4 +406,385 @@ async fn handle_sources_signal_processes_active_source_and_errors() {
             .is_ok()
     );
     assert!(state.audio_source_active());
+}
+
+// ---------------------------------------------------------------------------
+// handle_bluealsa_props_signal / handle_amp_signal coverage (CRAP offenders).
+// ---------------------------------------------------------------------------
+
+struct BusGuard(std::process::Child);
+
+impl Drop for BusGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn spawn_test_bus() -> (BusGuard, String) {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+
+    let mut child: Child = Command::new("dbus-daemon")
+        .args(["--session", "--nofork", "--print-address=1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn private dbus-daemon");
+    let mut addr = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut addr)
+        .unwrap();
+    (BusGuard(child), addr)
+}
+
+fn props_signal(
+    path: &str,
+    interface: &str,
+    props: HashMap<&str, zbus::zvariant::Value<'_>>,
+) -> zbus::Message {
+    zbus::Message::signal(path, "org.freedesktop.DBus.Properties", "PropertiesChanged")
+        .unwrap()
+        .build(&(interface, props, Vec::<&str>::new()))
+        .unwrap()
+}
+
+/// Fake `org.speaker.AudioManager1` amp service recording `SetLevel` calls.
+struct FakeAmp {
+    calls: Arc<Mutex<Vec<u8>>>,
+    fail: Arc<AtomicBool>,
+}
+
+#[zbus::interface(name = "org.speaker.AudioManager1")]
+impl FakeAmp {
+    fn set_level(&self, level: u8) -> Result<(), zbus::fdo::Error> {
+        self.calls.lock().expect("fake amp lock").push(level);
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(zbus::fdo::Error::Failed("injected SetLevel failure".into()));
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one narrative handler test; splitting would duplicate the private-bus setup"
+)]
+async fn handle_bluealsa_props_signal_forwards_only_established_active_pcm_volumes() {
+    use bt_manager::volume_sync::handle_bluealsa_props_signal;
+    use speaker_bluetooth::percent_to_bluealsa_level;
+    use zbus::Proxy;
+    use zbus::zvariant::Value;
+
+    let (_bus, addr) = spawn_test_bus();
+    let calls: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let fail = Arc::new(AtomicBool::new(false));
+    let _amp_server = zbus::connection::Builder::address(addr.trim())
+        .unwrap()
+        .name("org.speaker.AudioManager")
+        .unwrap()
+        .serve_at(
+            "/org/speaker/amp",
+            FakeAmp {
+                calls: Arc::clone(&calls),
+                fail: Arc::clone(&fail),
+            },
+        )
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let conn = zbus::connection::Builder::address(addr.trim())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let amp = Proxy::new(
+        &conn,
+        "org.speaker.AudioManager",
+        "/org/speaker/amp",
+        "org.speaker.AudioManager1",
+    )
+    .await
+    .unwrap();
+    let mut state = VolumeSyncState::new();
+
+    let volume_msg = |path: &str, pct: u8| {
+        props_signal(
+            path,
+            "org.bluealsa.PCM1",
+            HashMap::from([("Volume", Value::U8(percent_to_bluealsa_level(pct)))]),
+        )
+    };
+    let recorded = || calls.lock().expect("fake amp lock").clone();
+
+    // Stream closed / bus error -> Err(()) to trigger reconnect.
+    assert!(
+        handle_bluealsa_props_signal(None, &amp, &mut state)
+            .await
+            .is_err()
+    );
+    assert!(
+        handle_bluealsa_props_signal(
+            Some(Err(zbus::Error::Failure("dropped".into()))),
+            &amp,
+            &mut state
+        )
+        .await
+        .is_err()
+    );
+
+    // Malformed body -> ignored cleanly.
+    let bad_msg =
+        zbus::Message::signal(A2DP, "org.freedesktop.DBus.Properties", "PropertiesChanged")
+            .unwrap()
+            .build(&("only-one-field",))
+            .unwrap();
+    assert!(
+        handle_bluealsa_props_signal(Some(Ok(bad_msg)), &amp, &mut state)
+            .await
+            .is_ok()
+    );
+
+    // Wrong interface, missing Volume key, and non-A2DP path are all ignored.
+    let wrong_iface = props_signal(
+        A2DP,
+        "org.other.Interface",
+        HashMap::from([("Volume", Value::U8(percent_to_bluealsa_level(63)))]),
+    );
+    assert!(
+        handle_bluealsa_props_signal(Some(Ok(wrong_iface)), &amp, &mut state)
+            .await
+            .is_ok()
+    );
+    let no_volume_key = props_signal(
+        A2DP,
+        "org.bluealsa.PCM1",
+        HashMap::from([("Muted", Value::Bool(true))]),
+    );
+    assert!(
+        handle_bluealsa_props_signal(Some(Ok(no_volume_key)), &amp, &mut state)
+            .await
+            .is_ok()
+    );
+    assert!(
+        handle_bluealsa_props_signal(Some(Ok(volume_msg(HFP, 63))), &amp, &mut state)
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        recorded(),
+        Vec::<u8>::new(),
+        "ignored signals must not call SetLevel"
+    );
+
+    // Untracked PCM (no InterfacesAdded yet) is gated even with a valid path.
+    assert!(
+        handle_bluealsa_props_signal(Some(Ok(volume_msg(A2DP, 63))), &amp, &mut state)
+            .await
+            .is_ok()
+    );
+    assert_eq!(recorded(), Vec::<u8>::new());
+
+    // Wrong-typed Volume on a tracked PCM is unparseable and ignored.
+    assert!(state.mark_pcm_known(A2DP));
+    let wrong_type = props_signal(
+        A2DP,
+        "org.bluealsa.PCM1",
+        HashMap::from([("Volume", Value::U64(63))]),
+    );
+    assert!(
+        handle_bluealsa_props_signal(Some(Ok(wrong_type)), &amp, &mut state)
+            .await
+            .is_ok()
+    );
+    assert_eq!(recorded(), Vec::<u8>::new());
+
+    // Valid volume forwards exactly once; an identical repeat is deduplicated.
+    assert!(
+        handle_bluealsa_props_signal(Some(Ok(volume_msg(A2DP, 63))), &amp, &mut state)
+            .await
+            .is_ok()
+    );
+    assert_eq!(recorded(), vec![63]);
+    assert_eq!(state.last_pcm_vol(), Some(63));
+    assert_eq!(state.last_pushed_level(), Some(63));
+    assert!(
+        handle_bluealsa_props_signal(Some(Ok(volume_msg(A2DP, 63))), &amp, &mut state)
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        recorded(),
+        vec![63],
+        "unchanged volume must be deduplicated"
+    );
+
+    // A changed volume forwards again.
+    assert!(
+        handle_bluealsa_props_signal(Some(Ok(volume_msg(A2DP, 80))), &amp, &mut state)
+            .await
+            .is_ok()
+    );
+    assert_eq!(recorded(), vec![63, 80]);
+    assert_eq!(state.last_pcm_vol(), Some(80));
+
+    // SetLevel failure: the call is attempted but state is not recorded.
+    fail.store(true, Ordering::SeqCst);
+    assert!(
+        handle_bluealsa_props_signal(Some(Ok(volume_msg(A2DP, 50))), &amp, &mut state)
+            .await
+            .is_ok()
+    );
+    assert_eq!(recorded(), vec![63, 80, 50]);
+    assert_eq!(
+        state.last_pcm_vol(),
+        Some(80),
+        "failed forward must not record"
+    );
+    fail.store(false, Ordering::SeqCst);
+
+    // PCM belonging to a non-active device is gated.
+    let mut other_state = VolumeSyncState::new();
+    assert!(other_state.mark_pcm_known(A2DP));
+    let _ = other_state.set_active_device(Some(BtAddress::new([9, 9, 9, 9, 9, 9])), Instant::now());
+    assert!(
+        handle_bluealsa_props_signal(Some(Ok(volume_msg(A2DP, 63))), &amp, &mut other_state)
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        recorded(),
+        vec![63, 80, 50],
+        "non-active PCM must not forward"
+    );
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one narrative handler test in the file's established style"
+)]
+async fn handle_amp_signal_skips_echoes_and_pushes_fresh_levels() {
+    use bt_manager::volume_sync::handle_amp_signal;
+    use speaker_bluetooth::BluetoothDevice;
+    use zbus::zvariant::Value;
+
+    let (bt, mock) = BluetoothDevice::new_mocked();
+    // The mock seeds a default PCM at 79%; replace it so `pcms[0]` is ours.
+    mock.clear_pcms();
+    mock.add_pcm(pcm(A2DP, true, Some(63)));
+    let mut state = VolumeSyncState::new();
+
+    let pcm_volume = || bt.link_snapshot().unwrap().pcms[0].volume_percent;
+    let pcm_muted = || bt.link_snapshot().unwrap().pcms[0].muted;
+    let amp_signal = |props: HashMap<&str, Value<'_>>| {
+        props_signal("/org/speaker/amp", "org.speaker.AudioManager1", props)
+    };
+
+    // Stream closed / bus error -> Err(()) to trigger reconnect.
+    assert!(handle_amp_signal(None, &bt, &mut state).await.is_err());
+    assert!(
+        handle_amp_signal(
+            Some(Err(zbus::Error::Failure("dropped".into()))),
+            &bt,
+            &mut state
+        )
+        .await
+        .is_err()
+    );
+
+    // Malformed body and unrelated interface are ignored cleanly.
+    let bad_msg = zbus::Message::signal(
+        "/org/speaker/amp",
+        "org.freedesktop.DBus.Properties",
+        "PropertiesChanged",
+    )
+    .unwrap()
+    .build(&("only-one-field",))
+    .unwrap();
+    assert!(
+        handle_amp_signal(Some(Ok(bad_msg)), &bt, &mut state)
+            .await
+            .is_ok()
+    );
+    let wrong_iface = props_signal(
+        "/org/speaker/amp",
+        "org.other.Interface",
+        HashMap::from([("Level", Value::U8(72))]),
+    );
+    assert!(
+        handle_amp_signal(Some(Ok(wrong_iface)), &bt, &mut state)
+            .await
+            .is_ok()
+    );
+    assert_eq!(pcm_volume(), Some(63));
+
+    // Echoes of our own forward writes are consumed, exactly and within ±1.
+    state.record_forward_applied(50);
+    let echo = amp_signal(HashMap::from([("Level", Value::U8(50))]));
+    assert!(
+        handle_amp_signal(Some(Ok(echo)), &bt, &mut state)
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        pcm_volume(),
+        Some(63),
+        "echo must not be pushed to the phone"
+    );
+    state.record_forward_applied(50);
+    let echo_tolerant = amp_signal(HashMap::from([("Level", Value::U8(51))]));
+    assert!(
+        handle_amp_signal(Some(Ok(echo_tolerant)), &bt, &mut state)
+            .await
+            .is_ok()
+    );
+    assert_eq!(pcm_volume(), Some(63));
+
+    // A fresh level pushes to the phone and records reverse-push state.
+    let fresh = amp_signal(HashMap::from([("Level", Value::U8(72))]));
+    assert!(
+        handle_amp_signal(Some(Ok(fresh)), &bt, &mut state)
+            .await
+            .is_ok()
+    );
+    assert_eq!(pcm_volume(), Some(72));
+    assert_eq!(state.last_pushed_level(), Some(72));
+    assert_eq!(state.last_pcm_vol(), Some(72));
+
+    // The same level again is a no-op; a wrong-typed Level is skipped.
+    let repeat = amp_signal(HashMap::from([("Level", Value::U8(72))]));
+    assert!(
+        handle_amp_signal(Some(Ok(repeat)), &bt, &mut state)
+            .await
+            .is_ok()
+    );
+    assert_eq!(pcm_volume(), Some(72));
+    assert!(!state.should_push_level(72));
+    let wrong_type = amp_signal(HashMap::from([("Level", Value::from("loud"))]));
+    assert!(
+        handle_amp_signal(Some(Ok(wrong_type)), &bt, &mut state)
+            .await
+            .is_ok()
+    );
+    assert_eq!(pcm_volume(), Some(72));
+
+    // Mute pushes once, then duplicates are skipped.
+    let mute = amp_signal(HashMap::from([("Muted", Value::Bool(true))]));
+    assert!(
+        handle_amp_signal(Some(Ok(mute)), &bt, &mut state)
+            .await
+            .is_ok()
+    );
+    assert!(pcm_muted());
+    assert_eq!(state.last_pushed_muted(), Some(true));
+    let mute_again = amp_signal(HashMap::from([("Muted", Value::Bool(true))]));
+    assert!(
+        handle_amp_signal(Some(Ok(mute_again)), &bt, &mut state)
+            .await
+            .is_ok()
+    );
+    assert!(pcm_muted());
 }
