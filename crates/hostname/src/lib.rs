@@ -11,3 +11,7 @@ pub use hostname::{
     DEFAULT_STATIC_HOSTNAME, DeviceName, DeviceNameOutcome, MAX_DEVICE_NAME_LEN,
     MAX_STATIC_HOSTNAME_LEN, StaticHostname, SystemError, SystemSetup, SystemSetupMockCtrl,
 };
+
+/// Applies hostnames over an injected connection (test seam).
+#[cfg(feature = "test-util")]
+pub use hostname::apply_dbus_hostnames_on;

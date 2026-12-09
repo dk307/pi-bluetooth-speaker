@@ -5752,6 +5752,7 @@ version = "2.4.0"
 dependencies = [
  "speaker-bluetooth",
  "speaker-common",
+ "speaker-hostname",
  "tracing",
  "zbus",
 ]

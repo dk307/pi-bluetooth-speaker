@@ -12,8 +12,12 @@ speaker-bluetooth = { workspace = true }
 tracing = { workspace = true }
 zbus = { workspace = true }
 
+[features]
+test-util = []
+
 [dev-dependencies]
 speaker-bluetooth = { workspace = true, features = ["test-util"] }
+speaker-hostname = { path = ".", features = ["test-util"] }
 
 [lints]
 workspace = true
