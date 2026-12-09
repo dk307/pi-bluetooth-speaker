@@ -5691,6 +5691,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "speaker-common",
+ "speaker-cover-art",
  "strsim",
  "tempfile",
  "tokio",

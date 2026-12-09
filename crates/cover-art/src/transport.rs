@@ -230,51 +230,7 @@ impl Transport for LiveTransport {
             let Ok(resolver) = builder.build() else {
                 return static_mirrors();
             };
-            // 1. Official recommended DNS SRV lookup
-            if let Ok(srv) = resolver.srv_lookup("_api._tcp.radio-browser.info.").await {
-                let mut targets: Vec<Box<str>> = srv
-                    .answers()
-                    .iter()
-                    .filter_map(|rec| match &rec.data {
-                        RData::SRV(s) => {
-                            let target = s.target.to_string();
-                            let trimmed = target.trim_end_matches('.');
-                            (!trimmed.is_empty()).then(|| Box::<str>::from(trimmed))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                if !targets.is_empty() {
-                    targets.sort();
-                    targets.dedup();
-                    return targets;
-                }
-            }
-
-            // 2. Fallback: DNS A/AAAA on all.api.radio-browser.info + reverse PTR
-            if let Ok(ips) = resolver.lookup_ip("all.api.radio-browser.info.").await {
-                let mut ptr_hosts = Vec::new();
-                for ip in ips.iter().take(6) {
-                    if let Ok(ptrs) = resolver.reverse_lookup(ip).await {
-                        for rec in ptrs.answers() {
-                            if let RData::PTR(name) = &rec.data {
-                                let host = name.to_string();
-                                let trimmed = host.trim_end_matches('.');
-                                if !trimmed.is_empty() {
-                                    ptr_hosts.push(Box::from(trimmed));
-                                }
-                            }
-                        }
-                    }
-                }
-                if !ptr_hosts.is_empty() {
-                    ptr_hosts.sort();
-                    ptr_hosts.dedup();
-                    return ptr_hosts;
-                }
-            }
-
-            static_mirrors()
+            discover_mirrors_with_dns(&HickoryMirrorDns { resolver }).await
         });
 
         if hosts.is_empty() {
@@ -282,6 +238,112 @@ impl Transport for LiveTransport {
         } else {
             hosts
         }
+    }
+}
+
+/// DNS lookup seam for Radio-Browser mirror discovery.
+///
+/// Production uses [`HickoryMirrorDns`]; tests inject a scripted fake through
+/// [`discover_mirrors_with_dns`] so the SRV → PTR → static orchestration is
+/// hermetically coverable without real DNS. The trait is crate-private in
+/// production builds and only re-exported under the `test-util` feature.
+#[cfg(feature = "test-util")]
+pub trait MirrorDns: Send + Sync {
+    /// Raw SRV target hostnames (still carrying any trailing dot).
+    fn srv_mirror_targets(&self) -> impl Future<Output = Vec<Box<str>>> + Send;
+    /// Raw reverse-PTR hostnames (still carrying any trailing dot).
+    fn ptr_mirror_hosts(&self) -> impl Future<Output = Vec<Box<str>>> + Send;
+}
+
+#[cfg(not(feature = "test-util"))]
+pub(crate) trait MirrorDns: Send + Sync {
+    /// Raw SRV target hostnames (still carrying any trailing dot).
+    fn srv_mirror_targets(&self) -> impl Future<Output = Vec<Box<str>>> + Send;
+    /// Raw reverse-PTR hostnames (still carrying any trailing dot).
+    fn ptr_mirror_hosts(&self) -> impl Future<Output = Vec<Box<str>>> + Send;
+}
+
+/// Discovers Radio-Browser mirrors through `dns` (SRV, then PTR, then static).
+///
+/// Every result is normalized (trailing dots trimmed, empties dropped,
+/// sorted, deduplicated).
+#[cfg(feature = "test-util")]
+pub async fn discover_mirrors_with_dns<D>(dns: &D) -> Vec<Box<str>>
+where
+    D: MirrorDns,
+{
+    discover_mirrors_with_dns_impl(dns).await
+}
+
+#[cfg(not(feature = "test-util"))]
+pub(crate) use discover_mirrors_with_dns_impl as discover_mirrors_with_dns;
+
+pub(crate) async fn discover_mirrors_with_dns_impl<D>(dns: &D) -> Vec<Box<str>>
+where
+    D: MirrorDns,
+{
+    let srv = normalize_dns_hostnames(dns.srv_mirror_targets().await);
+    if !srv.is_empty() {
+        return srv;
+    }
+    let ptr = normalize_dns_hostnames(dns.ptr_mirror_hosts().await);
+    if !ptr.is_empty() {
+        return ptr;
+    }
+    static_mirrors()
+}
+
+fn normalize_dns_hostnames(hosts: Vec<Box<str>>) -> Vec<Box<str>> {
+    let mut normalized: Vec<Box<str>> = hosts
+        .into_iter()
+        .map(|host| Box::<str>::from(host.trim_end_matches('.')))
+        .filter(|host| !host.is_empty())
+        .collect();
+    normalized.sort();
+    normalized.dedup();
+    normalized
+}
+
+/// Production [`MirrorDns`] backed by a Hickory resolver.
+struct HickoryMirrorDns {
+    resolver: TokioResolver,
+}
+
+impl MirrorDns for HickoryMirrorDns {
+    async fn srv_mirror_targets(&self) -> Vec<Box<str>> {
+        // Official recommended DNS SRV lookup.
+        let Ok(srv) = self
+            .resolver
+            .srv_lookup("_api._tcp.radio-browser.info.")
+            .await
+        else {
+            return Vec::new();
+        };
+        srv.answers()
+            .iter()
+            .filter_map(|rec| match &rec.data {
+                RData::SRV(s) => Some(Box::from(s.target.to_string())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn ptr_mirror_hosts(&self) -> Vec<Box<str>> {
+        // Fallback: DNS A/AAAA on all.api.radio-browser.info + reverse PTR.
+        let Ok(ips) = self.resolver.lookup_ip("all.api.radio-browser.info.").await else {
+            return Vec::new();
+        };
+        let mut hosts = Vec::new();
+        for ip in ips.iter().take(6) {
+            if let Ok(ptrs) = self.resolver.reverse_lookup(ip).await {
+                for rec in ptrs.answers() {
+                    if let RData::PTR(name) = &rec.data {
+                        hosts.push(Box::from(name.to_string()));
+                    }
+                }
+            }
+        }
+        hosts
     }
 }
 
