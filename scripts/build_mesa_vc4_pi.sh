@@ -64,7 +64,8 @@ do_build() {
       ca-certificates gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
       meson ninja-build pkg-config python3-mako python3-yaml python3-packaging \
       flex bison glslang-tools dpkg-dev \
-      libdrm-dev:arm64 libexpat1-dev:arm64 zlib1g-dev:arm64 libglvnd-dev:arm64
+      libdrm-dev:arm64 libexpat1-dev:arm64 zlib1g-dev:arm64 libglvnd-dev:arm64 \
+      libzstd-dev:arm64
 
     mkdir -p /src && cd /src
     apt-get source -qq mesa
@@ -74,7 +75,7 @@ do_build() {
 [binaries]
 c = '\''aarch64-linux-gnu-gcc'\''
 cpp = '\''aarch64-linux-gnu-g++'\''
-ar = '\''aarch64-linux-gnu-ar'\''
+ar = '\''aarch64-linux-gnu-gcc-ar'\''
 strip = '\''aarch64-linux-gnu-strip'\''
 pkg-config = '\''pkg-config'\''
 
@@ -95,8 +96,9 @@ EOF
       --libdir=lib/aarch64-linux-gnu \
       -Dbuildtype=release \
       -Db_ndebug=true \
-      -Dc_args="-mcpu=cortex-a72" \
-      -Dcpp_args="-mcpu=cortex-a72" \
+      -Db_lto=true \
+      -Dc_args="-mcpu=cortex-a72 -fno-semantic-interposition" \
+      -Dcpp_args="-mcpu=cortex-a72 -fno-semantic-interposition" \
       -Dgallium-drivers=vc4,v3d \
       -Dvulkan-drivers= \
       -Dllvm=disabled \
@@ -106,7 +108,7 @@ EOF
       -Dgbm=enabled \
       -Dgles1=disabled \
       -Dgles2=enabled \
-      -Dopengl=true \
+      -Dopengl=false \
       -Dglvnd=enabled \
       -Dgallium-va=disabled \
       -Dgallium-vdpau=disabled \
@@ -114,7 +116,8 @@ EOF
       -Dvalgrind=disabled \
       -Dlibunwind=disabled \
       -Dlmsensors=disabled \
-      -Dzstd=disabled
+      -Dzstd=enabled \
+      -Dshader-cache=enabled
 
     ninja -C build -j"$(nproc)"
     DESTDIR=/out ninja -C build install
@@ -154,9 +157,12 @@ do_apply() {
   log "Installing systemd drop-in for screen-manager.service and restarting"
   ssh "${REMOTE_HOST}" "mkdir -p /etc/systemd/system/screen-manager.service.d && cat > /etc/systemd/system/screen-manager.service.d/mesa-vc4.conf <<'EOF'
 [Service]
+CacheDirectory=screen-manager-mesa
 Environment=\"LD_LIBRARY_PATH=${REMOTE_LIB_DIR}\"
 Environment=\"GBM_BACKENDS_PATH=${REMOTE_LIB_DIR}/gbm\"
-Environment=\"MALLOC_ARENA_MAX=2\"
+Environment=\"MESA_SHADER_CACHE_DIR=/var/cache/screen-manager-mesa\"
+Environment=\"MESA_NO_ERROR=1\"
+Environment=\"MALLOC_ARENA_MAX=4\"
 Environment=\"MALLOC_MMAP_THRESHOLD_=65536\"
 EOF
 systemctl daemon-reload
