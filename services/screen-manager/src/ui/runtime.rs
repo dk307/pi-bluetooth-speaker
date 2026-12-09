@@ -125,11 +125,15 @@ fn run_loop(label: &str) {
     }
 }
 
+/// Hold `"All systems ready"` at `100%` briefly before hiding the splash overlay.
+const SPLASH_READY_HOLD: Duration = Duration::from_millis(250);
+
 /// Spawns the `boot-checks` worker, degrading gracefully when the thread
 /// cannot be spawned (M-PANIC-IS-STOP): boot checks are skipped with a
 /// warning and the appliance still boots.
 fn spawn_boot_checks(
     probe: BootProbe,
+    cancel: Arc<AtomicBool>,
 ) -> (
     std::sync::mpsc::Receiver<BootCheckUpdate>,
     Option<std::thread::JoinHandle<()>>,
@@ -137,7 +141,7 @@ fn spawn_boot_checks(
     let (tx, rx) = std::sync::mpsc::channel::<BootCheckUpdate>();
     let checks = match std::thread::Builder::new()
         .name("boot-checks".into())
-        .spawn(move || probe.run(&mut |update| drop(tx.send(update))))
+        .spawn(move || probe.run_cancellable(&cancel, &mut |update| drop(tx.send(update))))
     {
         Ok(handle) => Some(handle),
         Err(err) => {
@@ -152,29 +156,47 @@ fn spawn_boot_checks(
 struct BootDrain {
     rx: std::sync::mpsc::Receiver<BootCheckUpdate>,
     checks: Option<std::thread::JoinHandle<()>>,
+    cancel: Arc<AtomicBool>,
     checks_done: bool,
+    all_passed: bool,
     started: Instant,
     deadline: Duration,
 }
 
 impl BootDrain {
     /// Drains pending boot-check updates through `set`; returns
-    /// `Some((checks, checks_done))` once the boot phase is over (all checks
-    /// settled or the deadline expired), taking the worker handle so the
+    /// `Some((checks, checks_done, all_ok))` once the boot phase is over (all
+    /// checks settled or the deadline expired), taking the worker handle so the
     /// finish path runs exactly once.
     fn poll(
         &mut self,
-        set: &mut dyn FnMut(BootCheckLine),
-    ) -> Option<(Option<std::thread::JoinHandle<()>>, bool)> {
-        self.checks_done |= daemon::drain_boot_updates(set, &self.rx);
-        (self.checks_done || self.started.elapsed() >= self.deadline)
-            .then(|| (self.checks.take(), self.checks_done))
+        set: &mut dyn FnMut(BootCheckLine, f32),
+    ) -> Option<(Option<std::thread::JoinHandle<()>>, bool, bool)> {
+        let mut all_passed = self.all_passed;
+        self.checks_done |= daemon::drain_boot_updates(
+            &mut |line, progress| {
+                assert!(progress.is_finite(), "boot progress must be finite");
+                if !line.running && !line.ok {
+                    all_passed = false;
+                }
+                set(line, progress);
+            },
+            &self.rx,
+        );
+        self.all_passed = all_passed;
+        let timed_out = self.started.elapsed() >= self.deadline;
+        if timed_out && !self.checks_done {
+            self.cancel.store(true, Ordering::Relaxed);
+        }
+        let all_ok = self.checks_done && self.all_passed;
+        (self.checks_done || timed_out).then(|| (self.checks.take(), self.checks_done, all_ok))
     }
 
     /// Abandons a still-running worker after an early loop exit (preview
     /// expiry) so the canonical warning is emitted instead of leaking it.
     fn abandon_leftover(&mut self) {
         if self.checks.is_some() {
+            self.cancel.store(true, Ordering::Relaxed);
             daemon::finish_boot_worker(self.checks.take(), false);
         }
     }
@@ -187,20 +209,23 @@ impl BootDrain {
 /// [`BootDrain::abandon_leftover`] when the event loop ends, so a still
 /// running boot-check worker is abandoned with a warning instead of leaking.
 ///
-/// `apply` publishes each new check line; `settled` runs once when the checks
-/// settle (or the deadline expires). The timer stops itself at that point, so
-/// the 16 ms drain cadence never outlives the boot phase.
+/// `apply` publishes each new check line and progress; `settled` runs once when
+/// the checks settle (or the deadline expires). The timer stops itself at that
+/// point, so the 16 ms drain cadence never outlives the boot phase.
 fn start_boot_phase(
     probe: BootProbe,
     deadline: Duration,
-    apply: impl Fn(BootCheckLine) + 'static,
-    settled: impl FnOnce() + 'static,
+    apply: impl Fn(BootCheckLine, f32) + 'static,
+    settled: impl FnOnce(bool) + 'static,
 ) -> (Rc<Timer>, Rc<RefCell<BootDrain>>) {
-    let (rx, checks) = spawn_boot_checks(probe);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (rx, checks) = spawn_boot_checks(probe, Arc::clone(&cancel));
     let drain = Rc::new(RefCell::new(BootDrain {
         rx,
         checks_done: checks.is_none(),
+        all_passed: checks.is_some(),
         checks,
+        cancel,
         started: Instant::now(),
         deadline,
     }));
@@ -210,14 +235,16 @@ fn start_boot_phase(
     let timer = Rc::new(Timer::default());
     let timer_weak = Rc::downgrade(&timer);
     timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-        let finished = drain_state.borrow_mut().poll(&mut |line| apply(line));
-        if let Some((checks, checks_done)) = finished {
+        let finished = drain_state
+            .borrow_mut()
+            .poll(&mut |line, progress| apply(line, progress));
+        if let Some((checks, checks_done, all_ok)) = finished {
             daemon::finish_boot_worker(checks, checks_done);
             if let Some(timer) = timer_weak.upgrade() {
                 timer.stop();
             }
             if let Some(settled) = settled.take() {
-                settled();
+                settled(all_ok);
             }
         }
     });
@@ -235,12 +262,13 @@ fn run_splash(probe: BootProbe, preview_secs: Option<u64>, theme: Option<ThemePr
     let (timer, drain) = start_boot_phase(
         probe,
         deadline,
-        move |line| {
+        move |line, progress| {
             if let Some(splash) = weak_splash.upgrade() {
                 splash.set_current_check(line);
+                splash.set_progress(progress);
             }
         },
-        request_quit,
+        |_| request_quit(),
     );
     let _timer = timer;
 
@@ -608,6 +636,7 @@ fn run_appliance(
         return;
     };
     main_window.set_boot_splash_visible(true);
+    tracing::info!("Boot splash overlay visible; starting boot checks");
     let weak_window = main_window.as_weak();
 
     let Some(init) = init_and_show_shell(main_window, mocked, tab, config, config_path) else {
@@ -619,16 +648,36 @@ fn run_appliance(
     let (_boot_timer, drain) = start_boot_phase(
         probe,
         deadline,
-        move |line| {
+        move |line, progress| {
             if let Some(window) = apply_window.upgrade() {
                 window.set_boot_current_check(line);
+                window.set_boot_progress(progress);
             }
         },
-        move || {
+        move |all_ok| {
             if let Some(window) = settle_window.upgrade() {
-                window.set_boot_splash_visible(false);
+                window.set_boot_progress(1.0);
+                if all_ok {
+                    tracing::info!(
+                        "All boot checks settled; holding ready state before hiding splash"
+                    );
+                    window.set_boot_current_check(BootCheckLine {
+                        text: slint::SharedString::from("All systems ready"),
+                        running: false,
+                        ok: true,
+                    });
+                } else {
+                    tracing::warn!(
+                        "Boot checks finished with failures or timeout; holding status before hiding splash"
+                    );
+                }
             }
-            tracing::info!("Boot checks settled; splash overlay hidden");
+            Timer::single_shot(SPLASH_READY_HOLD, move || {
+                if let Some(window) = settle_window.upgrade() {
+                    window.set_boot_splash_visible(false);
+                }
+                tracing::info!("Boot checks settled; splash overlay hidden");
+            });
         },
     );
 

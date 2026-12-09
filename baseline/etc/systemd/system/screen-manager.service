@@ -1,13 +1,18 @@
 [Unit]
 Description=DietPi Touchscreen Appliance Console & Screen Manager
-After=network.target sound.target camilladsp.service bt-manager.service
-Wants=camilladsp.service bt-manager.service
+DefaultDependencies=no
+After=systemd-remount-fs.service systemd-modules-load.service systemd-udevd.service
+Wants=boot-splash.service
+Conflicts=shutdown.target
+Before=shutdown.target
 
 [Service]
 Type=simple
 User=root
 Environment=RUST_LOG=info
 ExecStart=/usr/local/bin/screen-manager
+StandardOutput=journal
+StandardError=journal
 Restart=always
 RestartSec=2
 

@@ -31,6 +31,7 @@ echo ""
 echo "--- 1. Critical Kernel Modules ---"
 check "Kernel module 'snd-aloop' loaded" "lsmod | grep -q snd_aloop"
 check "Kernel module 'i2c-dev' loaded" "lsmod | grep -q i2c_dev"
+check "Display preload config /etc/modules-load.d/display.conf exists" "[ -s /etc/modules-load.d/display.conf ]"
 
 echo ""
 echo "--- 2. Core Systemd Audio & Bluetooth Services ---"
@@ -91,7 +92,14 @@ check "/usr/local/bin/light-read present and executable" "[ -x /usr/local/bin/li
 check "/usr/local/bin/temp-read present and executable" "[ -x /usr/local/bin/temp-read ]"
 
 echo ""
-echo "--- 7. Graphics & Memory Optimization (LLVM-free Mesa) ---"
+echo "--- 7. Graphics, Quiet Appliance Console & Memory Optimization ---"
+check "Firmware splash disabled in /boot/firmware/config.txt" "grep -q '^disable_splash=1' /boot/firmware/config.txt"
+check "Kernel cmdline quiet, fbcon=map:9, 32bpp DSI & console off tty1" "! grep -qE '(^|[[:space:]])console=tty1([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])quiet([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])loglevel=0([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])logo\.nologo([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])vt\.global_cursor_default=0([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])fbcon=map:9([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])video=DSI-1:800x480-32@60([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])systemd\.show_status=false([[:space:]]|$)' /boot/firmware/cmdline.txt"
+check "Systemd quiet-appliance.conf exists" "[ -s /etc/systemd/system.conf.d/quiet-appliance.conf ]"
+check "getty@tty1.service is masked" "[ \"\$(systemctl is-enabled getty@tty1.service 2>/dev/null || true)\" = 'masked' ]"
+if [ -x /usr/local/bin/boot-splash ]; then
+    check "Service 'boot-splash.service' enabled" "systemctl is-enabled --quiet boot-splash"
+fi
 check "LLVM-free Mesa installed in /usr/local/lib/mesa-vc4" "ls /usr/local/lib/mesa-vc4/libgallium-*.so >/dev/null 2>&1"
 check "screen-manager systemd drop-in mesa-vc4.conf exists" "[ -s /etc/systemd/system/screen-manager.service.d/mesa-vc4.conf ]"
 check "screen-manager has no libLLVM mapped in memory" "pid=\$(pgrep -x screen-manager) && [ -n \"\${pid}\" ] && ! grep -q LLVM \"/proc/\${pid}/maps\""

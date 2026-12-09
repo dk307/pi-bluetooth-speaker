@@ -262,13 +262,13 @@ pub fn headless_requested() -> bool {
 /// the [`MainWindow`] boot overlay consume the same update stream (the KMS
 /// backend allows only one window per process).
 #[cfg(feature = "ui")]
-pub fn apply_check_update(set: &mut dyn FnMut(BootCheckLine), update: &BootCheckUpdate) {
+pub fn apply_check_update(set: &mut dyn FnMut(BootCheckLine, f32), update: &BootCheckUpdate) {
     let line = BootCheckLine {
         text: slint::SharedString::from(&*update.text),
         running: update.status == BootCheckStatus::Running,
         ok: update.status == BootCheckStatus::Passed,
     };
-    set(line);
+    set(line, update.progress);
 }
 
 /// Hard upper bound for the splash when no `preview_secs` window is given, so
@@ -309,7 +309,7 @@ pub fn init_splash_screen(theme: Option<crate::ui::ThemePreset>) -> Option<Splas
 /// returning `true` once the sender has disconnected (all checks settled).
 #[cfg(feature = "ui")]
 pub fn drain_boot_updates(
-    set: &mut dyn FnMut(BootCheckLine),
+    set: &mut dyn FnMut(BootCheckLine, f32),
     rx: &std::sync::mpsc::Receiver<BootCheckUpdate>,
 ) -> bool {
     loop {

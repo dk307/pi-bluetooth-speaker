@@ -1,0 +1,13 @@
+[package]
+name = "boot-splash"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Early Linux framebuffer boot splash renderer for Raspberry Pi appliance"
+
+[dependencies]
+libc = { workspace = true }
+
+[lints]
+workspace = true

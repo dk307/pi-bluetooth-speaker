@@ -12,6 +12,7 @@ members = [
     "services/screen-manager",
     "services/bt-manager",
     "services/audio-manager",
+    "tools/boot-splash",
     "tools/diagnostics",
 ]
 
