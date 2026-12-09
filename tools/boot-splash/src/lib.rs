@@ -290,6 +290,119 @@ fn wait_open_fb(fb_path: &Path, wait_timeout: Duration) -> io::Result<std::fs::F
     }
 }
 
+/// Raw framebuffer metadata & pixel buffer target for hermetic testing.
+pub trait FbTarget {
+    /// Queries `(width, height, stride_bytes, bits_per_pixel)` from the device.
+    ///
+    /// # Errors
+    /// Returns an I/O error if querying screen geometry fails.
+    fn query_geometry(&mut self) -> io::Result<(u32, u32, u32, u32)>;
+
+    /// Unblanks, writes `buf`, and flushes/pans the display.
+    ///
+    /// # Errors
+    /// Returns an I/O error if writing to the framebuffer fails.
+    fn write_frame(&mut self, buf: &[u8]) -> io::Result<(i32, i32, i32)>;
+}
+
+struct LinuxFbTarget {
+    file: std::fs::File,
+    vinfo: FbVarScreeninfo,
+}
+
+impl LinuxFbTarget {
+    fn open(fb_path: &Path, wait_timeout: Duration) -> io::Result<Self> {
+        let file = wait_open_fb(fb_path, wait_timeout)?;
+        Ok(Self {
+            file,
+            vinfo: FbVarScreeninfo::default(),
+        })
+    }
+}
+
+impl FbTarget for LinuxFbTarget {
+    fn query_geometry(&mut self) -> io::Result<(u32, u32, u32, u32)> {
+        let fd = self.file.as_raw_fd();
+        let mut finfo = FbFixScreeninfo::default();
+        // SAFETY: `self.vinfo` is a valid repr(C) `fb_var_screeninfo` struct.
+        if unsafe { libc::ioctl(fd, FBIOGET_VSCREENINFO, &raw mut self.vinfo) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `finfo` is a valid repr(C) `fb_fix_screeninfo` struct.
+        if unsafe { libc::ioctl(fd, FBIOGET_FSCREENINFO, &raw mut finfo) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((
+            self.vinfo.xres,
+            self.vinfo.yres,
+            finfo.line_length,
+            self.vinfo.bits_per_pixel,
+        ))
+    }
+
+    fn write_frame(&mut self, buf: &[u8]) -> io::Result<(i32, i32, i32)> {
+        let fd = self.file.as_raw_fd();
+        self.vinfo.activate |= FB_ACTIVATE_FORCE;
+        // SAFETY: `self.vinfo` is a valid repr(C) `fb_var_screeninfo` struct.
+        let rc_put = unsafe { libc::ioctl(fd, FBIOPUT_VSCREENINFO, &raw mut self.vinfo) };
+        // SAFETY: `FBIOBLANK` takes an integer blanking level (`FB_BLANK_UNBLANK = 0`).
+        let rc_blank = unsafe { libc::ioctl(fd, FBIOBLANK, FB_BLANK_UNBLANK) };
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.write_all(buf)?;
+        self.file.flush()?;
+        // SAFETY: `self.vinfo` is a valid repr(C) `fb_var_screeninfo` struct.
+        let rc_pan = unsafe { libc::ioctl(fd, FBIOPAN_DISPLAY, &raw mut self.vinfo) };
+        Ok((rc_put, rc_blank, rc_pan))
+    }
+}
+
+/// Renders the splash emblem into `target`, returning the resolved geometry.
+///
+/// # Errors
+/// Returns an I/O error if querying geometry fails, `bpp` is unsupported, or
+/// writing the frame fails.
+pub fn draw_to_target(
+    target: &mut impl FbTarget,
+    label: &str,
+    wait_ms: u128,
+) -> io::Result<FramebufferInfo> {
+    let start = Instant::now();
+    let (width, height, stride_bytes, bpp) = target.query_geometry()?;
+    let format = match bpp {
+        16 => FramebufferFormat::Rgb565,
+        32 => FramebufferFormat::Xrgb8888,
+        other => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("unsupported framebuffer bpp: {other}"),
+            ));
+        }
+    };
+    let info = FramebufferInfo {
+        width,
+        height,
+        stride_bytes,
+        format,
+    };
+    let mut buf = vec![0u8; info.required_len()];
+    render_splash(&mut buf, &info);
+    let (rc_put, rc_blank, rc_pan) = target.write_frame(&buf)?;
+    println!(
+        "boot-splash: rendered {}x{} ({:?}, stride {}) to {} (wait={}ms, total={}ms, put={}, blank={}, pan={})",
+        info.width,
+        info.height,
+        info.format,
+        info.stride_bytes,
+        label,
+        wait_ms,
+        start.elapsed().as_millis(),
+        rc_put,
+        rc_blank,
+        rc_pan,
+    );
+    Ok(info)
+}
+
 /// Opens `fb_path` (polling up to `wait_timeout` if it has not yet appeared),
 /// queries its `fbdev` geometry, and writes the static boot splash frame.
 ///
@@ -299,6 +412,39 @@ fn wait_open_fb(fb_path: &Path, wait_timeout: Duration) -> io::Result<std::fs::F
 pub fn open_and_draw(fb_path: &Path, wait_timeout: Duration) -> io::Result<()> {
     let _info = draw_once(fb_path, wait_timeout)?;
     Ok(())
+}
+
+/// Runs `draw` immediately and repaints once `fb_name_path` reports `vc4drmfb`.
+///
+/// Split out of [`open_and_draw_with_handoff`] for hermetic testing.
+///
+/// # Errors
+/// Returns an I/O error only if the initial `draw` fails.
+pub fn handoff_with(
+    fb_name_path: &Path,
+    poll_interval: Duration,
+    handoff_timeout: Duration,
+    mut draw: impl FnMut(Duration) -> io::Result<FramebufferInfo>,
+) -> io::Result<()> {
+    let was_vc4 = is_vc4_fb(fb_name_path);
+    let _initial = draw(DEFAULT_FB_WAIT)?;
+    if was_vc4 {
+        return Ok(());
+    }
+
+    let start = Instant::now();
+    loop {
+        if is_vc4_fb(fb_name_path) {
+            if let Err(err) = draw(Duration::from_millis(100)) {
+                eprintln!("boot-splash: vc4drmfb handoff repaint skipped: {err}");
+            }
+            return Ok(());
+        }
+        if start.elapsed() >= handoff_timeout {
+            return Ok(());
+        }
+        thread::sleep(poll_interval);
+    }
 }
 
 /// Draws immediately onto `fb_path` and repaints once `vc4drmfb` takes over.
@@ -314,25 +460,9 @@ pub fn open_and_draw_with_handoff(
     wait_timeout: Duration,
     handoff_timeout: Duration,
 ) -> io::Result<()> {
-    let was_vc4 = is_vc4_fb(fb_name_path);
-    let _initial = draw_once(fb_path, wait_timeout)?;
-    if was_vc4 {
-        return Ok(());
-    }
-
-    let start = Instant::now();
-    loop {
-        if is_vc4_fb(fb_name_path) {
-            if let Err(err) = draw_once(fb_path, Duration::from_millis(100)) {
-                eprintln!("boot-splash: vc4drmfb handoff repaint skipped: {err}");
-            }
-            return Ok(());
-        }
-        if start.elapsed() >= handoff_timeout {
-            return Ok(());
-        }
-        thread::sleep(FB_POLL_INTERVAL);
-    }
+    handoff_with(fb_name_path, FB_POLL_INTERVAL, handoff_timeout, |timeout| {
+        draw_once(fb_path, wait_timeout.min(timeout))
+    })
 }
 
 /// Returns `true` when `fb_name_path` reports `vc4drmfb`.
@@ -343,69 +473,7 @@ pub fn is_vc4_fb(fb_name_path: &Path) -> bool {
 
 fn draw_once(fb_path: &Path, wait_timeout: Duration) -> io::Result<FramebufferInfo> {
     let start = Instant::now();
-    let mut file = wait_open_fb(fb_path, wait_timeout)?;
+    let mut target = LinuxFbTarget::open(fb_path, wait_timeout)?;
     let wait_ms = start.elapsed().as_millis();
-    let fd = file.as_raw_fd();
-
-    let mut vinfo = FbVarScreeninfo::default();
-    let mut finfo = FbFixScreeninfo::default();
-
-    // SAFETY: `vinfo` and `finfo` are valid repr(C) structs for `FBIOGET_*SCREENINFO`.
-    let rc_var = unsafe { libc::ioctl(fd, FBIOGET_VSCREENINFO, &raw mut vinfo) };
-    if rc_var < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `finfo` is a valid repr(C) struct for `FBIOGET_FSCREENINFO`.
-    let rc_fix = unsafe { libc::ioctl(fd, FBIOGET_FSCREENINFO, &raw mut finfo) };
-    if rc_fix < 0 {
-        return Err(io::Error::last_os_error());
-    }
-
-    let format = match vinfo.bits_per_pixel {
-        16 => FramebufferFormat::Rgb565,
-        32 => FramebufferFormat::Xrgb8888,
-        other => {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("unsupported framebuffer bpp: {other}"),
-            ));
-        }
-    };
-
-    let info = FramebufferInfo {
-        width: vinfo.xres,
-        height: vinfo.yres,
-        stride_bytes: finfo.line_length,
-        format,
-    };
-
-    let mut buf = vec![0u8; info.required_len()];
-    render_splash(&mut buf, &info);
-    // Force fbdev modeset/commit (needed when `fbcon=map:9` detaches fbcon from fb0).
-    vinfo.activate |= FB_ACTIVATE_FORCE;
-    // SAFETY: `vinfo` is a valid repr(C) `fb_var_screeninfo` struct.
-    let rc_put = unsafe { libc::ioctl(fd, FBIOPUT_VSCREENINFO, &raw mut vinfo) };
-    // Ensure fbdev is unblanked before writing.
-    // SAFETY: `FBIOBLANK` takes an integer blanking level (`FB_BLANK_UNBLANK = 0`).
-    let rc_blank = unsafe { libc::ioctl(fd, FBIOBLANK, FB_BLANK_UNBLANK) };
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(&buf)?;
-    file.flush()?;
-    // Trigger DRM fbdev (`vc4drmfb`) dirty-fb flush / scanout immediately.
-    // SAFETY: `vinfo` is a valid repr(C) `fb_var_screeninfo` struct.
-    let rc_pan = unsafe { libc::ioctl(fd, FBIOPAN_DISPLAY, &raw mut vinfo) };
-    println!(
-        "boot-splash: rendered {}x{} ({:?}, stride {}) to {} (wait={}ms, total={}ms, put={}, blank={}, pan={})",
-        info.width,
-        info.height,
-        info.format,
-        info.stride_bytes,
-        fb_path.display(),
-        wait_ms,
-        start.elapsed().as_millis(),
-        rc_put,
-        rc_blank,
-        rc_pan,
-    );
-    Ok(info)
+    draw_to_target(&mut target, &fb_path.display().to_string(), wait_ms)
 }

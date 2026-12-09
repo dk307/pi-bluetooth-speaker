@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use screen_manager::ui::boot::{
     BootCheckId, BootCheckStatus, BootCheckUpdate, BootProbe, ProbeFn, probe_amp_with,
-    probe_bluetooth_with, probe_display, probe_dsp_with, probe_sensors_with,
+    probe_audio_manager_with, probe_bluetooth_with, probe_display, probe_dsp_with,
+    probe_sensors_with,
 };
 use speaker_bluetooth::BluetoothDevice;
 use speaker_dsp::DspDevice;
@@ -63,6 +64,21 @@ fn real_probe_bodies_run_hermetically_against_mocked_devices() {
     assert!(
         sensor_detail.contains("°C"),
         "sensor detail: {sensor_detail}"
+    );
+
+    assert_eq!(
+        &*probe_audio_manager_with(|| Ok(true)).expect("owned audio manager"),
+        "D-Bus ready"
+    );
+    assert!(
+        probe_audio_manager_with(|| Ok(false))
+            .expect_err("unowned must fail")
+            .contains("not yet registered")
+    );
+    assert!(
+        probe_audio_manager_with(|| Err("dbus down".into()))
+            .expect_err("dbus error propagates")
+            .contains("dbus down")
     );
 }
 
@@ -174,4 +190,25 @@ fn check_ids_map_to_dense_row_indexes() {
     }
     assert_eq!(BootCheckId::Display as usize, 0);
     assert_eq!(BootCheckId::Sensors as usize, 5);
+}
+
+#[test]
+fn run_cancellable_reaps_panicked_worker_on_timeout_tick() {
+    let probes: [ProbeFn; BootCheckId::ALL.len()] = std::array::from_fn(|idx| {
+        if idx == 1 {
+            Box::new(|| -> Result<Box<str>, Box<str>> { panic!("boom inside probe") }) as ProbeFn
+        } else {
+            Box::new(|| Err("pending".into())) as ProbeFn
+        }
+    });
+
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        BootProbe::from_probes(probes)
+            .with_poll_config(Duration::from_millis(5), Duration::from_secs(5))
+            .run(&mut |_| {});
+    }));
+    assert!(
+        res.is_err(),
+        "panicked probe must unwind via M-PANIC-ON-BUG"
+    );
 }

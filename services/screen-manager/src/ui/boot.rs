@@ -467,17 +467,30 @@ pub fn probe_dsp_with(device: &DspDevice) -> Result<Box<str>, Box<str>> {
     .into())
 }
 
+fn check_audio_manager_owner() -> zbus::Result<bool> {
+    let conn = zbus::blocking::Connection::system()?;
+    let dbus = zbus::blocking::fdo::DBusProxy::new(&conn)?;
+    let name: zbus::names::BusName<'_> = "org.speaker.AudioManager".try_into()?;
+    Ok(dbus.name_has_owner(name)?)
+}
+
 fn probe_audio_manager() -> Result<Box<str>, Box<str>> {
-    let conn = zbus::blocking::Connection::system().map_err(|e| e.to_string().into_boxed_str())?;
-    let dbus =
-        zbus::blocking::fdo::DBusProxy::new(&conn).map_err(|e| e.to_string().into_boxed_str())?;
-    let name: zbus::names::BusName<'_> = "org.speaker.AudioManager"
-        .try_into()
-        .map_err(|e: zbus::names::Error| e.to_string().into_boxed_str())?;
-    let owned = dbus
-        .name_has_owner(name)
-        .map_err(|e| e.to_string().into_boxed_str())?;
-    if !owned {
+    probe_audio_manager_with(|| {
+        check_audio_manager_owner().map_err(|e| e.to_string().into_boxed_str())
+    })
+}
+
+/// Formats the `AudioManager` boot-check detail from an ownership check.
+///
+/// Split out of [`probe_audio_manager`] for hermetic integration testing.
+///
+/// # Errors
+///
+/// Returns an error when the D-Bus query fails or the name is not owned.
+pub fn probe_audio_manager_with(
+    check_owner: impl FnOnce() -> Result<bool, Box<str>>,
+) -> Result<Box<str>, Box<str>> {
+    if !check_owner()? {
         return Err("D-Bus service not yet registered".into());
     }
     Ok("D-Bus ready".into())
