@@ -202,6 +202,7 @@ impl BootProbe {
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
+                    reap_finished_panics(&mut handles);
                     if let Some(next_id) = next_pending(settled, &mut waiting_cursor) {
                         let progress = settled_count as f32 / total_f32;
                         tracing::debug!(
@@ -347,8 +348,13 @@ fn spawn_probe_workers(
         let handle = std::thread::Builder::new()
             .name(format!("boot-probe-{}", id.index()))
             .spawn(move || {
+                let mut last_err: Box<str> = Box::from("cancelled before probe");
                 loop {
-                    let last_err = match probe() {
+                    if stop_check.load(Ordering::Relaxed) || start.elapsed() >= timeout {
+                        let _ = tx_check.send((id, Err(last_err)));
+                        return;
+                    }
+                    last_err = match probe() {
                         Ok(detail) => {
                             let _ = tx_check.send((id, Ok(detail)));
                             return;

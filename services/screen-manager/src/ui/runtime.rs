@@ -175,6 +175,7 @@ impl BootDrain {
         let mut all_passed = self.all_passed;
         self.checks_done |= daemon::drain_boot_updates(
             &mut |line, progress| {
+                assert!(progress.is_finite(), "boot progress must be finite");
                 if !line.running && !line.ok {
                     all_passed = false;
                 }

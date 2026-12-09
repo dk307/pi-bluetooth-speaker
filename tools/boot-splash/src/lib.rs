@@ -98,6 +98,10 @@ pub const fn pack_xrgb8888(r: u8, g: u8, b: u8) -> [u8; 4] {
 /// `320×320` emblem placement so the handoff to `screen-manager` is seamless.
 /// Does nothing if `buf` is smaller than `info.required_len()`.
 pub fn render_splash(buf: &mut [u8], info: &FramebufferInfo) {
+    // Vertical space reserved at the bottom of `SplashContent` for the progress
+    // bar (6 px), spacing (14 px), status row (~36 px), and padding delta.
+    const SPLASH_FOOTER_RESERVED_PX: i32 = 74;
+
     let needed = info.required_len();
     let min_stride = info.width as usize * info.format.bytes_per_pixel();
     if buf.len() < needed
@@ -144,7 +148,7 @@ pub fn render_splash(buf: &mut [u8], info: &FramebufferInfo) {
 
     // Match SplashContent vertical centering above the bottom progress + status area.
     let origin_x = (fb_w - dim) / 2;
-    let origin_y = ((fb_h - 74 - dim) / 2).max(0);
+    let origin_y = ((fb_h - SPLASH_FOOTER_RESERVED_PX - dim) / 2).max(0);
     blit_emblem(buf, info, fb_w, fb_h, origin_x, origin_y);
 }
 
