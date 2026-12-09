@@ -2027,8 +2027,18 @@ fn parse_sdp_service_search_attr_rsp_params(params: &[u8]) -> Result<(&[u8], &[u
     Ok((attr_bytes, &cont_bytes[..usize::from(cont_len)]))
 }
 
+#[cfg(feature = "test-util")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum SdpElement<'a> {
+pub enum SdpElement<'a> {
+    Uint(u64),
+    Uuid16(u16),
+    Sequence(&'a [u8]),
+    Other,
+}
+
+#[cfg(not(feature = "test-util"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SdpElement<'a> {
     Uint(u64),
     Uuid16(u16),
     Sequence(&'a [u8]),
@@ -2097,6 +2107,15 @@ fn read_sdp_element(input: &[u8]) -> Result<(SdpElement<'_>, &[u8]), BipError> {
     };
 
     Ok((elem, rest))
+}
+
+#[cfg(feature = "test-util")]
+/// Test-only seam exposing [`read_sdp_element`] to integration tests.
+///
+/// # Errors
+/// Returns [`BipError`] when the bytes are truncated or malformed.
+pub fn test_read_sdp_element(input: &[u8]) -> Result<(SdpElement<'_>, &[u8]), BipError> {
+    read_sdp_element(input)
 }
 
 fn parse_avrcp_obex_l2cap_psm_from_attr_lists(

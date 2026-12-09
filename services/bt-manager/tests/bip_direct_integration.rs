@@ -2080,3 +2080,111 @@ async fn sdp_query_rejects_malformed_and_error_responses() -> Result<(), String>
     assert!(err.to_string().contains("truncated"));
     Ok(())
 }
+
+#[test]
+fn sdp_element_reads_uint_size_encodings() {
+    use bt_manager::bip_direct::SdpElement;
+    let read = bt_manager::bip_direct::test_read_sdp_element;
+    // size_idx 0 with a non-nil type carries one payload byte.
+    let (elem, rest) = read(&[0x08, 0x2A]).expect("uint8");
+    assert_eq!(elem, SdpElement::Uint(42));
+    assert!(rest.is_empty());
+    // size_idx 1/2/3/4 fixed widths fold big-endian into the u64 value.
+    let (elem, _) = read(&[0x09, 0x12, 0x34]).expect("uint16");
+    assert_eq!(elem, SdpElement::Uint(0x1234));
+    let (elem, _) = read(&[0x0A, 0x00, 0x00, 0x00, 0x2A]).expect("uint32");
+    assert_eq!(elem, SdpElement::Uint(42));
+    let (elem, _) = read(&[0x0B, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]).expect("uint64");
+    assert_eq!(elem, SdpElement::Uint(0x0102_0304_0506_0708));
+    let mut uint128 = vec![0x0C];
+    uint128.extend_from_slice(&[0u8; 15]);
+    uint128.push(0x2A);
+    let (elem, _) = read(&uint128).expect("uint128");
+    assert_eq!(elem, SdpElement::Uint(42));
+    // size_idx 5/6/7 length-prefixed widths.
+    let (elem, _) = read(&[0x0D, 0x03, 0x01, 0x02, 0x03]).expect("uint size5");
+    assert_eq!(elem, SdpElement::Uint(0x010203));
+    let (elem, _) = read(&[0x0E, 0x00, 0x02, 0x12, 0x34]).expect("uint size6");
+    assert_eq!(elem, SdpElement::Uint(0x1234));
+    let (elem, _) = read(&[0x0F, 0x00, 0x00, 0x00, 0x02, 0x12, 0x34]).expect("uint size7");
+    assert_eq!(elem, SdpElement::Uint(0x1234));
+}
+
+#[test]
+fn sdp_element_reads_uuid_and_sequence_encodings() {
+    use bt_manager::bip_direct::SdpElement;
+    let read = bt_manager::bip_direct::test_read_sdp_element;
+    let (elem, _) = read(&[0x19, 0x11, 0x03]).expect("uuid16 fixed");
+    assert_eq!(elem, SdpElement::Uuid16(0x1103));
+    let (elem, _) = read(&[0x1D, 0x02, 0x11, 0x03]).expect("uuid16 len-prefixed");
+    assert_eq!(elem, SdpElement::Uuid16(0x1103));
+    // A UUID element whose payload is not two bytes falls through to Other.
+    let (elem, _) = read(&[0x1A, 0x00, 0x00, 0x11, 0x03]).expect("uuid32");
+    assert_eq!(elem, SdpElement::Other);
+    // Sequence (type 6) and Alternative (type 7) keep their payload bytes.
+    let (elem, _) = read(&[0x35, 0x03, 0x01, 0x02, 0x03]).expect("sequence");
+    assert_eq!(elem, SdpElement::Sequence(&[0x01, 0x02, 0x03]));
+    let (elem, _) = read(&[0x3D, 0x01, 0xAA]).expect("alternative");
+    assert_eq!(elem, SdpElement::Sequence(&[0xAA]));
+    let (elem, _) = read(&[0x36, 0x00, 0x00]).expect("empty sequence size6");
+    assert_eq!(elem, SdpElement::Sequence(&[]));
+    let (elem, _) = read(&[0x37, 0x00, 0x00, 0x00, 0x01, 0xBB]).expect("sequence size7");
+    assert_eq!(elem, SdpElement::Sequence(&[0xBB]));
+}
+
+#[test]
+fn sdp_element_classifies_other_types() {
+    use bt_manager::bip_direct::SdpElement;
+    let read = bt_manager::bip_direct::test_read_sdp_element;
+    // Nil (type 0, size_idx 0) consumes no payload.
+    let (elem, rest) = read(&[0x00, 0xAA]).expect("nil");
+    assert_eq!(elem, SdpElement::Other);
+    assert_eq!(rest, &[0xAA]);
+    // Boolean (type 5, size_idx 0) consumes one payload byte.
+    let (elem, rest) = read(&[0x28, 0x01, 0xAA]).expect("bool");
+    assert_eq!(elem, SdpElement::Other);
+    assert_eq!(rest, &[0xAA]);
+    // Text (type 4) is skipped by its declared length.
+    let (elem, rest) = read(&[0x21, 0x41, 0x42, 0xAA]).expect("text");
+    assert_eq!(elem, SdpElement::Other);
+    assert_eq!(rest, &[0xAA]);
+}
+
+#[test]
+fn sdp_element_chains_rest_between_elements() {
+    use bt_manager::bip_direct::SdpElement;
+    let read = bt_manager::bip_direct::test_read_sdp_element;
+    let (elem, rest) = read(&[0x09, 0x12, 0x34, 0x19, 0x11, 0x03]).expect("first");
+    assert_eq!(elem, SdpElement::Uint(0x1234));
+    let (elem, rest) = read(rest).expect("second");
+    assert_eq!(elem, SdpElement::Uuid16(0x1103));
+    assert!(rest.is_empty());
+}
+
+#[test]
+fn sdp_element_rejects_truncated_inputs() {
+    let read = bt_manager::bip_direct::test_read_sdp_element;
+    let cases: &[(&[u8], &str)] = &[
+        (&[], "unexpected EOF in SDP DataElement"),
+        (&[0x0D], "truncated SDP 1-byte length"),
+        (&[0x0E, 0x01], "truncated SDP 2-byte length"),
+        (&[0x0F, 0x01, 0x02], "truncated SDP 4-byte length"),
+        (&[0x09, 0x12], "truncated SDP element payload"),
+        (&[0x0D, 0x05, 0x01], "truncated SDP element payload"),
+        (
+            &[0x0F, 0xFF, 0xFF, 0xFF, 0xFF],
+            "truncated SDP element payload",
+        ),
+    ];
+    for &(input, expected) in cases {
+        let err = read(input).expect_err("truncated input must fail");
+        assert!(
+            err.is_sdp_lookup(),
+            "expected SDP lookup error for {input:?}"
+        );
+        assert!(
+            err.to_string().contains(expected),
+            "expected '{expected}' in '{err}' for {input:?}"
+        );
+    }
+}
