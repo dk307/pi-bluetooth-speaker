@@ -139,7 +139,7 @@ This performs an automated 40-point check across:
   [ALSA Loopback Card 0: plug -> hw:Loopback,0,0 (pcm_notify=1, 44.1-192 kHz)]
          │  (audio-manager rate_watch pushes samplerate/chunksize via SetConfigJson)
          ▼
-  [camilladsp.service (v5.0.0-beta.2, -w, Port 1234)]
+  [camilladsp.service (v5.0.0-beta.3, -w, Port 1234)]
      └── Vanilla Stereo Passthrough (stop_on_rate_change + stop_on_inactive)
          │  (audio-manager dsp_watch via SubscribeState -> MA12070P PLL-gated unmute)
          ▼

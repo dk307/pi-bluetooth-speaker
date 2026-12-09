@@ -30,7 +30,7 @@ Repository: [https://github.com/dk307/pi-bluetooth-speaker](https://github.com/d
   [ALSA Loopback Card 0: plug -> hw:Loopback,0,0 (pcm_notify=1, 44.1-192 kHz)]
          │  (audio-manager rate_watch pushes samplerate/chunksize via SetConfigJson)
          ▼
-  [camilladsp.service (v5.0.0-beta.2, -w, Port 1234)]
+  [camilladsp.service (v5.0.0-beta.3, -w, Port 1234)]
      └── Vanilla Stereo Passthrough (stop_on_rate_change + stop_on_inactive)
          │  (audio-manager dsp_watch via SubscribeState -> MA12070P PLL-gated unmute)
          ▼
@@ -84,7 +84,7 @@ pi-bluetooth-speaker/
 ├── scripts/                  # Cross-compilation & deployment helpers for Raspberry Pi 4
 │   ├── build_bluealsa_pi.sh  # Build private A72-tuned BlueALSA v5.0.0 stack
 │   ├── build_bluez_pi.sh     # Build patched BlueZ 5.88
-│   ├── build_camilladsp_pi.sh# Build CamillaDSP 5.0.0-beta.2
+│   ├── build_camilladsp_pi.sh# Build CamillaDSP 5.0.0-beta.3
 │   ├── build_mesa_vc4_pi.sh  # Build LLVM-free vc4+v3d Mesa for VideoCore VI Skia OpenGL
 │   ├── build_mpd_pi.sh       # Cross-compile MPD v0.25 with Cortex-A72 tuning
 │   ├── deploy_binaries.sh    # Deploy release binaries to Pi /usr/local/bin with sha256 check

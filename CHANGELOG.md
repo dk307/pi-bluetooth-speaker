@@ -7,6 +7,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- *(dsp)* upgrade to CamillaDSP 5.0.0-beta.3 (schema `deny_unknown_fields` command migration, wire-format guard test, rate-adjust 2 s default) and add the reusable upgrade playbook
+
+### Other
+
+- add `docs/camilladsp_upgrade_plan.md` upgrade playbook with the full beta.3 per-change audit
+
 ## [2.4.0](https://github.com/dk307/pi-bluetooth-speaker/compare/v2.3.0...v2.4.0) - 2026-11-27
 
 ### Added

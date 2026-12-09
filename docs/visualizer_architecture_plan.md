@@ -7,7 +7,7 @@
 
 ## 1. Scope & Architecture Overview
 
-Implements the full-screen (`800×480`) real-time audio visualizer in `speaker-dsp` and `screen-manager` driven by CamillaDSP 5.0.0-beta.2 native `SubscribeSpectrum` WebSocket streaming:
+Implements the full-screen (`800×480`) real-time audio visualizer in `speaker-dsp` and `screen-manager` driven by CamillaDSP 5.0.0-beta.3 native `SubscribeSpectrum` WebSocket streaming:
 
 - **Two Full-Screen Visualizer Modes** (extensible `VisualizerMode` enum):
   1. **Radial FFT (`RadialFft`)** — 48-bar bilateral radial FFT around central circular album cover art (`r_inner = 116 px`, `max_bar_len = 108 px`, `r_outer = 224 px`), rendered via a precomputed-LUT `228×228` ping-pong `SharedPixelBuffer` upscaled `2×` by the GPU sampler.
