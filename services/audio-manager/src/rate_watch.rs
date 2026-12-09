@@ -475,31 +475,146 @@ fn open_loopback_ctl(subdevices: &[u32]) -> Option<Ctl> {
     Some(ctl)
 }
 
+/// Outcome of one `hw:Loopback` ALSA ctl wait.
+///
+/// Exposed publicly only under the `test-util` feature so integration tests
+/// can drive [`poll_loopback_step`] with a scripted wait.
+#[cfg(feature = "test-util")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopbackWaitOutcome {
+    /// Kernel event fired; pending events were drained.
+    Event,
+    /// Wait timed out with no event.
+    Timeout,
+    /// Wait failed; the ctl handle must be reopened.
+    Failed,
+}
+
+/// Outcome of one `hw:Loopback` ALSA ctl wait (production-internal).
+#[cfg(not(feature = "test-util"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoopbackWaitOutcome {
+    /// Kernel event fired; pending events were drained.
+    Event,
+    /// Wait timed out with no event.
+    Timeout,
+    /// Wait failed; the ctl handle must be reopened.
+    Failed,
+}
+
+/// Whether [`poll_loopback_step`] should continue polling or stop.
+///
+/// Exposed publicly only under the `test-util` feature.
+#[cfg(feature = "test-util")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopbackPollOutcome {
+    /// Keep polling; the bool is the next iteration's `from_event` flag.
+    Continue(bool),
+    /// Stop polling (send failed or wait failed); the caller reopens the ctl.
+    Stop,
+}
+
+/// Whether [`poll_loopback_step`] should continue polling or stop
+/// (production-internal).
+#[cfg(not(feature = "test-util"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoopbackPollOutcome {
+    /// Keep polling; the bool is the next iteration's `from_event` flag.
+    Continue(bool),
+    /// Stop polling (send failed or wait failed); the caller reopens the ctl.
+    Stop,
+}
+
+/// One sans-I/O poll iteration over the loopback subdevices.
+///
+/// Reads every subdevice through `read_state`, forwards changed states (or
+/// every state while `from_event` is set) through `send`, recording a state
+/// in `prev` only after a successful send, then waits via `wait` for the
+/// next iteration's `from_event` flag. A failed send or a failed wait stops
+/// the loop so the caller can reopen the ctl handle.
+///
+/// Exposed only under the `test-util` feature for integration tests.
+#[cfg(feature = "test-util")]
+pub fn poll_loopback_step<R, S, W>(
+    subdevices: &[u32],
+    prev: &mut HashMap<u32, LoopbackState>,
+    from_event: bool,
+    read_state: &mut R,
+    send: &mut S,
+    wait: &mut W,
+) -> LoopbackPollOutcome
+where
+    R: FnMut(u32) -> Option<LoopbackState>,
+    S: FnMut(u32, LoopbackState, bool) -> bool,
+    W: FnMut() -> LoopbackWaitOutcome,
+{
+    poll_loopback_step_impl(subdevices, prev, from_event, read_state, send, wait)
+}
+
+/// Production-internal alias for [`poll_loopback_step_impl`].
+#[cfg(not(feature = "test-util"))]
+pub(crate) use poll_loopback_step_impl as poll_loopback_step;
+
+fn poll_loopback_step_impl<R, S, W>(
+    subdevices: &[u32],
+    prev: &mut HashMap<u32, LoopbackState>,
+    from_event: bool,
+    read_state: &mut R,
+    send: &mut S,
+    wait: &mut W,
+) -> LoopbackPollOutcome
+where
+    R: FnMut(u32) -> Option<LoopbackState>,
+    S: FnMut(u32, LoopbackState, bool) -> bool,
+    W: FnMut() -> LoopbackWaitOutcome,
+{
+    for &sub in subdevices {
+        if let Some(state) = read_state(sub)
+            && (prev.get(&sub) != Some(&state) || from_event)
+        {
+            if !send(sub, state, from_event) {
+                return LoopbackPollOutcome::Stop;
+            }
+            prev.insert(sub, state);
+        }
+    }
+    match wait() {
+        LoopbackWaitOutcome::Event => LoopbackPollOutcome::Continue(true),
+        LoopbackWaitOutcome::Timeout => LoopbackPollOutcome::Continue(false),
+        LoopbackWaitOutcome::Failed => LoopbackPollOutcome::Stop,
+    }
+}
+
 fn poll_loopback_ctl(ctl: &Ctl, subdevices: &[u32], tx: &mpsc::Sender<(u32, LoopbackState, bool)>) {
     let mut prev: HashMap<u32, LoopbackState> = HashMap::with_capacity(subdevices.len());
     let mut from_event = false;
-    while !tx.is_closed() {
-        for &sub in subdevices {
-            if let Some(state) = read_loopback_state(ctl, sub)
-                && (prev.get(&sub) != Some(&state) || from_event)
-            {
-                if tx.blocking_send((sub, state, from_event)).is_err() {
-                    return;
-                }
-                prev.insert(sub, state);
-            }
+    let mut read_state = |sub: u32| read_loopback_state(ctl, sub);
+    let mut send = |sub: u32, state: LoopbackState, from_event: bool| {
+        tx.blocking_send((sub, state, from_event)).is_ok()
+    };
+    let mut wait = || match ctl.wait(Some(500)) {
+        Ok(true) => {
+            while let Ok(Some(_)) = ctl.read() {}
+            LoopbackWaitOutcome::Event
         }
-        from_event = match ctl.wait(Some(500)) {
-            Ok(true) => {
-                while let Ok(Some(_)) = ctl.read() {}
-                true
-            }
-            Ok(false) => false,
-            Err(e) => {
-                warn!(error = %e, "hw:Loopback ALSA ctl wait failed; reopening");
-                return;
-            }
-        };
+        Ok(false) => LoopbackWaitOutcome::Timeout,
+        Err(e) => {
+            warn!(error = %e, "hw:Loopback ALSA ctl wait failed; reopening");
+            LoopbackWaitOutcome::Failed
+        }
+    };
+    while !tx.is_closed() {
+        match poll_loopback_step(
+            subdevices,
+            &mut prev,
+            from_event,
+            &mut read_state,
+            &mut send,
+            &mut wait,
+        ) {
+            LoopbackPollOutcome::Continue(next_from_event) => from_event = next_from_event,
+            LoopbackPollOutcome::Stop => return,
+        }
     }
 }
 
@@ -527,22 +642,48 @@ fn enable_pcm_notify(ctl: &Ctl, subdevice: u32) {
     }
 }
 
+/// Converts raw `PCM Slave Active` / `PCM Slave Rate` element readings into a
+/// [`LoopbackState`].
+///
+/// A missing boolean defaults to inactive; a missing or negative rate defaults
+/// to `0` Hz (every non-negative `i32` fits in `u32`).
+///
+/// Exposed only under the `test-util` feature for integration tests.
+#[cfg(feature = "test-util")]
+pub fn loopback_state_from_values(active: Option<bool>, rate_raw: Option<i32>) -> LoopbackState {
+    loopback_state_from_values_impl(active, rate_raw)
+}
+
+/// Production-internal alias for [`loopback_state_from_values_impl`].
+#[cfg(not(feature = "test-util"))]
+pub(crate) use loopback_state_from_values_impl as loopback_state_from_values;
+
+fn loopback_state_from_values_impl(active: Option<bool>, rate_raw: Option<i32>) -> LoopbackState {
+    LoopbackState {
+        active: active.unwrap_or(false),
+        rate_hz: rate_raw.and_then(|v| u32::try_from(v).ok()).unwrap_or(0),
+    }
+}
+
+fn read_pcm_elem_value(
+    ctl: &Ctl,
+    name: &str,
+    subdevice: u32,
+    elem_type: ElemType,
+) -> Option<ElemValue> {
+    let id = make_pcm_elem_id(name, subdevice)?;
+    let mut val = ElemValue::new(elem_type).ok()?;
+    val.set_id(&id);
+    ctl.elem_read(&mut val).ok()?;
+    Some(val)
+}
+
 fn read_loopback_state(ctl: &Ctl, subdevice: u32) -> Option<LoopbackState> {
-    let active_id = make_pcm_elem_id("PCM Slave Active", subdevice)?;
-    let rate_id = make_pcm_elem_id("PCM Slave Rate", subdevice)?;
+    let active_val = read_pcm_elem_value(ctl, "PCM Slave Active", subdevice, ElemType::Boolean)?;
+    let rate_val = read_pcm_elem_value(ctl, "PCM Slave Rate", subdevice, ElemType::Integer)?;
 
-    let mut active_val = ElemValue::new(ElemType::Boolean).ok()?;
-    active_val.set_id(&active_id);
-    ctl.elem_read(&mut active_val).ok()?;
-    let active = active_val.get_boolean(0).unwrap_or(false);
-
-    let mut rate_val = ElemValue::new(ElemType::Integer).ok()?;
-    rate_val.set_id(&rate_id);
-    ctl.elem_read(&mut rate_val).ok()?;
-    let rate_hz = rate_val
-        .get_integer(0)
-        .and_then(|v| u32::try_from(v).ok())
-        .unwrap_or(0);
-
-    Some(LoopbackState { active, rate_hz })
+    Some(loopback_state_from_values(
+        active_val.get_boolean(0),
+        rate_val.get_integer(0),
+    ))
 }

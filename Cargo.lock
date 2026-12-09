@@ -370,6 +370,7 @@ dependencies = [
  "alsa",
  "anyhow",
  "async-trait",
+ "audio-manager",
  "camilladsp-schema",
  "config",
  "ctrlc",
