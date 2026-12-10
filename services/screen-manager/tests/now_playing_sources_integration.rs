@@ -394,3 +394,69 @@ fn mpd_stream_reconciles_station_name_icy_title_probed_codec_and_cover_changes()
     join_worker(src_handle, "audio-sources");
     join_worker(mpd_handle, "mpd-monitor");
 }
+
+#[test]
+fn usb_audio_snapshot_and_shell_state_transitions() {
+    let disc = NowPlayingSnapshot::from_usb_audio("disconnected", 0, 24);
+    assert_eq!(disc.source, MediaSourceKind::UsbAudio);
+    assert_eq!(disc.title.as_ref(), "Connect USB-C Audio Source");
+    assert!(!disc.is_playing);
+    assert_eq!(disc.position_ms, screen_manager::ui::UNKNOWN_TIMELINE_MS);
+    assert_eq!(disc.duration_ms, screen_manager::ui::UNKNOWN_TIMELINE_MS);
+    assert!(disc.stream_info.is_none());
+    assert!(!disc.capabilities.can_play_pause);
+
+    let conn = NowPlayingSnapshot::from_usb_audio("connected", 0, 24);
+    assert_eq!(conn.title.as_ref(), "USB Audio Connected — Ready");
+    assert!(!conn.is_playing);
+    assert!(conn.stream_info.is_none());
+
+    let stream = NowPlayingSnapshot::from_usb_audio("streaming", 192_000, 24);
+    assert_eq!(stream.title.as_ref(), "USB Audio Active");
+    assert!(stream.is_playing);
+    let info = stream.stream_info.as_ref().expect("stream metadata");
+    assert_eq!(info.codec.as_ref(), "USB PCM");
+    assert_eq!(info.sample_rate.as_ref(), "192 kHz");
+    assert_eq!(info.bit_depth.as_ref(), "24-bit");
+    assert_eq!(info.format.as_ref(), "192 kHz • 24-bit • Stereo");
+
+    let (shell, _fb) = make_shell();
+    shell.set_source_has_cover_art(&MediaSourceKind::Bluetooth, true);
+    shell.apply_audio_sources(&AudioSourcesState {
+        active_source: Some(Box::from(screen_manager::ui::SOURCE_ID_USB)),
+        pinned_source: None,
+        sources: vec![AudioSourceEntry {
+            id: Box::from(screen_manager::ui::SOURCE_ID_USB),
+            display_name: Box::from("USB Audio"),
+            state: Box::from("streaming"),
+            sample_rate_hz: 192_000,
+            is_active: true,
+        }],
+    });
+    assert_eq!(
+        shell.window().get_active_source_id().as_str(),
+        screen_manager::ui::SOURCE_ID_USB
+    );
+    assert!(!shell.window().get_has_cover_art());
+    assert_eq!(shell.window().get_stream_codec().as_str(), "USB PCM");
+    assert_eq!(shell.window().get_stream_sample_rate().as_str(), "192 kHz");
+    assert!(!shell.window().get_can_play_pause());
+
+    // Live transition back to connected clears stream_info immediately.
+    shell.apply_audio_sources(&AudioSourcesState {
+        active_source: Some(Box::from(screen_manager::ui::SOURCE_ID_USB)),
+        pinned_source: None,
+        sources: vec![AudioSourceEntry {
+            id: Box::from(screen_manager::ui::SOURCE_ID_USB),
+            display_name: Box::from("USB Audio"),
+            state: Box::from("connected"),
+            sample_rate_hz: 0,
+            is_active: true,
+        }],
+    });
+    assert_eq!(
+        shell.window().get_track_title().as_str(),
+        "USB Audio Connected — Ready"
+    );
+    assert_eq!(shell.window().get_stream_codec().as_str(), "");
+}

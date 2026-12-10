@@ -25,6 +25,7 @@ use crate::sources::dbus_sources::{
 };
 use crate::sources::registry::{AutoSwitchPolicy, ControlSpec, SourceId, SourceRegistry};
 use crate::sources::state_file::{PersistedSourceState, SourceStateFile};
+use crate::sources::uac2_watch::{SourceConnection, SourceWatchEvent, spawn_uac2_watcher};
 
 /// Configuration for [`SourceManager`].
 #[derive(Debug, Clone)]
@@ -107,7 +108,8 @@ impl SourceManager {
         &self.arbiter
     }
 
-    /// Runs the production multi-source manager using the `hw:Loopback` ALSA ctl watcher.
+    /// Runs the production multi-source manager using the `hw:Loopback` ALSA ctl
+    /// watcher and any configured `AlsaDirect` (UAC2) watchers.
     ///
     /// `system_conn` is the system-bus connection used to follow `bt-manager`'s
     /// Status-gated `ActiveDevice`; when `None` (e.g. host tests) the Bluetooth
@@ -127,6 +129,8 @@ impl SourceManager {
         if let Some(conn) = system_conn {
             tokio::spawn(run_bt_active_device_watcher(conn, cmd_tx.clone()));
         }
+
+        let (evt_tx, evt_rx) = mpsc::channel::<(SourceId, SourceWatchEvent, bool)>(64);
         let subdevices: Vec<u32> = self
             .arbiter
             .registry()
@@ -134,24 +138,107 @@ impl SourceManager {
             .into_iter()
             .map(|(sub, _)| sub)
             .collect();
-        let (rx, ctl_handle) = spawn_subdevice_watcher(subdevices);
-        self.run(cmd_rx, rx).await;
+        let (loop_rx, ctl_handle) = spawn_subdevice_watcher(subdevices);
+        let registry_clone = self.arbiter.registry().clone();
+        let loop_fwd_tx = evt_tx.clone();
+        let loop_fwd_handle = tokio::spawn(async move {
+            let mut rx = loop_rx;
+            while let Some((subdevice, state, from_event)) = rx.recv().await {
+                let Some(source_id) = registry_clone.by_loopback_subdevice(subdevice).cloned()
+                else {
+                    continue;
+                };
+                let evt = SourceWatchEvent {
+                    connection: SourceConnection::AlwaysAvailable,
+                    streaming: state.active,
+                    rate_hz: state.rate_hz,
+                    capture_device: None,
+                };
+                if loop_fwd_tx
+                    .send((source_id, evt, from_event))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let mut uac2_handles = Vec::new();
+        for (capture_dev, source_id) in self.arbiter.registry().alsa_direct_sources() {
+            uac2_handles.push(spawn_uac2_watcher(source_id, capture_dev, evt_tx.clone()));
+        }
+        drop(evt_tx);
+
+        self.run_with_events(cmd_rx, evt_rx).await;
+
+        loop_fwd_handle.abort();
+        let _ = loop_fwd_handle.await;
         if let Err(join_err) = ctl_handle.await
             && join_err.is_panic()
         {
             std::panic::resume_unwind(join_err.into_panic());
+        }
+        for handle in uac2_handles {
+            if let Err(join_err) = handle.await
+                && join_err.is_panic()
+            {
+                std::panic::resume_unwind(join_err.into_panic());
+            }
         }
     }
 
     /// Runs the source-manager event loop from injected command and loopback event receivers.
     pub async fn run(
         &mut self,
-        mut cmd_rx: mpsc::Receiver<SourceCommand>,
+        cmd_rx: mpsc::Receiver<SourceCommand>,
         mut loopback_rx: mpsc::Receiver<(u32, LoopbackState, bool)>,
     ) {
         let expected_loopbacks = self.arbiter.registry().loopback_subdevices().len();
-        let mut seeded = expected_loopbacks == 0;
-        let mut pending_seed: Vec<(SourceId, bool, u32)> = Vec::new();
+        let registry = self.arbiter.registry().clone();
+        let (evt_tx, evt_rx) = mpsc::channel(64);
+        let fwd = tokio::spawn(async move {
+            while let Some((subdevice, state, from_event)) = loopback_rx.recv().await {
+                let Some(source_id) = registry.by_loopback_subdevice(subdevice).cloned() else {
+                    continue;
+                };
+                let evt = SourceWatchEvent {
+                    connection: SourceConnection::AlwaysAvailable,
+                    streaming: state.active,
+                    rate_hz: state.rate_hz,
+                    capture_device: None,
+                };
+                if evt_tx.send((source_id, evt, from_event)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        self.run_with_events_expected(cmd_rx, evt_rx, expected_loopbacks)
+            .await;
+        fwd.abort();
+        let _ = fwd.await;
+    }
+
+    /// Runs the source-manager event loop from injected command and unified source-watch receivers.
+    pub async fn run_with_events(
+        &mut self,
+        cmd_rx: mpsc::Receiver<SourceCommand>,
+        event_rx: mpsc::Receiver<(SourceId, SourceWatchEvent, bool)>,
+    ) {
+        let expected_watchers = self.arbiter.registry().loopback_subdevices().len()
+            + self.arbiter.registry().alsa_direct_sources().len();
+        self.run_with_events_expected(cmd_rx, event_rx, expected_watchers)
+            .await;
+    }
+
+    async fn run_with_events_expected(
+        &mut self,
+        mut cmd_rx: mpsc::Receiver<SourceCommand>,
+        mut event_rx: mpsc::Receiver<(SourceId, SourceWatchEvent, bool)>,
+        expected_watchers: usize,
+    ) {
+        let mut seeded = expected_watchers == 0;
+        let mut pending_seed: Vec<(SourceId, SourceWatchEvent)> = Vec::new();
         let seed_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
 
         if let Some((conn, emitter)) = self.dbus.as_ref() {
@@ -184,34 +271,31 @@ impl SourceManager {
                         let _ = reply.send(res);
                     }
                 }
-                maybe_evt = loopback_rx.recv() => {
-                    let Some((subdevice, state, from_event)) = maybe_evt else {
-                        debug!("Loopback watcher channel closed; exiting");
+                maybe_evt = event_rx.recv() => {
+                    let Some((source_id, evt, from_event)) = maybe_evt else {
+                        debug!("Source watcher channel closed; exiting");
                         break;
                     };
-                    let Some(source_id) = self.arbiter.registry().by_loopback_subdevice(subdevice).cloned() else {
-                        continue;
-                    };
                     if !seeded {
-                        pending_seed.retain(|(id, _, _)| id != &source_id);
-                        pending_seed.push((source_id, state.active, state.rate_hz));
-                        if pending_seed.len() >= expected_loopbacks {
-                            let outcome = self.arbiter.seed(pending_seed.drain(..));
+                        pending_seed.retain(|(id, _)| id != &source_id);
+                        pending_seed.push((source_id, evt));
+                        if pending_seed.len() >= expected_watchers {
+                            let outcome = self.arbiter.seed_events(pending_seed.drain(..));
                             seeded = true;
                             self.apply_outcome(outcome, from_event).await;
                         }
                     } else {
-                        let outcome = self.arbiter.on_activity(&source_id, state.active, state.rate_hz);
+                        let outcome = self.arbiter.on_watch_event(&source_id, evt);
                         self.apply_outcome(outcome, from_event).await;
                     }
                 }
                 () = tokio::time::sleep_until(seed_deadline), if !seeded => {
                     warn!(
                         observed = pending_seed.len(),
-                        expected = expected_loopbacks,
-                        "Seed deadline elapsed before all loopback subdevices reported; seeding with observed state"
+                        expected = expected_watchers,
+                        "Seed deadline elapsed before all source watchers reported; seeding with observed state"
                     );
-                    let outcome = self.arbiter.seed(pending_seed.drain(..));
+                    let outcome = self.arbiter.seed_events(pending_seed.drain(..));
                     seeded = true;
                     self.apply_outcome(outcome, false).await;
                 }

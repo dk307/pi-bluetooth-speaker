@@ -243,17 +243,21 @@ async fn run_live_audio_sources(
             }
         };
 
-        let proxy = match tokio::time::timeout(
-            DBUS_CALL_TIMEOUT,
-            Proxy::new(
-                &conn,
-                AUDIO_MANAGER_DEST,
-                AUDIO_SOURCES_PATH,
-                AUDIO_SOURCES_IFACE,
-            ),
-        )
-        .await
+        let proxy_builder = match zbus::proxy::Builder::<zbus::Proxy<'_>>::new(&conn)
+            .destination(AUDIO_MANAGER_DEST)
+            .and_then(|b| b.path(AUDIO_SOURCES_PATH))
+            .and_then(|b| b.interface(AUDIO_SOURCES_IFACE))
         {
+            Ok(b) => b.cache_properties(zbus::proxy::CacheProperties::No),
+            Err(e) => {
+                tracing::warn!(error = %e, "Invalid AudioSources1 proxy target");
+                sleep_interruptible(backoff, running);
+                backoff = (backoff * 2).min(Duration::from_secs(60));
+                continue;
+            }
+        };
+
+        let proxy = match tokio::time::timeout(DBUS_CALL_TIMEOUT, proxy_builder.build()).await {
             Ok(Ok(p)) => p,
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "Failed to build AudioSources1 proxy");
@@ -270,24 +274,30 @@ async fn run_live_audio_sources(
         };
 
         let mut snapshot_dirty = false;
-        let mut has_initial_snapshot =
-            match tokio::time::timeout(DBUS_CALL_TIMEOUT, read_sources_snapshot(&proxy)).await {
-                Ok(Ok(initial)) => {
-                    publish_audio_sources(shared, initial);
-                    backoff = Duration::from_secs(1);
-                    true
-                }
-                Ok(Err(e)) => {
-                    tracing::warn!(error = %e, "Initial AudioSources1 snapshot failed; will retry");
-                    snapshot_dirty = true;
-                    false
-                }
-                Err(_) => {
-                    tracing::warn!("Initial AudioSources1 snapshot timed out; will retry");
-                    snapshot_dirty = true;
-                    false
-                }
-            };
+        let mut has_initial_snapshot = match tokio::time::timeout(
+            DBUS_CALL_TIMEOUT,
+            read_sources_snapshot(&proxy),
+        )
+        .await
+        {
+            Ok(Ok(initial)) => {
+                publish_audio_sources(shared, initial);
+                backoff = Duration::from_secs(1);
+                true
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "Initial AudioSources1 snapshot failed; rebuilding proxy");
+                sleep_interruptible(backoff, running);
+                backoff = (backoff * 2).min(Duration::from_secs(10));
+                continue;
+            }
+            Err(_) => {
+                tracing::warn!("Initial AudioSources1 snapshot timed out; rebuilding proxy");
+                sleep_interruptible(backoff, running);
+                backoff = (backoff * 2).min(Duration::from_secs(10));
+                continue;
+            }
+        };
 
         let props_proxy = match zbus::fdo::PropertiesProxy::builder(&conn)
             .destination(AUDIO_MANAGER_DEST)

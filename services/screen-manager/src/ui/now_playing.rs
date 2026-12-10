@@ -15,6 +15,8 @@ use speaker_mpd::{MpdPlaybackState, MpdStatus, MpdTrack};
 pub const SOURCE_ID_BLUETOOTH: &str = "bluetooth";
 /// Canonical source ID for `rmpd` / Music Player Daemon.
 pub const SOURCE_ID_MPD: &str = "rmpd";
+/// Canonical source ID for USB OTG (UAC2) audio input.
+pub const SOURCE_ID_USB: &str = "usb";
 
 /// Sentinel used across `NowPlayingSnapshot` when position or duration is unknown.
 pub const UNKNOWN_TIMELINE_MS: u32 = u32::MAX;
@@ -27,6 +29,8 @@ pub enum MediaSourceKind {
     Bluetooth,
     /// Local/network MPD (`rmpd` via `speaker-mpd`).
     Mpd,
+    /// USB OTG Audio Class 2.0 (`hw:UAC2Gadget,0`).
+    UsbAudio,
     /// Future or custom source registered in `audio-manager`.
     Other(Box<str>),
 }
@@ -38,6 +42,7 @@ impl MediaSourceKind {
         match id.trim() {
             "" | SOURCE_ID_BLUETOOTH => Self::Bluetooth,
             SOURCE_ID_MPD => Self::Mpd,
+            SOURCE_ID_USB => Self::UsbAudio,
             other => Self::Other(Box::from(other)),
         }
     }
@@ -48,6 +53,7 @@ impl MediaSourceKind {
         match self {
             Self::Bluetooth => SOURCE_ID_BLUETOOTH,
             Self::Mpd => SOURCE_ID_MPD,
+            Self::UsbAudio => SOURCE_ID_USB,
             Self::Other(id) => id.as_ref(),
         }
     }
@@ -58,6 +64,7 @@ impl MediaSourceKind {
         match self {
             Self::Bluetooth => "Bluetooth",
             Self::Mpd => "Music Player",
+            Self::UsbAudio => "USB Audio",
             Self::Other(id) => id.as_ref(),
         }
     }
@@ -68,6 +75,7 @@ impl MediaSourceKind {
         match self {
             Self::Bluetooth => "Waiting for Bluetooth Connection...",
             Self::Mpd => "Music Player Idle",
+            Self::UsbAudio => "Connect USB-C Audio Source",
             Self::Other(_) => "Waiting for Audio Source...",
         }
     }
@@ -118,6 +126,19 @@ impl TransportCapabilities {
             can_seek: seekable,
             can_repeat: true,
             can_random: true,
+        }
+    }
+
+    /// Capabilities for passive USB OTG (UAC2) playback (no transport controls).
+    #[must_use]
+    pub const fn usb_audio() -> Self {
+        Self {
+            can_play_pause: false,
+            can_next: false,
+            can_previous: false,
+            can_seek: false,
+            can_repeat: false,
+            can_random: false,
         }
     }
 }
@@ -231,6 +252,48 @@ impl NowPlayingSnapshot {
     #[must_use]
     pub fn from_mpd(status: &MpdStatus) -> Self {
         Self::from_mpd_with_codec(status, None)
+    }
+
+    /// Builds a [`NowPlayingSnapshot`] for the passive USB OTG (UAC2) source.
+    ///
+    /// Always sets `position_ms` and `duration_ms` to [`UNKNOWN_TIMELINE_MS`]
+    /// so `now_playing.slint` hides the seek bar instead of rendering a `0:00` shimmer.
+    #[must_use]
+    pub fn from_usb_audio(state: &str, sample_rate_hz: u32, bit_depth_bits: u8) -> Self {
+        let is_streaming = state == "streaming" && sample_rate_hz > 0;
+        let title = if is_streaming {
+            "USB Audio Active"
+        } else if state == "connected" {
+            "USB Audio Connected — Ready"
+        } else {
+            MediaSourceKind::UsbAudio.idle_title()
+        };
+        let stream_info = is_streaming.then(|| {
+            let sample_rate = format_rate_khz(sample_rate_hz);
+            let bit_depth: Box<str> = Box::from(format!("{bit_depth_bits}-bit"));
+            let format = Box::from(format!("{sample_rate} • {bit_depth} • Stereo"));
+            StreamMetadata {
+                codec: Box::from("USB PCM"),
+                sample_rate,
+                bit_depth,
+                format,
+                detail: Box::from("UAC2"),
+                url: Box::from(""),
+            }
+        });
+        Self {
+            source: MediaSourceKind::UsbAudio,
+            source_label: Box::from(""),
+            title: Box::from(title),
+            artist: Box::from(""),
+            album: Box::from(""),
+            is_playing: is_streaming,
+            position_ms: UNKNOWN_TIMELINE_MS,
+            duration_ms: UNKNOWN_TIMELINE_MS,
+            capabilities: TransportCapabilities::usb_audio(),
+            modes: PlaybackModeState::default(),
+            stream_info,
+        }
     }
 
     /// Converts an MPD [`MpdStatus`] into a [`NowPlayingSnapshot`], overriding the

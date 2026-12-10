@@ -1,6 +1,6 @@
 # Plan: Raspberry Pi 4 USB OTG (UAC2) Audio Source up to 192 kHz
 
-> **Status:** Planned (based on critical analysis of the Pi 4 UAC2 Architecture & Integration Report against the live Pi 4 `6.18.65+rpt-rpi-v8` hardware and current codebase).
+> **Status:** **Implemented (Phases 0–3 verified on live Pi 4 `6.18.65+rpt-rpi-v8`; Phase 4 optional).**
 > **Target Scope:** Add a playback-only USB Audio Class 2.0 (UAC2) gadget input (`44.1–192 kHz`) on the Pi 4's USB-C OTG port as a first-class audio source (`id: "usb"`) in `audio-manager`, `CamillaDSP`, and `screen-manager`.
 
 ---

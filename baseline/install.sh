@@ -111,6 +111,8 @@ cp "${SCRIPT_DIR}/etc/systemd/system/bluealsa.service" /etc/systemd/system/
 cp "${SCRIPT_DIR}/etc/systemd/system/bluealsa-aplay.service" /etc/systemd/system/
 cp "${SCRIPT_DIR}/etc/systemd/system/bt-manager.service" /etc/systemd/system/
 cp "${SCRIPT_DIR}/etc/systemd/system/audio-manager.service" /etc/systemd/system/
+install -Dm755 "${SCRIPT_DIR}/usr/local/sbin/uac2-gadget-setup.sh" /usr/local/sbin/uac2-gadget-setup.sh
+cp "${SCRIPT_DIR}/etc/systemd/system/uac2-gadget.service" /etc/systemd/system/
 cp "${SCRIPT_DIR}/etc/systemd/system/boot-splash.service" /etc/systemd/system/
 cp "${SCRIPT_DIR}/etc/systemd/system/screen-manager.service" /etc/systemd/system/
 mkdir -p /etc/systemd/system/screen-manager.service.d
@@ -151,6 +153,10 @@ echo "==> [8/8] Reloading systemd daemons and enabling installed services..."
 systemctl daemon-reload
 systemctl enable bluetooth.service
 systemctl restart bluetooth.service || true
+systemctl enable uac2-gadget.service
+if [ -n "$(ls -A /sys/class/udc 2>/dev/null || true)" ]; then
+    systemctl start uac2-gadget.service || true
+fi
 
 for svc_bin in \
     "camilladsp:/usr/local/bin/camilladsp" \

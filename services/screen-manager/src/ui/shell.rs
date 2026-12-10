@@ -1687,7 +1687,7 @@ impl AppShell {
                     *self.mpd_cover_image.borrow_mut() = None;
                     self.mpd_cover_seed.set(None);
                 }
-                crate::ui::MediaSourceKind::Other(_) => {}
+                crate::ui::MediaSourceKind::UsbAudio | crate::ui::MediaSourceKind::Other(_) => {}
             }
         }
         if &*self.active_source.borrow() == source {
@@ -1708,7 +1708,7 @@ impl AppShell {
             crate::ui::MediaSourceKind::Mpd => {
                 *self.mpd_cover_image.borrow_mut() = Some(image.clone());
             }
-            crate::ui::MediaSourceKind::Other(_) => {}
+            crate::ui::MediaSourceKind::UsbAudio | crate::ui::MediaSourceKind::Other(_) => {}
         }
         if &*self.active_source.borrow() == source {
             self.window.set_cover_image(image);
@@ -1722,7 +1722,7 @@ impl AppShell {
         match source {
             crate::ui::MediaSourceKind::Bluetooth => self.bt_cover_seed.set(seed),
             crate::ui::MediaSourceKind::Mpd => self.mpd_cover_seed.set(seed),
-            crate::ui::MediaSourceKind::Other(_) => {}
+            crate::ui::MediaSourceKind::UsbAudio | crate::ui::MediaSourceKind::Other(_) => {}
         }
         if &*self.active_source.borrow() == source {
             self.apply_active_cover_seed(seed);
@@ -1959,7 +1959,10 @@ impl AppShell {
         if w.get_seekable() != caps.can_seek {
             w.set_seekable(caps.can_seek);
         }
-        if snapshot.source == crate::ui::MediaSourceKind::Mpd {
+        if matches!(
+            snapshot.source,
+            crate::ui::MediaSourceKind::Mpd | crate::ui::MediaSourceKind::UsbAudio
+        ) {
             Self::apply_stream_info_to_window(w, snapshot.stream_info.as_ref());
         }
     }
@@ -1985,6 +1988,10 @@ impl AppShell {
             crate::ui::MediaSourceKind::from_source_id,
         );
         let changed = *self.active_source.borrow() != next_source;
+        let usb_entry = state
+            .sources
+            .iter()
+            .find(|s| s.id.as_ref() == crate::ui::SOURCE_ID_USB);
         if changed {
             *self.active_source.borrow_mut() = next_source.clone();
             w.set_active_source(next_source.display_name().into());
@@ -1993,6 +2000,13 @@ impl AppShell {
             let snapshot = match &next_source {
                 crate::ui::MediaSourceKind::Bluetooth => self.bt_snapshot.borrow().clone(),
                 crate::ui::MediaSourceKind::Mpd => self.mpd_snapshot.borrow().clone(),
+                crate::ui::MediaSourceKind::UsbAudio => {
+                    Some(crate::ui::NowPlayingSnapshot::from_usb_audio(
+                        usb_entry.map_or("disconnected", |s| s.state.as_ref()),
+                        usb_entry.map_or(0, |s| s.sample_rate_hz),
+                        24,
+                    ))
+                }
                 crate::ui::MediaSourceKind::Other(_) => None,
             }
             .unwrap_or_else(|| crate::ui::NowPlayingSnapshot {
@@ -2010,7 +2024,7 @@ impl AppShell {
                 crate::ui::MediaSourceKind::Bluetooth => {
                     Self::apply_stream_info_to_window(w, self.bt_stream_info.borrow().as_ref());
                 }
-                crate::ui::MediaSourceKind::Mpd => {}
+                crate::ui::MediaSourceKind::Mpd | crate::ui::MediaSourceKind::UsbAudio => {}
                 crate::ui::MediaSourceKind::Other(_) => {
                     Self::apply_stream_info_to_window(w, None);
                 }
@@ -2025,7 +2039,9 @@ impl AppShell {
                     self.mpd_cover_image.borrow().clone(),
                     self.mpd_cover_seed.get(),
                 ),
-                crate::ui::MediaSourceKind::Other(_) => (None, None),
+                crate::ui::MediaSourceKind::UsbAudio | crate::ui::MediaSourceKind::Other(_) => {
+                    (None, None)
+                }
             };
             if let Some(img) = cover_img {
                 w.set_cover_image(img);
@@ -2035,6 +2051,15 @@ impl AppShell {
                 w.set_has_cover_art(false);
             }
             self.apply_active_cover_seed(cover_seed);
+        } else if next_source == crate::ui::MediaSourceKind::UsbAudio
+            && let Some(usb) = usb_entry
+        {
+            let snapshot = crate::ui::NowPlayingSnapshot::from_usb_audio(
+                usb.state.as_ref(),
+                usb.sample_rate_hz,
+                24,
+            );
+            self.apply_now_playing(&snapshot);
         }
     }
 
@@ -3084,7 +3109,7 @@ impl AppShell {
                             tracing::debug!("Play/Pause requested (no MPD transport wired)");
                         }
                     }
-                    crate::ui::MediaSourceKind::Other(_) => {
+                    crate::ui::MediaSourceKind::UsbAudio | crate::ui::MediaSourceKind::Other(_) => {
                         tracing::debug!("Play/Pause requested on passive source");
                     }
                 }
@@ -3122,7 +3147,7 @@ impl AppShell {
                         cmds.push(crate::ui::MpdCommand::Next);
                     }
                 }
-                crate::ui::MediaSourceKind::Other(_) => {}
+                crate::ui::MediaSourceKind::UsbAudio | crate::ui::MediaSourceKind::Other(_) => {}
             });
 
         let transport_prev = Rc::clone(&self.transport_commands);
@@ -3142,7 +3167,7 @@ impl AppShell {
                         cmds.push(crate::ui::MpdCommand::Previous);
                     }
                 }
-                crate::ui::MediaSourceKind::Other(_) => {}
+                crate::ui::MediaSourceKind::UsbAudio | crate::ui::MediaSourceKind::Other(_) => {}
             });
 
         self.setup_mpd_and_source_callbacks();

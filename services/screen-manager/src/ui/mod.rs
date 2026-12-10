@@ -65,8 +65,8 @@ pub use network_controller::{
 #[doc(inline)]
 pub use now_playing::{
     AudioSourceEntry, AudioSourcesState, MediaSourceKind, MpdCommand, MpdCommandQueue,
-    NowPlayingSnapshot, PlaybackModeState, SOURCE_ID_BLUETOOTH, SOURCE_ID_MPD, SourceCommand,
-    SourceCommandQueue, StreamMetadata, TransportAction, TransportCapabilities,
+    NowPlayingSnapshot, PlaybackModeState, SOURCE_ID_BLUETOOTH, SOURCE_ID_MPD, SOURCE_ID_USB,
+    SourceCommand, SourceCommandQueue, StreamMetadata, TransportAction, TransportCapabilities,
     UNKNOWN_TIMELINE_MS,
 };
 #[doc(inline)]

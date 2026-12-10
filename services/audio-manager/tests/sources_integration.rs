@@ -428,7 +428,7 @@ fn arbiter_handles_last_play_first_play_priority_pinning_and_release() {
     assert_eq!(lpw_promo.active_changed, Some(Some(airplay.clone())));
 
     let views = arb3.status_views();
-    assert_eq!(views.len(), 3);
+    assert_eq!(views.len(), 4);
     assert!(views.iter().any(|v| v.id == airplay && v.is_active));
 }
 
@@ -779,7 +779,7 @@ async fn source_manager_routes_dsp_persists_state_and_serves_dbus() {
 
     let sources: Vec<(String, String, String, u8, u32, bool)> =
         proxy.get_property("Sources").await.unwrap();
-    assert_eq!(sources.len(), 2);
+    assert_eq!(sources.len(), 3);
 
     // Invalid D-Bus arguments rejected cleanly
     proxy
