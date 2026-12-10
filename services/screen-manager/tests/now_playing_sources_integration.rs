@@ -17,6 +17,7 @@ use screen_manager::ui::{
     SourceCommand, SourceCommandQueue,
 };
 use speaker_bluetooth::{BtPlaybackState, TransportCommand, TransportCommandQueue};
+use speaker_common::diag::ScopedTempDir;
 use speaker_mpd::{
     ArtSource, MpdDevice, MpdEvent, MpdMockCommand, MpdPlaybackState, MpdSubsystem, MpdTrack,
     StationCache, StationIdentity, StationManifest, StationNameSource, StreamArtResolver,
@@ -446,16 +447,13 @@ fn memory_cache() -> Arc<StationCache> {
 }
 
 /// Disk-backed cache: the in-memory cache is name-only by design (art blobs
-/// live on disk), so byte round-trips need a real directory.
-fn disk_cache(tag: &str) -> (Arc<StationCache>, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!(
-        "speaker-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    let cache = Arc::new(StationCache::at(&dir).expect("create disk station cache"));
+/// live on disk), so byte round-trips need a real directory. The returned
+/// [`ScopedTempDir`] keeps that directory alive for as long as the cache is
+/// usable and removes it on drop.
+fn disk_cache(tag: &str) -> (Arc<StationCache>, ScopedTempDir) {
+    let dir = ScopedTempDir::try_new(&format!("speaker-{tag}-cache"))
+        .expect("create disk station cache directory");
+    let cache = Arc::new(StationCache::at(dir.path()).expect("create disk station cache"));
     (cache, dir)
 }
 
@@ -485,7 +483,7 @@ fn mpd_stream_radiobrowser_art_is_cached_trimmed_and_published() {
         None,
     );
 
-    let (cache, cache_dir) = disk_cache("art-radiobrowser");
+    let (cache, _cache_dir) = disk_cache("art-radiobrowser");
     let handle = spawn_mpd_monitor_with_cache(
         &shared,
         &running,
@@ -519,7 +517,6 @@ fn mpd_stream_radiobrowser_art_is_cached_trimmed_and_published() {
 
     running.store(false, Ordering::Relaxed);
     join_worker(Ok(handle), "mpd-monitor");
-    let _ = std::fs::remove_dir_all(&cache_dir);
 }
 
 #[test]
@@ -597,7 +594,7 @@ fn mpd_stream_art_falls_back_to_cached_bytes_when_probe_has_none() {
         None,
     );
 
-    let (cache, cache_dir) = disk_cache("art-fallback");
+    let (cache, _cache_dir) = disk_cache("art-fallback");
     cache
         .put(
             url,
@@ -632,7 +629,6 @@ fn mpd_stream_art_falls_back_to_cached_bytes_when_probe_has_none() {
 
     running.store(false, Ordering::Relaxed);
     join_worker(Ok(handle), "mpd-monitor");
-    let _ = std::fs::remove_dir_all(&cache_dir);
 }
 
 #[test]
@@ -754,16 +750,11 @@ fn mpd_stream_art_publishes_even_when_cache_put_fails() {
     let mpd_cmds = MpdCommandQueue::new();
     let url = "https://ice4.example.com/broken-cache-stream";
 
-    let dir = std::env::temp_dir().join(format!(
-        "speaker-art-cache-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    let cache = Arc::new(StationCache::at(&dir).expect("create disk station cache"));
+    let dir = ScopedTempDir::try_new("speaker-art-cache-broken")
+        .expect("create disk station cache directory");
+    let cache = Arc::new(StationCache::at(dir.path()).expect("create disk station cache"));
     // Make every subsequent cache write fail while keeping the handle usable.
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(dir.path());
 
     let (mpd_dev, mpd_mock) = MpdDevice::new_mocked();
     let (resolver, art_mock) = StreamArtResolver::new_mocked(StationManifest::default());
@@ -800,5 +791,4 @@ fn mpd_stream_art_publishes_even_when_cache_put_fails() {
 
     running.store(false, Ordering::Relaxed);
     join_worker(Ok(handle), "mpd-monitor");
-    let _ = std::fs::remove_dir_all(&dir);
 }
