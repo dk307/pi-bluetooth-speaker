@@ -232,16 +232,22 @@ where
     }
 }
 
-/// Hardware edge watch: blocking rppal interrupt poll with backoff on
-/// transient OS-level watch faults (the safety tick covers detection).
-fn watch_hardware_error_edges<F, K>(error: &mut InputPin, mut on_edge: F, keep_going: K)
-where
+/// Core of the hardware edge watch over injectable poll outcomes: the
+/// loop state machine (edge → callback, timeout → re-arm check,
+/// error → warn + backoff sleep) with no rppal dependency.
+fn watch_error_edges_impl<P, F, K>(
+    mut poll: P,
+    mut on_edge: F,
+    keep_going: K,
+    mut sleep: impl FnMut(Duration),
+) where
+    P: FnMut() -> Result<Option<()>, String>,
     F: FnMut() -> bool + Send,
     K: Fn() -> bool + Send,
 {
     loop {
-        match error.poll_interrupt(true, Some(EDGE_POLL_INTERVAL)) {
-            Ok(Some(_)) => {
+        match poll() {
+            Ok(Some(())) => {
                 debug!("GPIO error line falling edge");
                 if !on_edge() {
                     return;
@@ -261,10 +267,48 @@ where
                 if !keep_going() {
                     return;
                 }
-                std::thread::sleep(EDGE_POLL_INTERVAL);
+                sleep(EDGE_POLL_INTERVAL);
             }
         }
     }
+}
+
+/// Hardware edge watch: blocking rppal interrupt poll with backoff on
+/// transient OS-level watch faults (the safety tick covers detection).
+fn watch_hardware_error_edges<F, K>(error: &mut InputPin, on_edge: F, keep_going: K)
+where
+    F: FnMut() -> bool + Send,
+    K: Fn() -> bool + Send,
+{
+    watch_error_edges_impl(
+        || {
+            error
+                .poll_interrupt(true, Some(EDGE_POLL_INTERVAL))
+                .map(|event| event.map(|_| ()))
+                .map_err(|e| e.to_string())
+        },
+        on_edge,
+        keep_going,
+        std::thread::sleep,
+    );
+}
+
+/// Drives the error-edge watch loop over scripted poll outcomes.
+///
+/// Hermetic-test seam: production polls the rppal interrupt; tests script
+/// `poll`/`on_edge`/`keep_going` outcomes and record `sleep` calls.
+#[cfg(feature = "test-util")]
+pub fn test_watch_error_edges<P, F, K>(
+    poll: P,
+    on_edge: F,
+    keep_going: K,
+    sleep: impl FnMut(Duration),
+) where
+    P: FnMut() -> Result<Option<()>, String>,
+    F: FnMut() -> bool + Send,
+    K: Fn() -> bool + Send,
+{
+    watch_error_edges_impl(poll, on_edge, keep_going, sleep);
 }
 
 /// Sole owner of the amplifier GPIO lines. Cloneable; all line access is
