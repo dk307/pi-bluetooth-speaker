@@ -2027,23 +2027,32 @@ fn parse_sdp_service_search_attr_rsp_params(params: &[u8]) -> Result<(&[u8], &[u
     Ok((attr_bytes, &cont_bytes[..usize::from(cont_len)]))
 }
 
-#[cfg(feature = "test-util")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SdpElement<'a> {
-    Uint(u64),
-    Uuid16(u16),
-    Sequence(&'a [u8]),
-    Other,
+/// SDP Data Element parsed from a byte slice.
+///
+/// Declared once in this private module and re-exported with conditional
+/// visibility below — `pub(crate)` in production, `pub` under `test-util` for
+/// the integration tests that drive `test_read_sdp_element` — so both builds
+/// compile the same definition.
+mod sdp_seam {
+    /// SDP Data Element parsed from a byte slice.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum SdpElement<'a> {
+        /// Unsigned integer of the element's own size.
+        Uint(u64),
+        /// 16-bit Bluetooth UUID.
+        Uuid16(u16),
+        /// Nested data-element sequence (the raw bytes, already length-stripped).
+        Sequence(&'a [u8]),
+        /// Element type this parser does not model.
+        Other,
+    }
 }
 
 #[cfg(not(feature = "test-util"))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SdpElement<'a> {
-    Uint(u64),
-    Uuid16(u16),
-    Sequence(&'a [u8]),
-    Other,
-}
+pub(crate) use sdp_seam::SdpElement;
+
+#[cfg(feature = "test-util")]
+pub use sdp_seam::SdpElement;
 
 fn read_sdp_element(input: &[u8]) -> Result<(SdpElement<'_>, &[u8]), BipError> {
     let (&desc, after_desc) = input
