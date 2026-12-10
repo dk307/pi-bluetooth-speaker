@@ -475,115 +475,106 @@ fn open_loopback_ctl(subdevices: &[u32]) -> Option<Ctl> {
     Some(ctl)
 }
 
-/// Outcome of one `hw:Loopback` ALSA ctl wait.
+/// Sans-I/O loopback seam shared by the production ctl thread and the
+/// integration tests.
 ///
-/// Exposed publicly only under the `test-util` feature so integration tests
-/// can drive [`poll_loopback_step`] with a scripted wait.
-#[cfg(feature = "test-util")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoopbackWaitOutcome {
-    /// Kernel event fired; pending events were drained.
-    Event,
-    /// Wait timed out with no event.
-    Timeout,
-    /// Wait failed; the ctl handle must be reopened.
-    Failed,
-}
+/// Every item is declared `pub` inside this private module and re-exported
+/// with conditional visibility immediately below, so a single definition
+/// serves both builds: `pub(crate)` in production (never public API) and
+/// `pub` under `test-util` for the tests driving [`poll_loopback_step`].
+mod loopback_seam {
+    use std::collections::HashMap;
 
-/// Outcome of one `hw:Loopback` ALSA ctl wait (production-internal).
-#[cfg(not(feature = "test-util"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LoopbackWaitOutcome {
-    /// Kernel event fired; pending events were drained.
-    Event,
-    /// Wait timed out with no event.
-    Timeout,
-    /// Wait failed; the ctl handle must be reopened.
-    Failed,
-}
+    use super::LoopbackState;
 
-/// Whether [`poll_loopback_step`] should continue polling or stop.
-///
-/// Exposed publicly only under the `test-util` feature.
-#[cfg(feature = "test-util")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoopbackPollOutcome {
-    /// Keep polling; the bool is the next iteration's `from_event` flag.
-    Continue(bool),
-    /// Stop polling (send failed or wait failed); the caller reopens the ctl.
-    Stop,
-}
+    /// Outcome of one `hw:Loopback` ALSA ctl wait.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum LoopbackWaitOutcome {
+        /// Kernel event fired; pending events were drained.
+        Event,
+        /// Wait timed out with no event.
+        Timeout,
+        /// Wait failed; the ctl handle must be reopened.
+        Failed,
+    }
 
-/// Whether [`poll_loopback_step`] should continue polling or stop
-/// (production-internal).
-#[cfg(not(feature = "test-util"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LoopbackPollOutcome {
-    /// Keep polling; the bool is the next iteration's `from_event` flag.
-    Continue(bool),
-    /// Stop polling (send failed or wait failed); the caller reopens the ctl.
-    Stop,
-}
+    /// Whether [`poll_loopback_step`] should continue polling or stop.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum LoopbackPollOutcome {
+        /// Keep polling; the bool is the next iteration's `from_event` flag.
+        Continue(bool),
+        /// Stop polling (send failed or wait failed); the caller reopens the ctl.
+        Stop,
+    }
 
-/// One sans-I/O poll iteration over the loopback subdevices.
-///
-/// Reads every subdevice through `read_state`, forwards changed states (or
-/// every state while `from_event` is set) through `send`, recording a state
-/// in `prev` only after a successful send, then waits via `wait` for the
-/// next iteration's `from_event` flag. A failed send or a failed wait stops
-/// the loop so the caller can reopen the ctl handle.
-///
-/// Exposed only under the `test-util` feature for integration tests.
-#[cfg(feature = "test-util")]
-pub fn poll_loopback_step<R, S, W>(
-    subdevices: &[u32],
-    prev: &mut HashMap<u32, LoopbackState>,
-    from_event: bool,
-    read_state: &mut R,
-    send: &mut S,
-    wait: &mut W,
-) -> LoopbackPollOutcome
-where
-    R: FnMut(u32) -> Option<LoopbackState>,
-    S: FnMut(u32, LoopbackState, bool) -> bool,
-    W: FnMut() -> LoopbackWaitOutcome,
-{
-    poll_loopback_step_impl(subdevices, prev, from_event, read_state, send, wait)
-}
-
-/// Production-internal alias for [`poll_loopback_step_impl`].
-#[cfg(not(feature = "test-util"))]
-pub(crate) use poll_loopback_step_impl as poll_loopback_step;
-
-pub(crate) fn poll_loopback_step_impl<R, S, W>(
-    subdevices: &[u32],
-    prev: &mut HashMap<u32, LoopbackState>,
-    from_event: bool,
-    read_state: &mut R,
-    send: &mut S,
-    wait: &mut W,
-) -> LoopbackPollOutcome
-where
-    R: FnMut(u32) -> Option<LoopbackState>,
-    S: FnMut(u32, LoopbackState, bool) -> bool,
-    W: FnMut() -> LoopbackWaitOutcome,
-{
-    for &sub in subdevices {
-        if let Some(state) = read_state(sub)
-            && (prev.get(&sub) != Some(&state) || from_event)
-        {
-            if !send(sub, state, from_event) {
-                return LoopbackPollOutcome::Stop;
+    /// One sans-I/O poll iteration over the loopback subdevices.
+    ///
+    /// Reads every subdevice through `read_state`, forwards changed states (or
+    /// every state while `from_event` is set) through `send`, recording a state
+    /// in `prev` only after a successful send, then waits via `wait` for the
+    /// next iteration's `from_event` flag. A failed send or a failed wait stops
+    /// the loop so the caller can reopen the ctl handle.
+    ///
+    /// Exposed publicly only under the `test-util` feature for integration
+    /// tests; production calls it through the crate-internal re-export.
+    pub fn poll_loopback_step<R, S, W>(
+        subdevices: &[u32],
+        prev: &mut HashMap<u32, LoopbackState>,
+        from_event: bool,
+        read_state: &mut R,
+        send: &mut S,
+        wait: &mut W,
+    ) -> LoopbackPollOutcome
+    where
+        R: FnMut(u32) -> Option<LoopbackState>,
+        S: FnMut(u32, LoopbackState, bool) -> bool,
+        W: FnMut() -> LoopbackWaitOutcome,
+    {
+        for &sub in subdevices {
+            if let Some(state) = read_state(sub)
+                && (prev.get(&sub) != Some(&state) || from_event)
+            {
+                if !send(sub, state, from_event) {
+                    return LoopbackPollOutcome::Stop;
+                }
+                prev.insert(sub, state);
             }
-            prev.insert(sub, state);
+        }
+        match wait() {
+            LoopbackWaitOutcome::Event => LoopbackPollOutcome::Continue(true),
+            LoopbackWaitOutcome::Timeout => LoopbackPollOutcome::Continue(false),
+            LoopbackWaitOutcome::Failed => LoopbackPollOutcome::Stop,
         }
     }
-    match wait() {
-        LoopbackWaitOutcome::Event => LoopbackPollOutcome::Continue(true),
-        LoopbackWaitOutcome::Timeout => LoopbackPollOutcome::Continue(false),
-        LoopbackWaitOutcome::Failed => LoopbackPollOutcome::Stop,
+
+    /// Converts raw `PCM Slave Active` / `PCM Slave Rate` element readings into
+    /// a [`LoopbackState`].
+    ///
+    /// A missing boolean defaults to inactive; a missing or negative rate
+    /// defaults to `0` Hz (every non-negative `i32` fits in `u32`).
+    ///
+    /// Exposed publicly only under the `test-util` feature for integration
+    /// tests; production calls it through the crate-internal re-export.
+    pub fn loopback_state_from_values(
+        active: Option<bool>,
+        rate_raw: Option<i32>,
+    ) -> LoopbackState {
+        LoopbackState {
+            active: active.unwrap_or(false),
+            rate_hz: rate_raw.and_then(|v| u32::try_from(v).ok()).unwrap_or(0),
+        }
     }
 }
+
+#[cfg(not(feature = "test-util"))]
+pub(crate) use loopback_seam::{
+    LoopbackPollOutcome, LoopbackWaitOutcome, loopback_state_from_values, poll_loopback_step,
+};
+
+#[cfg(feature = "test-util")]
+pub use loopback_seam::{
+    LoopbackPollOutcome, LoopbackWaitOutcome, loopback_state_from_values, poll_loopback_step,
+};
 
 fn poll_loopback_ctl(ctl: &Ctl, subdevices: &[u32], tx: &mpsc::Sender<(u32, LoopbackState, bool)>) {
     let mut prev: HashMap<u32, LoopbackState> = HashMap::with_capacity(subdevices.len());
@@ -639,32 +630,6 @@ fn enable_pcm_notify(ctl: &Ctl, subdevice: u32) {
         && let Err(e) = ctl.elem_write(&val)
     {
         warn!(subdevice, error = %e, "Failed to enable PCM Notify on hw:Loopback device 1");
-    }
-}
-
-/// Converts raw `PCM Slave Active` / `PCM Slave Rate` element readings into a
-/// [`LoopbackState`].
-///
-/// A missing boolean defaults to inactive; a missing or negative rate defaults
-/// to `0` Hz (every non-negative `i32` fits in `u32`).
-///
-/// Exposed only under the `test-util` feature for integration tests.
-#[cfg(feature = "test-util")]
-pub fn loopback_state_from_values(active: Option<bool>, rate_raw: Option<i32>) -> LoopbackState {
-    loopback_state_from_values_impl(active, rate_raw)
-}
-
-/// Production-internal alias for [`loopback_state_from_values_impl`].
-#[cfg(not(feature = "test-util"))]
-pub(crate) use loopback_state_from_values_impl as loopback_state_from_values;
-
-pub(crate) fn loopback_state_from_values_impl(
-    active: Option<bool>,
-    rate_raw: Option<i32>,
-) -> LoopbackState {
-    LoopbackState {
-        active: active.unwrap_or(false),
-        rate_hz: rate_raw.and_then(|v| u32::try_from(v).ok()).unwrap_or(0),
     }
 }
 
