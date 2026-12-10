@@ -295,33 +295,12 @@ fn active_audio_source_gates_forward_volume_and_rearms_on_switch() {
 
 #[tokio::test]
 async fn handle_sources_signal_processes_active_source_and_errors() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Child, Command, Stdio};
-
     use bt_manager::volume_sync::handle_sources_signal;
     use speaker_bluetooth::BluetoothDevice;
     use zbus::Proxy;
     use zbus::zvariant::Value;
 
-    struct BusGuard(Child);
-    impl Drop for BusGuard {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    let mut child = Command::new("dbus-daemon")
-        .args(["--session", "--nofork", "--print-address=1"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn private dbus-daemon");
-    let mut addr = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut addr)
-        .unwrap();
-    let _bus = BusGuard(child);
+    let (_bus, addr) = speaker_common::diag::spawn_private_bus();
 
     let conn = zbus::connection::Builder::address(addr.trim())
         .unwrap()
@@ -412,32 +391,6 @@ async fn handle_sources_signal_processes_active_source_and_errors() {
 // handle_bluealsa_props_signal / handle_amp_signal coverage (CRAP offenders).
 // ---------------------------------------------------------------------------
 
-struct BusGuard(std::process::Child);
-
-impl Drop for BusGuard {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn spawn_test_bus() -> (BusGuard, String) {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Child, Command, Stdio};
-
-    let mut child: Child = Command::new("dbus-daemon")
-        .args(["--session", "--nofork", "--print-address=1"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn private dbus-daemon");
-    let mut addr = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut addr)
-        .unwrap();
-    (BusGuard(child), addr)
-}
-
 fn props_signal(
     path: &str,
     interface: &str,
@@ -477,7 +430,7 @@ async fn handle_bluealsa_props_signal_forwards_only_established_active_pcm_volum
     use zbus::Proxy;
     use zbus::zvariant::Value;
 
-    let (_bus, addr) = spawn_test_bus();
+    let (_bus, addr) = speaker_common::diag::spawn_private_bus();
     let calls: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let fail = Arc::new(AtomicBool::new(false));
     let _amp_server = zbus::connection::Builder::address(addr.trim())
