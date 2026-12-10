@@ -112,6 +112,7 @@ export component PlaylistBrowserScreen inherits Rectangle {
 
                 VerticalLayout {
                     alignment: center;
+                    cross-axis-alignment: center;
                     spacing: MaterialStyleMetrics.spacing_16;
                     width: 100%;
                     height: 100%;
@@ -220,7 +221,10 @@ export component PlaylistBrowserScreen inherits Rectangle {
                 // Empty states — only reachable once the browse reported Ready,
                 // so they can never mask an in-flight or failed load.
                 if root.level == 0 && root.playlist_rows.length == 0 : VerticalLayout {
+                    width: 100%;
+                    height: 100%;
                     alignment: center;
+                    cross-axis-alignment: center;
                     spacing: MaterialStyleMetrics.spacing_16;
 
                     Image {
@@ -241,7 +245,10 @@ export component PlaylistBrowserScreen inherits Rectangle {
                 }
 
                 if root.level == 1 && root.station_rows.length == 0 : VerticalLayout {
+                    width: 100%;
+                    height: 100%;
                     alignment: center;
+                    cross-axis-alignment: center;
                     spacing: MaterialStyleMetrics.spacing_16;
 
                     MaterialText {
