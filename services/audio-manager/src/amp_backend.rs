@@ -73,6 +73,52 @@ pub struct RealAmpBackend {
     amp: Arc<AmpDevice>,
 }
 
+/// Applies `state` with pop-free ordering shared by the real backends.
+///
+/// Muting applies the serial mute bit first, then the volume; unmuting
+/// writes the volume while still muted, then clears the mute bit last
+/// (never expose the reset-default `0x18` = 0 dB level). The first
+/// failing step aborts the sequence and propagates its error.
+async fn write_state_pop_free<F1, F2, Fut1, Fut2>(
+    state: &AmpState,
+    mute: F1,
+    level: F2,
+) -> AmpResult<AmpState>
+where
+    F1: FnOnce(bool) -> Fut1,
+    Fut1: Future<Output = AmpResult<()>>,
+    F2: FnOnce(u16) -> Fut2,
+    Fut2: Future<Output = AmpResult<()>>,
+{
+    if state.muted {
+        mute(true).await?;
+        level(state.level_raw).await?;
+    } else {
+        level(state.level_raw).await?;
+        mute(false).await?;
+    }
+    Ok(*state)
+}
+
+/// Test seam for [`write_state_pop_free`] step ordering and error aborts.
+///
+/// # Errors
+/// Propagates the first step error unchanged.
+#[cfg(feature = "test-util")]
+pub async fn test_write_state_pop_free<F1, F2, Fut1, Fut2>(
+    state: &AmpState,
+    mute: F1,
+    level: F2,
+) -> AmpResult<AmpState>
+where
+    F1: FnOnce(bool) -> Fut1,
+    Fut1: Future<Output = AmpResult<()>>,
+    F2: FnOnce(u16) -> Fut2,
+    Fut2: Future<Output = AmpResult<()>>,
+{
+    write_state_pop_free(state, mute, level).await
+}
+
 impl RealAmpBackend {
     /// Open the ALSA mixer for the given card and validate the A.Mstr Vol control.
     pub async fn open(card_name: &str) -> AmpResult<Self> {
@@ -177,22 +223,15 @@ impl RealAmpBackend {
 #[async_trait]
 impl AmpBackend for RealAmpBackend {
     async fn write_state(&self, state: &AmpState) -> AmpResult<AmpState> {
-        // Pop-free ordering (mirrors `I2cAmpBackend`): muting → mute first,
-        // then the volume; unmuting → write the volume while still muted,
-        // then clear the mute bit last (never expose the reset-default
-        // 0x18 = 0 dB level). Serial-bit write failures reject with the
-        // hardware untouched; a mixer-write failure after the bit is
-        // applied fails silent (safe direction) and heals on the next
-        // write.
-        if state.muted {
-            self.set_serial_mute(true).await?;
-            self.write_mixer_level(state.level_raw).await?;
-        } else {
-            self.write_mixer_level(state.level_raw).await?;
-            self.set_serial_mute(false).await?;
-        }
-        // Return the logical state that was requested.
-        Ok(*state)
+        // Serial-bit write failures reject with the hardware untouched;
+        // a mixer-write failure after the bit is applied fails silent
+        // (safe direction) and heals on the next write.
+        write_state_pop_free(
+            state,
+            |muted| self.set_serial_mute(muted),
+            |level_raw| self.write_mixer_level(level_raw),
+        )
+        .await
     }
 
     async fn read_state(&self) -> AmpResult<AmpState> {
@@ -515,17 +554,22 @@ impl I2cAmpBackend {
 #[async_trait]
 impl AmpBackend for I2cAmpBackend {
     async fn write_state(&self, state: &AmpState) -> AmpResult<AmpState> {
-        // Pop-free ordering: muting → mute first, then the volume;
-        // unmuting → write the volume while still muted, then clear the
-        // mute bit last (never expose the reset-default 0x18 = 0 dB level).
-        if state.muted {
-            self.amp.write_serial_mute_async(true).await?;
-            self.amp.write_master_volume_async(state.level_raw).await?;
-        } else {
-            self.amp.write_master_volume_async(state.level_raw).await?;
-            self.amp.write_serial_mute_async(false).await?;
-        }
-        Ok(*state)
+        write_state_pop_free(
+            state,
+            |muted| async move {
+                self.amp
+                    .write_serial_mute_async(muted)
+                    .await
+                    .map_err(AmpError::from)
+            },
+            |level_raw| async move {
+                self.amp
+                    .write_master_volume_async(level_raw)
+                    .await
+                    .map_err(AmpError::from)
+            },
+        )
+        .await
     }
 
     async fn read_state(&self) -> AmpResult<AmpState> {
