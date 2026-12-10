@@ -877,3 +877,172 @@ async fn pause_remote_player_prefers_player_falls_back_to_control_and_tolerates_
     assert_eq!(load(&player_calls), 2);
     assert_eq!(load(&control_calls), 1);
 }
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single sequential scenario: ignore phases, promotion, pause-clear, handoff debounce"
+)]
+async fn player_props_handler_decodes_status_and_drives_arbiter() {
+    use bt_manager::active_source::test_handle_player_props_msg;
+    use std::collections::HashMap;
+    use zbus::zvariant::Value;
+
+    fn props_msg(path: &str, iface: &str, status: Option<Value<'_>>) -> zbus::Message {
+        let mut changed: HashMap<String, Value<'_>> = HashMap::new();
+        if let Some(status) = status {
+            changed.insert("Status".to_string(), status);
+        }
+        zbus::Message::signal(path, "org.freedesktop.DBus.Properties", "PropertiesChanged")
+            .unwrap()
+            .build(&(iface, changed, Vec::<&str>::new()))
+            .unwrap()
+    }
+
+    let daemon = PrivateDbusDaemon::spawn();
+    let conn = zbus::connection::Builder::address(daemon.address.as_str())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let (bt, _mock) = BluetoothDevice::new_mocked();
+    let shared = SharedActiveSource::new();
+    let mut state = ActiveSourceState::with_shared(shared.clone());
+    let (active_tx, active_rx) = tokio::sync::watch::channel(None);
+    let mut pending_resume: Option<(BtAddress, tokio::time::Instant)> = None;
+
+    // Malformed body and non-device path are ignored.
+    let malformed = zbus::Message::signal(
+        BLUEZ_PLAYER_PATH,
+        "org.freedesktop.DBus.Properties",
+        "PropertiesChanged",
+    )
+    .unwrap()
+    .build(&("only-one-field",))
+    .unwrap();
+    test_handle_player_props_msg(
+        &malformed,
+        &mut state,
+        &bt,
+        &shared,
+        &active_tx,
+        &conn,
+        &mut pending_resume,
+    )
+    .await;
+    let no_device = props_msg(
+        "/org/bluez/hci0",
+        "org.bluez.MediaPlayer1",
+        Some(Value::Str("playing".into())),
+    );
+    test_handle_player_props_msg(
+        &no_device,
+        &mut state,
+        &bt,
+        &shared,
+        &active_tx,
+        &conn,
+        &mut pending_resume,
+    )
+    .await;
+    assert_eq!(state.active(), None);
+
+    // Wrong interface, missing Status, and non-string Status are ignored.
+    for msg in [
+        props_msg(
+            BLUEZ_PLAYER_PATH,
+            "org.bluez.MediaTransport1",
+            Some(Value::Str("playing".into())),
+        ),
+        props_msg(BLUEZ_PLAYER_PATH, "org.bluez.MediaPlayer1", None),
+        props_msg(
+            BLUEZ_PLAYER_PATH,
+            "org.bluez.MediaPlayer1",
+            Some(Value::U8(1)),
+        ),
+    ] {
+        test_handle_player_props_msg(
+            &msg,
+            &mut state,
+            &bt,
+            &shared,
+            &active_tx,
+            &conn,
+            &mut pending_resume,
+        )
+        .await;
+    }
+    assert_eq!(state.active(), None);
+    assert_eq!(*active_rx.borrow(), None);
+
+    // Seed a running PCM (which promotes internally and marks the handoff
+    // `Active`), then reset to idle with no active device so the promotion
+    // below is driven by the status message itself.
+    let _ = state.on_pcm_added(PCM_A, true);
+    shared.set(None);
+    shared.mark_idle();
+    assert_eq!(state.active(), None);
+    assert_eq!(state.handoff(), BtHandoffState::Idle);
+
+    // A `playing` status (any case) promotes the device and notifies volume sync.
+    let playing = props_msg(
+        BLUEZ_PLAYER_PATH,
+        "org.bluez.MediaPlayer1",
+        Some(Value::Str("Playing".into())),
+    );
+    test_handle_player_props_msg(
+        &playing,
+        &mut state,
+        &bt,
+        &shared,
+        &active_tx,
+        &conn,
+        &mut pending_resume,
+    )
+    .await;
+    assert_eq!(state.active(), Some(addr_a()));
+    assert_eq!(*active_rx.borrow(), Some(addr_a()));
+
+    // A `paused` status clears a pending resume without changing the active device.
+    pending_resume = Some((
+        addr_a(),
+        tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+    ));
+    let paused = props_msg(
+        BLUEZ_PLAYER_PATH,
+        "org.bluez.MediaPlayer1",
+        Some(Value::Str("paused".into())),
+    );
+    test_handle_player_props_msg(
+        &paused,
+        &mut state,
+        &bt,
+        &shared,
+        &active_tx,
+        &conn,
+        &mut pending_resume,
+    )
+    .await;
+    assert_eq!(pending_resume, None);
+    assert_eq!(state.active(), Some(addr_a()));
+
+    // While a handoff for the device is draining, `playing` only arms the debounce.
+    let _ = state.begin_handoff(addr_a());
+    let resumed = props_msg(
+        BLUEZ_PLAYER_PATH,
+        "org.bluez.MediaPlayer1",
+        Some(Value::Str("playing".into())),
+    );
+    test_handle_player_props_msg(
+        &resumed,
+        &mut state,
+        &bt,
+        &shared,
+        &active_tx,
+        &conn,
+        &mut pending_resume,
+    )
+    .await;
+    assert_eq!(pending_resume.map(|(addr, _)| addr), Some(addr_a()));
+    assert_eq!(state.handoff(), BtHandoffState::Draining);
+}

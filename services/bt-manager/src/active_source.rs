@@ -1073,6 +1073,28 @@ async fn handle_player_props_msg(
     }
 }
 
+#[cfg(feature = "test-util")]
+/// Test seam for [`handle_player_props_msg`] with an emitter-less context.
+pub async fn test_handle_player_props_msg(
+    msg: &zbus::Message,
+    state: &mut ActiveSourceState,
+    bt: &BluetoothDevice,
+    shared: &SharedActiveSource,
+    active_tx: &watch::Sender<Option<BtAddress>>,
+    control_conn: &Connection,
+    pending_resume: &mut Option<(BtAddress, tokio::time::Instant)>,
+) {
+    let ctx = ArbiterCtx {
+        bt,
+        shared,
+        emitter: None,
+        active_tx,
+        control_conn,
+        cover_art: None,
+    };
+    handle_player_props_msg(msg, state, &ctx, pending_resume).await;
+}
+
 async fn drive_arbiter_streams(
     state: &mut ActiveSourceState,
     ctx: &ArbiterCtx<'_>,
