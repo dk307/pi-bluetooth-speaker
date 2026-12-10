@@ -178,3 +178,239 @@ fn strips_redundant_artist_prefix_from_title_and_lyrics_tag() {
     assert_eq!(q3.artist.as_ref(), "Teddy Swims");
     assert_eq!(q3.title.as_ref(), "Lose Control");
 }
+
+fn scoring_candidate(
+    artist: &str,
+    title: &str,
+    album: Option<&str>,
+    release_type: CandidateReleaseType,
+    tag: &str,
+) -> TrackCandidate {
+    TrackCandidate {
+        provider: TrackProvider::Deezer,
+        artist: Box::from(artist),
+        title: Box::from(title),
+        album: album.map(Box::from),
+        release_type,
+        preview_url: Box::from("https://ex/p.jpg"),
+        hires_url: Box::from(format!("https://ex/{tag}.jpg")),
+        fallback_urls: vec![],
+    }
+}
+
+#[test]
+fn scoring_skips_empty_and_unrelated_candidates() {
+    let query = sanitize_track_query(Some("The Beatles"), Some("Hey Jude"), None, None)
+        .expect("valid query");
+    let candidates = vec![
+        scoring_candidate(
+            "   ",
+            "Hey Jude",
+            None,
+            CandidateReleaseType::Album,
+            "empty-artist",
+        ),
+        scoring_candidate(
+            "The Beatles",
+            "",
+            None,
+            CandidateReleaseType::Album,
+            "empty-title",
+        ),
+        scoring_candidate(
+            "Zzqqx Wkj",
+            "Plmokn Iuhg",
+            None,
+            CandidateReleaseType::Album,
+            "unrelated",
+        ),
+        scoring_candidate(
+            "The Beatles",
+            "Hey Jude",
+            None,
+            CandidateReleaseType::Album,
+            "exact",
+        ),
+    ];
+    let scored = score_candidates(&query, candidates, MatchStrictness::Balanced);
+    assert_eq!(scored.len(), 1);
+    assert_eq!(
+        scored[0].candidate.hires_url.as_ref(),
+        "https://ex/exact.jpg"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one candidate table asserting every album/release tier in score order"
+)]
+fn scoring_album_bonuses_release_tiers_and_stable_ties() {
+    let query = sanitize_track_query(
+        Some("The Beatles"),
+        Some("Hey Jude"),
+        Some("Abbey Road"),
+        None,
+    )
+    .expect("valid query with album");
+    // Exact artist+title gives 35 + 45 + 10 + 10 = 100 before album/release adjustments.
+    let candidates = vec![
+        scoring_candidate(
+            "The Beatles",
+            "Hey Jude",
+            None,
+            CandidateReleaseType::Album,
+            "none",
+        ),
+        scoring_candidate(
+            "The Beatles",
+            "Hey Jude",
+            Some("Abbey Road"),
+            CandidateReleaseType::Album,
+            "album-exact",
+        ),
+        scoring_candidate(
+            "The Beatles",
+            "Hey Jude",
+            Some("The Abbey Road"),
+            CandidateReleaseType::Album,
+            "album-near",
+        ),
+        scoring_candidate(
+            "The Beatles",
+            "Hey Jude",
+            Some("Zzz Qqq Xxx"),
+            CandidateReleaseType::Album,
+            "album-unrelated",
+        ),
+        scoring_candidate(
+            "The Beatles",
+            "Hey Jude",
+            Some("!!!"),
+            CandidateReleaseType::Album,
+            "album-empty",
+        ),
+        scoring_candidate(
+            "The Beatles",
+            "Hey Jude",
+            None,
+            CandidateReleaseType::Single,
+            "single",
+        ),
+        scoring_candidate(
+            "The Beatles",
+            "Hey Jude",
+            None,
+            CandidateReleaseType::Ep,
+            "ep",
+        ),
+        scoring_candidate(
+            "The Beatles",
+            "Hey Jude",
+            None,
+            CandidateReleaseType::Unknown,
+            "unknown",
+        ),
+        scoring_candidate(
+            "The Beatles",
+            "Hey Jude",
+            None,
+            CandidateReleaseType::Compilation,
+            "compilation",
+        ),
+    ];
+    let scored = score_candidates(&query, candidates, MatchStrictness::Balanced);
+    let tags: Vec<&str> = scored
+        .iter()
+        .map(|s| {
+            s.candidate
+                .hires_url
+                .strip_prefix("https://ex/")
+                .expect("tag prefix")
+                .strip_suffix(".jpg")
+                .expect("tag suffix")
+        })
+        .collect();
+    // Descending score; the three 108-point ties keep input order; the
+    // Compilation candidate (100 - 80 = 20) falls below the 45-point floor.
+    assert_eq!(
+        tags,
+        [
+            "album-exact",
+            "album-near",
+            "single",
+            "none",
+            "album-unrelated",
+            "album-empty",
+            "ep",
+            "unknown",
+        ]
+    );
+    let score_of = |tag: &str| {
+        scored
+            .iter()
+            .find(|s| s.candidate.hires_url.as_ref() == format!("https://ex/{tag}.jpg"))
+            .expect("candidate present")
+            .score
+    };
+    assert!((score_of("none") - 108.0).abs() < 1e-9);
+    assert!((score_of("album-exact") - 120.0).abs() < 1e-9);
+    assert!((score_of("album-near") - 113.0).abs() < 1e-9);
+    assert!((score_of("album-unrelated") - 108.0).abs() < 1e-9);
+    assert!((score_of("album-empty") - 108.0).abs() < 1e-9);
+    assert!((score_of("single") - 110.0).abs() < 1e-9);
+    assert!((score_of("ep") - 104.0).abs() < 1e-9);
+    assert!((score_of("unknown") - 100.0).abs() < 1e-9);
+}
+
+#[test]
+fn scoring_swapped_sum_wins_and_exact_bonus_paths() {
+    // Both orientations clear the floors (cross-similarity ~0.94); the
+    // swapped orientation sums higher (1.0 + 1.0) and must win.
+    let query = sanitize_track_query(
+        Some("Hello World Africa"),
+        Some("Hello Africa World"),
+        None,
+        None,
+    )
+    .expect("valid query");
+    let candidates = vec![scoring_candidate(
+        "Hello Africa World",
+        "Hello World Africa",
+        None,
+        CandidateReleaseType::Album,
+        "swapped",
+    )];
+    let scored = score_candidates(&query, candidates, MatchStrictness::Balanced);
+    assert_eq!(scored.len(), 1);
+    assert!(scored[0].matched_swapped);
+    assert!((scored[0].score - 108.0).abs() < 1e-9);
+
+    let query = sanitize_track_query(Some("The Beatles"), Some("Hey Jude"), None, None)
+        .expect("valid query");
+    // Artist exact (bonus), title near-miss (~0.95, no bonus).
+    let candidates = vec![scoring_candidate(
+        "The Beatles",
+        "Hey Judd",
+        None,
+        CandidateReleaseType::Album,
+        "artist-exact",
+    )];
+    let scored = score_candidates(&query, candidates, MatchStrictness::Balanced);
+    assert_eq!(scored.len(), 1);
+    assert!(!scored[0].matched_swapped);
+    assert!((95.0..=96.5).contains(&scored[0].score));
+
+    // Title exact (bonus), artist near-miss (~0.98, no bonus).
+    let candidates = vec![scoring_candidate(
+        "The Beatle",
+        "Hey Jude",
+        None,
+        CandidateReleaseType::Album,
+        "title-exact",
+    )];
+    let scored = score_candidates(&query, candidates, MatchStrictness::Balanced);
+    assert_eq!(scored.len(), 1);
+    assert!(!scored[0].matched_swapped);
+    assert!((96.5..=98.5).contains(&scored[0].score));
+}
