@@ -879,7 +879,8 @@ pub fn select_pause_target(
     find_media_control_path(objects, device).map(|p| (p, "org.bluez.MediaControl1"))
 }
 
-async fn pause_remote_player(conn: &Connection, device: BtAddress) {
+/// Sends `Pause` to `device`'s `BlueZ` player (best-effort).
+pub async fn pause_remote_player(conn: &Connection, device: BtAddress) {
     let Some(objects) = fetch_bluez_objects(conn).await else {
         return;
     };

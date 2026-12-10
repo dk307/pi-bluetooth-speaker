@@ -713,3 +713,167 @@ fn settle_does_not_promote_paused_lingering_second_device() {
     assert_eq!(out.active_changed, Some(None));
     assert_eq!(st.active(), None);
 }
+
+// ---------------------------------------------------------------------------
+// `pause_remote_player`: fake `org.bluez` ObjectManager + player/control
+// objects on a private bus.
+// ---------------------------------------------------------------------------
+
+const BLUEZ_PLAYER_PATH: &str = "/org/bluez/hci0/dev_C4_03_A8_BD_EF_74/avrcp/player0";
+const BLUEZ_CTRL_PATH: &str = "/org/bluez/hci0/dev_C4_03_A8_BD_EF_74";
+
+struct FakeObjectManager {
+    entries: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+}
+
+#[zbus::interface(name = "org.freedesktop.DBus.ObjectManager")]
+impl FakeObjectManager {
+    fn get_managed_objects(&self) -> speaker_bluetooth::connection::ManagedObjects {
+        let mut objs = speaker_bluetooth::connection::ManagedObjects::new();
+        for (path, iface) in self.entries.lock().unwrap().iter() {
+            let p: zbus::zvariant::OwnedObjectPath = path.as_str().try_into().unwrap();
+            let mut ifaces = std::collections::HashMap::new();
+            ifaces.insert(
+                iface.as_str().try_into().unwrap(),
+                std::collections::HashMap::new(),
+            );
+            objs.insert(p, ifaces);
+        }
+        objs
+    }
+}
+
+struct FakePauseIface {
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl FakePauseIface {
+    fn record(&self) -> Result<(), zbus::fdo::Error> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            Err(zbus::fdo::Error::Failed("pause rejected".into()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[zbus::interface(name = "org.bluez.MediaPlayer1")]
+impl FakePauseIface {
+    fn pause(&self) -> Result<(), zbus::fdo::Error> {
+        self.record()
+    }
+}
+
+struct FakeControlIface {
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl FakeControlIface {
+    fn record(&self) -> Result<(), zbus::fdo::Error> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            Err(zbus::fdo::Error::Failed("pause rejected".into()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[zbus::interface(name = "org.bluez.MediaControl1")]
+impl FakeControlIface {
+    fn pause(&self) -> Result<(), zbus::fdo::Error> {
+        self.record()
+    }
+}
+
+#[tokio::test]
+async fn pause_remote_player_prefers_player_falls_back_to_control_and_tolerates_failures() {
+    use bt_manager::active_source::pause_remote_player;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let daemon = PrivateDbusDaemon::spawn();
+    let addr = daemon.address.clone();
+    let client = zbus::connection::Builder::address(addr.as_str())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+
+    // No `org.bluez` owner at all: fetch fails, helper returns quietly.
+    pause_remote_player(&client, addr_a()).await;
+
+    let entries = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let player_calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let control_calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let fail = std::sync::Arc::new(AtomicBool::new(false));
+    let _server = zbus::connection::Builder::address(addr.as_str())
+        .unwrap()
+        .name("org.bluez")
+        .unwrap()
+        .serve_at(
+            "/",
+            FakeObjectManager {
+                entries: std::sync::Arc::clone(&entries),
+            },
+        )
+        .unwrap()
+        .serve_at(
+            BLUEZ_PLAYER_PATH,
+            FakePauseIface {
+                calls: std::sync::Arc::clone(&player_calls),
+                fail: std::sync::Arc::clone(&fail),
+            },
+        )
+        .unwrap()
+        .serve_at(
+            BLUEZ_CTRL_PATH,
+            FakeControlIface {
+                calls: std::sync::Arc::clone(&control_calls),
+                fail: std::sync::Arc::clone(&fail),
+            },
+        )
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+
+    let load = |c: &AtomicUsize| c.load(Ordering::SeqCst);
+
+    // ObjectManager knows no objects for the device: no target, no calls.
+    pause_remote_player(&client, addr_a()).await;
+    assert_eq!(load(&player_calls), 0);
+    assert_eq!(load(&control_calls), 0);
+
+    // MediaControl1-only device: Pause goes to the control interface.
+    *entries.lock().unwrap() = vec![(
+        BLUEZ_CTRL_PATH.to_string(),
+        "org.bluez.MediaControl1".to_string(),
+    )];
+    pause_remote_player(&client, addr_a()).await;
+    assert_eq!(load(&player_calls), 0);
+    assert_eq!(load(&control_calls), 1);
+
+    // MediaPlayer1 present: preferred over MediaControl1.
+    *entries.lock().unwrap() = vec![
+        (
+            BLUEZ_CTRL_PATH.to_string(),
+            "org.bluez.MediaControl1".to_string(),
+        ),
+        (
+            BLUEZ_PLAYER_PATH.to_string(),
+            "org.bluez.MediaPlayer1".to_string(),
+        ),
+    ];
+    pause_remote_player(&client, addr_a()).await;
+    assert_eq!(load(&player_calls), 1);
+    assert_eq!(load(&control_calls), 1);
+
+    // A rejected Pause is attempted, logged, and swallowed (best-effort).
+    fail.store(true, Ordering::SeqCst);
+    pause_remote_player(&client, addr_a()).await;
+    assert_eq!(load(&player_calls), 2);
+    assert_eq!(load(&control_calls), 1);
+}
