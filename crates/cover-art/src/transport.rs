@@ -245,18 +245,10 @@ impl Transport for LiveTransport {
 ///
 /// Production uses [`HickoryMirrorDns`]; tests inject a scripted fake through
 /// [`discover_mirrors_with_dns`] so the SRV → PTR → static orchestration is
-/// hermetically coverable without real DNS. The trait is crate-private in
-/// production builds and only re-exported under the `test-util` feature.
-#[cfg(feature = "test-util")]
+/// hermetically coverable without real DNS. The trait is declared once here —
+/// the `transport` module itself is crate-private, so it is never public API —
+/// and the crate root re-exports it only under the `test-util` feature.
 pub trait MirrorDns: Send + Sync {
-    /// Raw SRV target hostnames (still carrying any trailing dot).
-    fn srv_mirror_targets(&self) -> impl Future<Output = Vec<Box<str>>> + Send;
-    /// Raw reverse-PTR hostnames (still carrying any trailing dot).
-    fn ptr_mirror_hosts(&self) -> impl Future<Output = Vec<Box<str>>> + Send;
-}
-
-#[cfg(not(feature = "test-util"))]
-pub(crate) trait MirrorDns: Send + Sync {
     /// Raw SRV target hostnames (still carrying any trailing dot).
     fn srv_mirror_targets(&self) -> impl Future<Output = Vec<Box<str>>> + Send;
     /// Raw reverse-PTR hostnames (still carrying any trailing dot).
@@ -266,19 +258,10 @@ pub(crate) trait MirrorDns: Send + Sync {
 /// Discovers Radio-Browser mirrors through `dns` (SRV, then PTR, then static).
 ///
 /// Every result is normalized (trailing dots trimmed, empties dropped,
-/// sorted, deduplicated).
-#[cfg(feature = "test-util")]
+/// sorted, deduplicated). An empty SRV answer falls through to PTR, and an
+/// empty result from both falls back to the static mirror list, so this
+/// never fails: it reports what the given resolver observed.
 pub async fn discover_mirrors_with_dns<D>(dns: &D) -> Vec<Box<str>>
-where
-    D: MirrorDns,
-{
-    discover_mirrors_with_dns_impl(dns).await
-}
-
-#[cfg(not(feature = "test-util"))]
-pub(crate) use discover_mirrors_with_dns_impl as discover_mirrors_with_dns;
-
-pub(crate) async fn discover_mirrors_with_dns_impl<D>(dns: &D) -> Vec<Box<str>>
 where
     D: MirrorDns,
 {
