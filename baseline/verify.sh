@@ -94,6 +94,7 @@ check "/usr/local/bin/temp-read present and executable" "[ -x /usr/local/bin/tem
 echo ""
 echo "--- 7. Graphics, Quiet Appliance Console & Memory Optimization ---"
 check "Firmware splash disabled in /boot/firmware/config.txt" "grep -q '^disable_splash=1' /boot/firmware/config.txt"
+check "USB OTG dwc2 peripheral overlay in /boot/firmware/config.txt" "grep -q '^dtoverlay=dwc2,dr_mode=peripheral' /boot/firmware/config.txt"
 check "Kernel cmdline quiet, fbcon=map:9, 32bpp DSI & console off tty1" "! grep -qE '(^|[[:space:]])console=tty1([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])quiet([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])loglevel=0([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])logo\.nologo([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])vt\.global_cursor_default=0([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])fbcon=map:9([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])video=DSI-1:800x480-32@60([[:space:]]|$)' /boot/firmware/cmdline.txt && grep -qE '(^|[[:space:]])systemd\.show_status=false([[:space:]]|$)' /boot/firmware/cmdline.txt"
 check "Systemd quiet-appliance.conf exists" "[ -s /etc/systemd/system.conf.d/quiet-appliance.conf ]"
 check "getty@tty1.service is masked" "[ \"\$(systemctl is-enabled getty@tty1.service 2>/dev/null || true)\" = 'masked' ]"
