@@ -555,7 +555,7 @@ where
 #[cfg(not(feature = "test-util"))]
 pub(crate) use poll_loopback_step_impl as poll_loopback_step;
 
-fn poll_loopback_step_impl<R, S, W>(
+pub(crate) fn poll_loopback_step_impl<R, S, W>(
     subdevices: &[u32],
     prev: &mut HashMap<u32, LoopbackState>,
     from_event: bool,
@@ -658,7 +658,10 @@ pub fn loopback_state_from_values(active: Option<bool>, rate_raw: Option<i32>) -
 #[cfg(not(feature = "test-util"))]
 pub(crate) use loopback_state_from_values_impl as loopback_state_from_values;
 
-fn loopback_state_from_values_impl(active: Option<bool>, rate_raw: Option<i32>) -> LoopbackState {
+pub(crate) fn loopback_state_from_values_impl(
+    active: Option<bool>,
+    rate_raw: Option<i32>,
+) -> LoopbackState {
     LoopbackState {
         active: active.unwrap_or(false),
         rate_hz: rate_raw.and_then(|v| u32::try_from(v).ok()).unwrap_or(0),
