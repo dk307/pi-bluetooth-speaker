@@ -16,7 +16,7 @@ enable_review_labels_effort = true
 enable_review_labels_security = true
 persistent_comment = false
 extra_instructions = """
-Perform a high-effort, rigorous, and thorough code review for a Raspberry Pi 3 embedded audio/DSP appliance.
+Perform a high-effort, rigorous, and thorough code review for a Raspberry Pi 4 (BCM2711 / Cortex-A72) embedded audio/DSP appliance.
 Evaluate every file, hunk, and line against the Microsoft Pragmatic Rust Guidelines (services/.guidelines/microsoft-rust-guidelines.md, services/screen-manager/AGENTS.md, AGENTS.md):
 1. Mockable I/O (M-MOCKABLE-SYSCALLS, M-DI-HIERARCHY): Verify hardware I/O and peripherals are isolated behind inherent mocks (new_mocked()) rather than unmockable syscalls or leaky traits.
 2. Strong Typing & Invariants (M-STRONG-TYPES, M-STRONG-TYPES-GUARD): Verify domain newtypes validate invariants at construction time (SensorId, I2cAddress) and reject signed/invalid inputs at boundaries. Guard float types against NaN via .is_finite().
