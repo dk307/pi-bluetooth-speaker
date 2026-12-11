@@ -12,7 +12,7 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -39,6 +39,11 @@ struct FakeSources {
     calls: Arc<Mutex<Vec<String>>>,
     fail_next_command: Arc<AtomicBool>,
     fail_reads: Arc<AtomicBool>,
+    /// Counts property-read attempts (failing ones included), giving tests a
+    /// marker that the worker's signal-triggered refresh actually ran instead
+    /// of sleeping blindly. All three getters count because the worker proxy's
+    /// zbus property cache may serve an unchanged property without a bus call.
+    read_attempts: Arc<AtomicUsize>,
 }
 
 impl FakeSources {
@@ -69,6 +74,7 @@ impl FakeSources {
             calls: Arc::new(Mutex::new(Vec::new())),
             fail_next_command: Arc::new(AtomicBool::new(false)),
             fail_reads: Arc::new(AtomicBool::new(false)),
+            read_attempts: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -113,17 +119,20 @@ impl FakeSources {
 impl FakeSources {
     #[zbus(property)]
     fn active_source(&self) -> Result<String, zbus::fdo::Error> {
+        self.read_attempts.fetch_add(1, Ordering::Relaxed);
         self.fail_read_if_armed()?;
         Ok(self.state.lock().unwrap().active.clone())
     }
 
     #[zbus(property)]
     fn pinned_source(&self) -> String {
+        self.read_attempts.fetch_add(1, Ordering::Relaxed);
         self.state.lock().unwrap().pinned.clone()
     }
 
     #[zbus(property)]
     fn sources(&self) -> Vec<RawSourceTuple> {
+        self.read_attempts.fetch_add(1, Ordering::Relaxed);
         self.state.lock().unwrap().sources.clone()
     }
 
@@ -281,6 +290,7 @@ fn live_audio_sources_worker_publishes_commands_signals_and_errors() {
     let fake = FakeSources::new();
     let calls = Arc::clone(&fake.calls);
     let fail_reads = Arc::clone(&fake.fail_reads);
+    let read_attempts = Arc::clone(&fake.read_attempts);
     let _server = zbus::blocking::connection::Builder::address(address.as_str())
         .unwrap()
         .name("org.speaker.AudioManager")
@@ -349,10 +359,6 @@ fn live_audio_sources_worker_publishes_commands_signals_and_errors() {
         Some(false)
     );
 
-    // Let the `PropertiesChanged` subscription settle before simulating an
-    // external change below.
-    std::thread::sleep(Duration::from_millis(150));
-
     // Phase 3: queued commands reach the real D-Bus methods and the worker
     // refreshes its published snapshot afterwards.
     commands.push(SourceCommand::SelectSource(SOURCE_ID_MPD.into()));
@@ -374,21 +380,41 @@ fn live_audio_sources_worker_publishes_commands_signals_and_errors() {
     // re-reads); a `PinnedSource` signal is used as the trigger because its
     // emitter does not read `ActiveSource` while emitting.
     fail_reads.store(true, Ordering::Relaxed);
-    fake_proxy
-        .call::<_, _, ()>("PinSource", &(SOURCE_ID_BLUETOOTH,))
-        .unwrap();
-    std::thread::sleep(Duration::from_millis(350));
+    let attempts_before_signal = read_attempts.load(Ordering::Relaxed);
+    // Poll on the fake's read-attempt marker instead of a fixed sleep: it
+    // fires as soon as the worker's signal-triggered refresh has read a
+    // property, so the stale assertion below cannot race a slow worker tick.
+    // The trigger is re-fired each probe because a signal emitted before the
+    // `PropertiesChanged` subscription is armed would otherwise be lost;
+    // re-firing is idempotent (the same pin state is re-set and re-announced)
+    // and every attempt keeps reads failing, so no publish can occur.
+    assert!(
+        poll_until(Duration::from_secs(3), || {
+            fake_proxy
+                .call::<_, _, ()>("PinSource", &(SOURCE_ID_BLUETOOTH,))
+                .unwrap();
+            read_attempts.load(Ordering::Relaxed) > attempts_before_signal
+        }),
+        "timed out waiting for the worker to attempt the failing re-read"
+    );
     let stale = current_snapshot(&shared).expect("last good snapshot remains published");
     assert_eq!(stale.active_source.as_deref(), Some(SOURCE_ID_MPD));
 
     fail_reads.store(false, Ordering::Relaxed);
-    fake_proxy
-        .call::<_, _, ()>("SimulateExternalSelect", &(SOURCE_ID_BLUETOOTH,))
-        .unwrap();
-    wait_for_snapshot(
-        &shared,
-        "signal-driven snapshot",
-        active_is(SOURCE_ID_BLUETOOTH),
+    // Re-fire the external-change signal until the worker publishes it: a
+    // one-shot signal emitted before the `PropertiesChanged` subscription is
+    // armed would be lost and fail the run on a loaded runner. Re-firing is
+    // idempotent (the same external state is re-selected and re-announced).
+    assert!(
+        poll_until(Duration::from_secs(3), || {
+            fake_proxy
+                .call::<_, _, ()>("SimulateExternalSelect", &(SOURCE_ID_BLUETOOTH,))
+                .unwrap();
+            current_snapshot(&shared).is_some_and(|snapshot| {
+                snapshot.active_source.as_deref() == Some(SOURCE_ID_BLUETOOTH)
+            })
+        }),
+        "timed out waiting for signal-driven snapshot"
     );
 
     // Phase 5: a failed D-Bus command is logged and followed by a refresh,
