@@ -211,7 +211,22 @@ fn wait_for_snapshot(
     description: &str,
     predicate: impl Fn(&AudioSourcesState) -> bool,
 ) -> AudioSourcesState {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    wait_for_snapshot_deadline(shared, description, Duration::from_secs(3), predicate)
+}
+
+/// Waits up to `timeout` for `predicate` to hold over the published snapshot.
+///
+/// A caller whose snapshot only arrives after a slow production interval
+/// (e.g. the 5 s fallback poll) passes a deadline covering that interval
+/// instead of sleeping blindly first, so a delayed worker tick can never
+/// race the assertion on a loaded runner.
+fn wait_for_snapshot_deadline(
+    shared: &Arc<Mutex<BtSharedUpdate>>,
+    description: &str,
+    timeout: Duration,
+    predicate: impl Fn(&AudioSourcesState) -> bool,
+) -> AudioSourcesState {
+    let deadline = Instant::now() + timeout;
     loop {
         if let Some(snapshot) = current_snapshot(shared)
             && predicate(&snapshot)
@@ -303,9 +318,16 @@ fn live_audio_sources_worker_publishes_commands_signals_and_errors() {
     std::thread::sleep(Duration::from_millis(400));
     assert!(current_snapshot(&shared).is_none());
     fail_reads.store(false, Ordering::Relaxed);
-    std::thread::sleep(Duration::from_millis(5_500));
 
-    let initial = wait_for_snapshot(&shared, "initial snapshot", active_is(SOURCE_ID_BLUETOOTH));
+    // The snapshot only appears on the worker's next 5 s fallback poll tick;
+    // wait on the predicate with a deadline covering that interval rather
+    // than sleeping blindly and racing a delayed tick.
+    let initial = wait_for_snapshot_deadline(
+        &shared,
+        "initial snapshot",
+        Duration::from_secs(10),
+        active_is(SOURCE_ID_BLUETOOTH),
+    );
     assert_eq!(initial.pinned_source, None);
     assert_eq!(initial.sources.len(), 2);
     assert_eq!(
