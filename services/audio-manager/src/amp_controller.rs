@@ -146,8 +146,6 @@ pub struct AmpController {
     mirror: Arc<tokio::sync::Mutex<AmpState>>,
     /// Broadcasts logical user volume percentage changes for in-process sync tasks.
     level_tx: tokio::sync::watch::Sender<u8>,
-    /// Broadcasts logical user mute intent changes for in-process sync tasks.
-    muted_tx: tokio::sync::watch::Sender<bool>,
     /// Pending debounced disk persistence deadline (`Some` when `state` is dirty).
     persist_deadline: Option<tokio::time::Instant>,
 }
@@ -182,7 +180,6 @@ impl AmpController {
         let (level_tx, _) = tokio::sync::watch::channel(
             initial.level_percent(&speaker_hardware::amp::PERCENT_TO_RAW),
         );
-        let (muted_tx, _) = tokio::sync::watch::channel(initial.muted);
         Self {
             backend,
             device,
@@ -200,7 +197,6 @@ impl AmpController {
             regs_initialized: false,
             mirror: Arc::new(tokio::sync::Mutex::new(initial)),
             level_tx,
-            muted_tx,
             persist_deadline: None,
         }
     }
@@ -209,24 +205,6 @@ impl AmpController {
     #[must_use]
     pub fn subscribe_level(&self) -> tokio::sync::watch::Receiver<u8> {
         self.level_tx.subscribe()
-    }
-
-    /// Subscribes to logical user mute intent updates.
-    #[must_use]
-    pub fn subscribe_muted(&self) -> tokio::sync::watch::Receiver<bool> {
-        self.muted_tx.subscribe()
-    }
-
-    fn notify_muted(&self) {
-        let muted = self.state.muted;
-        self.muted_tx.send_if_modified(|cur| {
-            if *cur == muted {
-                false
-            } else {
-                *cur = muted;
-                true
-            }
-        });
     }
 
     /// Shared state mirror for D-Bus property reads (updated after every
@@ -378,7 +356,6 @@ impl AmpController {
                 // the stream keeps running muted and a later unmute can
                 // restore it without a new handshake.
                 self.gpio.set_hardware_mute(true)?;
-                self.notify_muted();
                 info!("SetMute(true) applied");
             }
             AmpCommandKind::SetMute(false) => {
@@ -391,7 +368,6 @@ impl AmpController {
                     self.gpio.set_hardware_mute(false)?;
                     self.ctrl = CtrlState::Playing;
                     self.stream_live = true;
-                    self.notify_muted();
                     info!("SetMute(false) applied while the stream is live");
                 } else if self.ctrl == CtrlState::Muted || self.ctrl == CtrlState::Faulted {
                     // No running stream (or faulted): record the user's
@@ -404,7 +380,6 @@ impl AmpController {
                     let new_state = self.state.unmute();
                     self.state = new_state;
                     self.persist(&new_state).await;
-                    self.notify_muted();
                     info!(
                         "Unmute recorded without running stream; audio path stays muted until StreamStarting"
                     );

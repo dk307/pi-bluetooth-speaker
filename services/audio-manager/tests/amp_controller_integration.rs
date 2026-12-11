@@ -1563,18 +1563,4 @@ async fn subscribe_level_notifies_on_change_and_deduplicates_same_percent() {
         .unwrap();
     assert!(level_rx.has_changed().unwrap());
     assert_eq!(*level_rx.borrow_and_update(), 62);
-
-    let mut muted_rx = f.controller.subscribe_muted();
-    f.controller
-        .handle_command(AmpCommandKind::SetMute(true))
-        .await
-        .unwrap();
-    assert!(muted_rx.has_changed().unwrap());
-    assert!(*muted_rx.borrow_and_update());
-    f.controller
-        .handle_command(AmpCommandKind::SetMute(false))
-        .await
-        .unwrap();
-    assert!(muted_rx.has_changed().unwrap());
-    assert!(!*muted_rx.borrow_and_update());
 }

@@ -136,7 +136,7 @@ Verified on `dietpi2` (`192.168.2.179`, Raspberry Pi 4B Rev 1.5, `6.18.65+rpt-rp
 ---
 
 ### Phase 4: UAC2 Feature Unit Volume/Mute Sync (**Disabled**) & HID Consumer Control (**Implemented**)
-1. `uac2-gadget-setup.sh` sets `c_volume_present=0` and `c_mute_present=0` so USB hosts output at unity gain and volume/mute remain controlled exclusively on the speaker (`AmpController`). (`uac2_volume_sync.rs` and `AmpController::subscribe_muted()` remain in `audio-manager` unused/unspawned.)
+1. `uac2-gadget-setup.sh` sets `c_volume_present=0` and `c_mute_present=0` so USB hosts output at unity gain and volume/mute remain controlled exclusively on the speaker (`AmpController`).
 2. Consumer-Control-only `hid.usb0` (`/dev/hidg0`, Play/Pause `0xCD`, Next `0xB5`, Previous `0xB6`) remains enabled in `uac2-gadget-setup.sh`, with `UsbHidKey` dispatch + `"UAC2"` top-bar badge / `"Protocol": "USB Audio 2.0 (Async)"` Codec HUD in `services/screen-manager/`.
 
 ---
