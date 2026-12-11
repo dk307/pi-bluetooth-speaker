@@ -10,10 +10,13 @@
 //! same private bus, so the real proxy, property, signal, timeout, and
 //! command paths run exactly as in production.
 
+mod common;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use common::poll_until;
 use screen_manager::daemon::BtSharedUpdate;
 use screen_manager::ui::sources_worker::{join_worker, spawn_audio_sources_worker};
 use screen_manager::ui::{
@@ -226,33 +229,33 @@ fn wait_for_snapshot_deadline(
     timeout: Duration,
     predicate: impl Fn(&AudioSourcesState) -> bool,
 ) -> AudioSourcesState {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(snapshot) = current_snapshot(shared)
-            && predicate(&snapshot)
-        {
-            return snapshot;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for audio-sources snapshot: {description}"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let mut found = None;
+    assert!(
+        poll_until(timeout, || {
+            if let Some(snapshot) = current_snapshot(shared)
+                && predicate(&snapshot)
+            {
+                found = Some(snapshot);
+                return true;
+            }
+            false
+        }),
+        "timed out waiting for audio-sources snapshot: {description}"
+    );
+    found.expect("poll_until succeeds only after the probe captured a snapshot")
 }
 
 fn wait_for_call_count(calls: &Arc<Mutex<Vec<String>>>, minimum: usize) {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        if calls.lock().unwrap().len() >= minimum {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for fake AudioSources1 call count >= {minimum}"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    assert!(
+        poll_until(Duration::from_secs(3), || {
+            calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len()
+                >= minimum
+        }),
+        "timed out waiting for fake AudioSources1 call count >= {minimum}"
+    );
 }
 
 fn active_is(expected: &str) -> impl Fn(&AudioSourcesState) -> bool {

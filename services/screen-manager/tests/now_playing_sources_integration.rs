@@ -2,10 +2,13 @@
 //! Integration tests for source-agnostic Now Playing abstraction, MPD
 //! capabilities (seek, repeat, random, album art), and `AudioSources1` switching.
 
+mod common;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use common::poll_until;
 use screen_manager::daemon::{BtSharedUpdate, apply_shared_bt_state};
 use screen_manager::ui::sources_worker::{
     join_worker, spawn_audio_sources_worker, spawn_mpd_monitor_with_cache,
@@ -401,17 +404,13 @@ fn wait_for_shared(
     shared: &Arc<Mutex<BtSharedUpdate>>,
     pred: impl Fn(&BtSharedUpdate) -> bool,
 ) -> bool {
-    for _ in 0..200 {
-        if pred(
+    poll_until(Duration::from_secs(5), || {
+        pred(
             &shared
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
-        ) {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    false
+        )
+    })
 }
 
 fn cover_inner_is_some(update: &BtSharedUpdate) -> bool {
