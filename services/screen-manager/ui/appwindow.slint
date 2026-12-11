@@ -691,6 +691,7 @@ export component MainWindow inherits Window {
             spectrum_led_mask: root.viz_spectrum_led_mask;
             has_cover_art: root.has_cover_art;
             cover_image: root.cover_image;
+            active_source_id: root.active_source_id;
             close_requested => {
                 root.visualizer_active = false;
                 root.close_visualizer();

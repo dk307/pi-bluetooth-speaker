@@ -381,16 +381,21 @@ export component NowPlayingView inherits Rectangle {
                 }
 
                 // 2. Cover Art Placeholder (when no cover art)
-                if !root.has_cover_art : Image {
-                    width: root.active_source_id == "usb" ? 180px : parent.width;
-                    height: root.active_source_id == "usb" ? 180px : parent.height;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
+                if !root.has_cover_art && root.active_source_id == "usb" : Image {
+                    width: 100%;
+                    height: 100%;
+                    source: @image-url("../../../assets/icons/usb-cover-art.svg");
+                    image-fit: cover;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                if !root.has_cover_art && root.active_source_id != "usb" : Image {
+                    width: 100%;
+                    height: 100%;
                     source: root.active_source_id == "rmpd"
                         ? @image-url("../../../assets/icons/mpd-cover-placeholder.svg")
-                        : (root.active_source_id == "usb"
-                            ? @image-url("../../../assets/icons/usb.svg")
-                            : @image-url("../../../assets/icons/cover-placeholder.svg"));
+                        : @image-url("../../../assets/icons/cover-placeholder.svg");
                     colorize: MaterialPalette.primary;
                     image-fit: contain;
                     horizontal-alignment: center;
