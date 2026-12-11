@@ -90,12 +90,9 @@ echo 3 > "${FUNC_DIR}/c_hs_bint"
 echo 5 > "${FUNC_DIR}/fb_max"
 # 0x0301 (769) = USB Audio Speaker terminal type
 echo 769 > "${FUNC_DIR}/c_terminal_type"
-# Phase 4: UAC2 Feature Unit (-60.0 to 0.0 dB in 0.5 dB steps; 1/256 dB units)
-echo 1 > "${FUNC_DIR}/c_volume_present"
-echo 1 > "${FUNC_DIR}/c_mute_present"
-echo -15360 > "${FUNC_DIR}/c_volume_min"
-echo 0 > "${FUNC_DIR}/c_volume_max"
-echo 128 > "${FUNC_DIR}/c_volume_res"
+# Disable UAC2 Feature Unit volume/mute so volume stays exclusively on the speaker
+echo 0 > "${FUNC_DIR}/c_volume_present"
+echo 0 > "${FUNC_DIR}/c_mute_present"
 
 ln -sfn "${FUNC_DIR}" "${CFG_DIR}/uac2.usb0"
 

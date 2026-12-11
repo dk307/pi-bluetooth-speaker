@@ -135,11 +135,9 @@ Verified on `dietpi2` (`192.168.2.179`, Raspberry Pi 4B Rev 1.5, `6.18.65+rpt-rp
 
 ---
 
-### Phase 4: Bidirectional UAC2 Volume, Mute & HID Consumer Control (**Implemented**)
-1. Enabled `c_volume_present=1`, `c_mute_present=1` in `uac2-gadget-setup.sh` with `c_volume_min=-15360`, `c_volume_max=0`, `c_volume_res=128` (`-60..0 dB` in `0.5 dB` steps), exposing `PCM Capture Volume` (`0..120`) and `PCM Capture Switch` (`on`/`off`) on `hw:UAC2Gadget`.
-2. Added `AmpController::subscribe_muted()` (`services/audio-manager/src/amp_controller.rs`) and `ActiveSource == "usb"`-gated `uac2_volume_sync.rs` (`services/audio-manager/src/sources/uac2_volume_sync.rs`) subscribing to `PCM Capture Volume` / `PCM Capture Switch` ALSA ctl events and writing local `AmpController` changes back with echo suppression (`tokio::time::Instant` settle window).
-   - *Host OS note:* Windows and macOS honor UAC2 Feature Unit `ep_int_desc` notifications; stock Android USB Audio HAL writes `SET_CUR` on phone volume changes (Android → Pi sync works) but ignores DAC `ep_int_desc` volume notifications in its UI slider.
-3. Added Consumer-Control-only `hid.usb0` (`/dev/hidg0`, Play/Pause `0xCD`, Next `0xB5`, Previous `0xB6`) in `uac2-gadget-setup.sh` and wired `UsbHidKey` dispatch + `"UAC2 • <rate> • 24-bit • Stereo"` subtitle + `"UAC2"` top-bar badge / `"Protocol": "USB Audio 2.0 (Async)"` Codec HUD in `services/screen-manager/`.
+### Phase 4: UAC2 Feature Unit Volume/Mute Sync (**Disabled**) & HID Consumer Control (**Implemented**)
+1. `uac2-gadget-setup.sh` sets `c_volume_present=0` and `c_mute_present=0` so USB hosts output at unity gain and volume/mute remain controlled exclusively on the speaker (`AmpController`). (`uac2_volume_sync.rs` and `AmpController::subscribe_muted()` remain in `audio-manager` unused/unspawned.)
+2. Consumer-Control-only `hid.usb0` (`/dev/hidg0`, Play/Pause `0xCD`, Next `0xB5`, Previous `0xB6`) remains enabled in `uac2-gadget-setup.sh`, with `UsbHidKey` dispatch + `"UAC2"` top-bar badge / `"Protocol": "USB Audio 2.0 (Async)"` Codec HUD in `services/screen-manager/`.
 
 ---
 

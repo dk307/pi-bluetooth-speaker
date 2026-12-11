@@ -267,7 +267,6 @@ async fn run_i2c_mode(config: Config) -> anyhow::Result<()> {
                 Some(connection.clone()),
             ));
         let amp_level_rx = controller.subscribe_level();
-        let amp_muted_rx = controller.subscribe_muted();
         for def in source_registry.definitions() {
             match &def.control {
                 crate::sources::registry::ControlSpec::MpdTcp { host, port } => {
@@ -281,22 +280,8 @@ async fn run_i2c_mode(config: Config) -> anyhow::Result<()> {
                         Some(connection.clone()),
                     ));
                 }
-                crate::sources::registry::ControlSpec::None => {
-                    if let crate::sources::registry::CaptureSpec::AlsaDirect { device, .. } =
-                        &def.capture
-                    {
-                        tokio::spawn(crate::sources::uac2_volume_sync::run_uac2_volume_sync(
-                            def.id.clone(),
-                            device.clone(),
-                            source_snapshot.clone(),
-                            cmd_tx.clone(),
-                            amp_level_rx.clone(),
-                            amp_muted_rx.clone(),
-                            Some(connection.clone()),
-                        ));
-                    }
-                }
-                crate::sources::registry::ControlSpec::BluetoothDbus => {}
+                crate::sources::registry::ControlSpec::None
+                | crate::sources::registry::ControlSpec::BluetoothDbus => {}
             }
         }
         let source_mgr = crate::sources::manager::SourceManager::new(
