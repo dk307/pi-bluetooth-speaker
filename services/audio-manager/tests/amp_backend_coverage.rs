@@ -341,152 +341,94 @@ fn amp_state_hardware_level_percent_muted() {
 
 use std::sync::{Arc, Mutex};
 
-use audio_manager::AmpError;
 use audio_manager::amp_backend::test_write_state_pop_free;
+use audio_manager::{AmpError, AmpResult};
 
-#[tokio::test]
-async fn pop_free_muted_applies_mute_before_level() {
+/// Drives [`test_write_state_pop_free`] with recording step closures.
+///
+/// Returns the outcome plus the recorded step log in execution order;
+/// `mute_fails` / `level_fails` inject a failure into that step.
+async fn run_pop_free(
+    state: &AmpState,
+    mute_fails: bool,
+    level_fails: bool,
+) -> (AmpResult<AmpState>, Vec<String>) {
     let calls = Arc::new(Mutex::new(Vec::<String>::new()));
     let mute_calls = Arc::clone(&calls);
     let level_calls = Arc::clone(&calls);
-    let state = AmpState::new(42, true).unwrap();
-    let applied = test_write_state_pop_free(
-        &state,
+    let outcome = test_write_state_pop_free(
+        state,
         move |muted| {
             let calls = Arc::clone(&mute_calls);
             async move {
                 calls.lock().unwrap().push(format!("mute:{muted}"));
-                Ok(())
+                if mute_fails {
+                    Err(AmpError::internal("mute step failed"))
+                } else {
+                    Ok(())
+                }
             }
         },
         move |level_raw| {
             let calls = Arc::clone(&level_calls);
             async move {
                 calls.lock().unwrap().push(format!("level:{level_raw}"));
-                Ok(())
+                if level_fails {
+                    Err(AmpError::internal("level step failed"))
+                } else {
+                    Ok(())
+                }
             }
         },
     )
-    .await
-    .unwrap();
+    .await;
+    let recorded = calls.lock().unwrap().clone();
+    (outcome, recorded)
+}
+
+#[tokio::test]
+async fn pop_free_muted_applies_mute_before_level() {
+    let state = AmpState::new(42, true).unwrap();
+    let (outcome, calls) = run_pop_free(&state, false, false).await;
+    let applied = outcome.unwrap();
     assert_eq!(applied.level_raw, 42);
     assert!(applied.muted);
-    assert_eq!(*calls.lock().unwrap(), ["mute:true", "level:42"]);
+    assert_eq!(calls, ["mute:true", "level:42"]);
 }
 
 #[tokio::test]
 async fn pop_free_unmuted_applies_level_before_clearing_mute() {
-    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
-    let mute_calls = Arc::clone(&calls);
-    let level_calls = Arc::clone(&calls);
     let state = AmpState::new(42, false).unwrap();
-    let applied = test_write_state_pop_free(
-        &state,
-        move |muted| {
-            let calls = Arc::clone(&mute_calls);
-            async move {
-                calls.lock().unwrap().push(format!("mute:{muted}"));
-                Ok(())
-            }
-        },
-        move |level_raw| {
-            let calls = Arc::clone(&level_calls);
-            async move {
-                calls.lock().unwrap().push(format!("level:{level_raw}"));
-                Ok(())
-            }
-        },
-    )
-    .await
-    .unwrap();
+    let (outcome, calls) = run_pop_free(&state, false, false).await;
+    let applied = outcome.unwrap();
     assert_eq!(applied.level_raw, 42);
     assert!(!applied.muted);
-    assert_eq!(*calls.lock().unwrap(), ["level:42", "mute:false"]);
+    assert_eq!(calls, ["level:42", "mute:false"]);
 }
 
 #[tokio::test]
 async fn pop_free_mute_failure_when_muting_skips_level() {
-    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
-    let mute_calls = Arc::clone(&calls);
-    let level_calls = Arc::clone(&calls);
     let state = AmpState::new(42, true).unwrap();
-    let err = test_write_state_pop_free(
-        &state,
-        move |muted| {
-            let calls = Arc::clone(&mute_calls);
-            async move {
-                calls.lock().unwrap().push(format!("mute:{muted}"));
-                Err(AmpError::internal("mute step failed"))
-            }
-        },
-        move |level_raw| {
-            let calls = Arc::clone(&level_calls);
-            async move {
-                calls.lock().unwrap().push(format!("level:{level_raw}"));
-                Ok(())
-            }
-        },
-    )
-    .await
-    .unwrap_err();
+    let (outcome, calls) = run_pop_free(&state, true, false).await;
+    let err = outcome.unwrap_err();
     assert!(err.to_string().contains("mute step failed"));
-    assert_eq!(*calls.lock().unwrap(), ["mute:true"]);
+    assert_eq!(calls, ["mute:true"]);
 }
 
 #[tokio::test]
 async fn pop_free_level_failure_when_unmuting_keeps_mute() {
-    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
-    let mute_calls = Arc::clone(&calls);
-    let level_calls = Arc::clone(&calls);
     let state = AmpState::new(42, false).unwrap();
-    let err = test_write_state_pop_free(
-        &state,
-        move |muted| {
-            let calls = Arc::clone(&mute_calls);
-            async move {
-                calls.lock().unwrap().push(format!("mute:{muted}"));
-                Ok(())
-            }
-        },
-        move |level_raw| {
-            let calls = Arc::clone(&level_calls);
-            async move {
-                calls.lock().unwrap().push(format!("level:{level_raw}"));
-                Err(AmpError::internal("level step failed"))
-            }
-        },
-    )
-    .await
-    .unwrap_err();
+    let (outcome, calls) = run_pop_free(&state, false, true).await;
+    let err = outcome.unwrap_err();
     assert!(err.to_string().contains("level step failed"));
-    assert_eq!(*calls.lock().unwrap(), ["level:42"]);
+    assert_eq!(calls, ["level:42"]);
 }
 
 #[tokio::test]
 async fn pop_free_level_failure_when_muting_still_propagates() {
-    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
-    let mute_calls = Arc::clone(&calls);
-    let level_calls = Arc::clone(&calls);
     let state = AmpState::new(42, true).unwrap();
-    let err = test_write_state_pop_free(
-        &state,
-        move |muted| {
-            let calls = Arc::clone(&mute_calls);
-            async move {
-                calls.lock().unwrap().push(format!("mute:{muted}"));
-                Ok(())
-            }
-        },
-        move |level_raw| {
-            let calls = Arc::clone(&level_calls);
-            async move {
-                calls.lock().unwrap().push(format!("level:{level_raw}"));
-                Err(AmpError::internal("level step failed"))
-            }
-        },
-    )
-    .await
-    .unwrap_err();
+    let (outcome, calls) = run_pop_free(&state, false, true).await;
+    let err = outcome.unwrap_err();
     assert!(err.to_string().contains("level step failed"));
-    assert_eq!(*calls.lock().unwrap(), ["mute:true", "level:42"]);
+    assert_eq!(calls, ["mute:true", "level:42"]);
 }
