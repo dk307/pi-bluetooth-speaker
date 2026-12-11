@@ -60,7 +60,7 @@ pub use transport::{
 /// tests can drive [`discover_mirrors_with_dns`] with a scripted fake.
 #[cfg(feature = "test-util")]
 #[doc(inline)]
-pub use transport::{MirrorDns, discover_mirrors_with_dns};
+pub use transport::{MirrorDns, ScriptedDns, discover_mirrors_with_dns};
 #[doc(inline)]
 pub use visual_verify::{VisualVerifyMetrics, VisualVerifyOutcome, verify_cover_match};
 

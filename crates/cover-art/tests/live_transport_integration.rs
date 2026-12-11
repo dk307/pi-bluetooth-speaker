@@ -12,8 +12,8 @@ use std::thread;
 use std::time::Duration;
 
 use speaker_cover_art::{
-    BodyCap, HttpFetch, LiveTransport, MirrorDns, STATIC_RADIO_BROWSER_MIRRORS, Transport,
-    discover_mirrors_with_dns,
+    BodyCap, HttpFetch, LiveTransport, MirrorDns, STATIC_RADIO_BROWSER_MIRRORS, ScriptedDns,
+    Transport, discover_mirrors_with_dns,
 };
 
 fn read_request_head(stream: &mut TcpStream) -> String {
@@ -280,28 +280,13 @@ fn live_head_redirect_target_only_returns_absolute_http_locations() {
     );
 }
 
-struct FakeDns {
-    srv: Vec<Box<str>>,
-    ptr: Vec<Box<str>>,
-}
-
-impl MirrorDns for FakeDns {
-    fn srv_mirror_targets(&self) -> impl Future<Output = Vec<Box<str>>> + Send {
-        std::future::ready(self.srv.clone())
-    }
-
-    fn ptr_mirror_hosts(&self) -> impl Future<Output = Vec<Box<str>>> + Send {
-        std::future::ready(self.ptr.clone())
-    }
-}
-
 fn boxed(items: &[&str]) -> Vec<Box<str>> {
     items.iter().map(|item| Box::from(*item)).collect()
 }
 
 #[tokio::test]
 async fn discover_mirrors_prefers_normalized_srv_targets() {
-    let dns = FakeDns {
+    let dns = MirrorDns::Scripted(ScriptedDns {
         srv: boxed(&[
             "nl1.api.radio-browser.info.",
             "de1.api.radio-browser.info.",
@@ -309,7 +294,7 @@ async fn discover_mirrors_prefers_normalized_srv_targets() {
             "",
         ]),
         ptr: boxed(&["ptr.example."]),
-    };
+    });
 
     let mirrors = discover_mirrors_with_dns(&dns).await;
     assert_eq!(
@@ -320,14 +305,14 @@ async fn discover_mirrors_prefers_normalized_srv_targets() {
 
 #[tokio::test]
 async fn discover_mirrors_falls_back_to_normalized_ptr_hosts() {
-    let dns = FakeDns {
+    let dns = MirrorDns::Scripted(ScriptedDns {
         srv: Vec::new(),
         ptr: boxed(&[
             "nl1.api.radio-browser.info.",
             "de1.api.radio-browser.info.",
             "nl1.api.radio-browser.info.",
         ]),
-    };
+    });
 
     let mirrors = discover_mirrors_with_dns(&dns).await;
     assert_eq!(
@@ -338,10 +323,10 @@ async fn discover_mirrors_falls_back_to_normalized_ptr_hosts() {
 
 #[tokio::test]
 async fn discover_mirrors_falls_back_to_static_list() {
-    let dns = FakeDns {
+    let dns = MirrorDns::Scripted(ScriptedDns {
         srv: Vec::new(),
         ptr: Vec::new(),
-    };
+    });
 
     let mirrors = discover_mirrors_with_dns(&dns).await;
     assert_eq!(mirrors, boxed(STATIC_RADIO_BROWSER_MIRRORS));
