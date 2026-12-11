@@ -181,6 +181,13 @@ impl FakeSources {
 }
 
 /// Serializes every reader/writer of `DBUS_SYSTEM_BUS_ADDRESS` in this binary.
+///
+/// The binary deliberately runs exactly one test (see the module docs) so no
+/// two tests race on the process-wide environment variable; the guard is held
+/// for that test's whole lifetime, from before the first `set_bus_env` until
+/// after `clear_bus_env`. A `PrivateBusGuard` cannot replace it because it
+/// ties restore to bus spawn, while this test must clear and later re-set the
+/// variable mid-test around its two worker phases.
 static ENV_GUARD: Mutex<()> = Mutex::new(());
 
 fn lock_env() -> std::sync::MutexGuard<'static, ()> {
