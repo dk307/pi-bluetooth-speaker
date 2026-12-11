@@ -1,6 +1,8 @@
 //! Integration tests for the single-active-Bluetooth-source arbiter
 //! (`ActiveSourceState` + `org.speaker.Bluetooth1` D-Bus service).
 
+mod common;
+
 use bt_manager::active_source::{
     ActiveSourceState, ArbiterOutcome, BtHandoffState, SharedActiveSource, serve_active_source_on,
 };
@@ -885,18 +887,17 @@ async fn pause_remote_player_prefers_player_falls_back_to_control_and_tolerates_
 )]
 async fn player_props_handler_decodes_status_and_drives_arbiter() {
     use bt_manager::active_source::test_handle_player_props_msg;
-    use std::collections::HashMap;
     use zbus::zvariant::Value;
 
     fn props_msg(path: &str, iface: &str, status: Option<Value<'_>>) -> zbus::Message {
-        let mut changed: HashMap<String, Value<'_>> = HashMap::new();
-        if let Some(status) = status {
-            changed.insert("Status".to_string(), status);
-        }
-        zbus::Message::signal(path, "org.freedesktop.DBus.Properties", "PropertiesChanged")
-            .unwrap()
-            .build(&(iface, changed, Vec::<&str>::new()))
-            .unwrap()
+        common::props_signal(
+            path,
+            iface,
+            status
+                .map(|status| ("Status", status))
+                .into_iter()
+                .collect(),
+        )
     }
 
     let daemon = PrivateDbusDaemon::spawn();

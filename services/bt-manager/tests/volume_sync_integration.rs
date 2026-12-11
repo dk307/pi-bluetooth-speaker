@@ -1,5 +1,7 @@
 //! Integration tests for the volume-sync state machine and D-Bus parsers.
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex,
@@ -11,6 +13,7 @@ use bt_manager::volume_sync::{
     ECHO_CAPACITY, FRESH_PCM_SETTLE, VolumeSyncState, a2dp_volume, interfaces_added_path,
     is_bluealsa_volume_signal,
 };
+use common::props_signal;
 use speaker_bluetooth::{BlueAlsaPcm, BtAddress};
 
 fn pcm(path: &str, running: bool, volume_percent: Option<u8>) -> BlueAlsaPcm {
@@ -390,17 +393,6 @@ async fn handle_sources_signal_processes_active_source_and_errors() {
 // ---------------------------------------------------------------------------
 // handle_bluealsa_props_signal / handle_amp_signal coverage (CRAP offenders).
 // ---------------------------------------------------------------------------
-
-fn props_signal(
-    path: &str,
-    interface: &str,
-    props: HashMap<&str, zbus::zvariant::Value<'_>>,
-) -> zbus::Message {
-    zbus::Message::signal(path, "org.freedesktop.DBus.Properties", "PropertiesChanged")
-        .unwrap()
-        .build(&(interface, props, Vec::<&str>::new()))
-        .unwrap()
-}
 
 /// Fake `org.speaker.AudioManager1` amp service recording `SetLevel` calls.
 struct FakeAmp {
