@@ -365,10 +365,15 @@ async fn source_manager_routes_seeded_usb_192k_to_camilladsp() {
 
 #[tokio::test]
 async fn spawn_uac2_watcher_recovers_missing_card_and_exits_on_rx_drop() {
+    let dir = speaker_common::diag::ScopedTempDir::new("uac2-cards-test");
+    let cards_path = dir.path().join("cards");
+    std::fs::write(&cards_path, " 0 [Loopback       ]: Loopback - Loopback\n")
+        .expect("write mock cards");
     let (tx, rx) = tokio::sync::mpsc::channel(4);
-    let handle = audio_manager::sources::uac2_watch::spawn_uac2_watcher(
+    let handle = audio_manager::sources::uac2_watch::spawn_uac2_watcher_with_cards_path(
         SourceId::parse("usb").unwrap(),
         Box::from("hw:NonExistentUac2TestCard,0"),
+        cards_path.into_boxed_path(),
         tx,
     );
     tokio::time::sleep(Duration::from_millis(50)).await;

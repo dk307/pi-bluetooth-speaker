@@ -105,6 +105,8 @@ if mkdir -p "${HID_DIR}" 2>/dev/null; then
     echo 1 > "${HID_DIR}/report_length"
     printf '\x05\x0c\x09\x01\xa1\x01\x15\x00\x25\x01\x75\x01\x95\x03\x09\xcd\x09\xb5\x09\xb6\x81\x02\x95\x05\x81\x03\xc0' > "${HID_DIR}/report_desc"
     ln -sfn "${HID_DIR}" "${CFG_DIR}/hid.usb0"
+else
+    echo "uac2-gadget-setup: usb_f_hid unavailable; HID media keys disabled" >&2
 fi
 
 printf '%s\n' "${udc_name}" > "${GADGET_DIR}/UDC"

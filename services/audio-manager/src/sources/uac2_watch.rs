@@ -342,14 +342,32 @@ pub fn spawn_uac2_watcher(
     configured_device: Box<str>,
     tx: mpsc::Sender<(SourceId, SourceWatchEvent, bool)>,
 ) -> JoinHandle<()> {
+    spawn_uac2_watcher_with_cards_path(
+        source_id,
+        configured_device,
+        Path::new("/proc/asound/cards").into(),
+        tx,
+    )
+}
+
+/// Spawns the background UAC2 watcher against an explicit `/proc/asound/cards` path
+/// so host integration tests stay hermetic even on gadget-enabled hardware.
+#[must_use]
+pub fn spawn_uac2_watcher_with_cards_path(
+    source_id: SourceId,
+    configured_device: Box<str>,
+    proc_cards_path: Box<Path>,
+    tx: mpsc::Sender<(SourceId, SourceWatchEvent, bool)>,
+) -> JoinHandle<()> {
     tokio::task::spawn_blocking(move || {
-        uac2_ctl_thread(&source_id, &configured_device, &tx);
+        uac2_ctl_thread(&source_id, &configured_device, &proc_cards_path, &tx);
     })
 }
 
 fn uac2_ctl_thread(
     source_id: &SourceId,
     configured_device: &str,
+    proc_cards_path: &Path,
     tx: &mpsc::Sender<(SourceId, SourceWatchEvent, bool)>,
 ) {
     let mut state = Uac2WatchState::default();
@@ -357,7 +375,8 @@ fn uac2_ctl_thread(
     let udc_root = Path::new("/sys/class/udc");
 
     while !tx.is_closed() {
-        let Some((ctl_name, capture_dev, ctl)) = open_uac2_ctl(configured_device) else {
+        let Some((ctl_name, capture_dev, ctl)) = open_uac2_ctl(configured_device, proc_cards_path)
+        else {
             if let Some((evt, from_event)) = state.reset_on_error()
                 && tx
                     .blocking_send((source_id.clone(), evt, from_event))
@@ -381,8 +400,8 @@ fn uac2_ctl_thread(
     }
 }
 
-fn open_uac2_ctl(configured_device: &str) -> Option<(String, String, Ctl)> {
-    let cards_text = std::fs::read_to_string("/proc/asound/cards").ok()?;
+fn open_uac2_ctl(configured_device: &str, proc_cards_path: &Path) -> Option<(String, String, Ctl)> {
+    let cards_text = std::fs::read_to_string(proc_cards_path).ok()?;
     let (ctl_name, capture_dev) =
         resolve_uac2_card_from_proc_cards(&cards_text, configured_device)?;
     let ctl = Ctl::new(&ctl_name, true)

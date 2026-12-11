@@ -517,6 +517,4 @@ fn usb_audio_hid_keys_and_snapshot_edge_cases() {
         snap_88.stream_info.as_ref().unwrap().sample_rate.as_ref(),
         "88.2 kHz"
     );
-    screen_manager::ui::dispatch_usb_hid_key(screen_manager::ui::UsbHidKey::PlayPause);
-    std::thread::sleep(Duration::from_millis(20));
 }

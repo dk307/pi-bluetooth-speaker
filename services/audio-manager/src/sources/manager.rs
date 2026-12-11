@@ -139,30 +139,8 @@ impl SourceManager {
             .map(|(sub, _)| sub)
             .collect();
         let (loop_rx, ctl_handle) = spawn_subdevice_watcher(subdevices);
-        let registry_clone = self.arbiter.registry().clone();
-        let loop_fwd_tx = evt_tx.clone();
-        let loop_fwd_handle = tokio::spawn(async move {
-            let mut rx = loop_rx;
-            while let Some((subdevice, state, from_event)) = rx.recv().await {
-                let Some(source_id) = registry_clone.by_loopback_subdevice(subdevice).cloned()
-                else {
-                    continue;
-                };
-                let evt = SourceWatchEvent {
-                    connection: SourceConnection::AlwaysAvailable,
-                    streaming: state.active,
-                    rate_hz: state.rate_hz,
-                    capture_device: None,
-                };
-                if loop_fwd_tx
-                    .send((source_id, evt, from_event))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
+        let loop_fwd_handle =
+            spawn_loopback_forwarder(self.arbiter.registry().clone(), loop_rx, evt_tx.clone());
 
         let mut uac2_handles = Vec::new();
         for (capture_dev, source_id) in self.arbiter.registry().alsa_direct_sources() {
@@ -172,8 +150,7 @@ impl SourceManager {
 
         self.run_with_events(cmd_rx, evt_rx).await;
 
-        loop_fwd_handle.abort();
-        let _ = loop_fwd_handle.await;
+        abort_and_rethrow(loop_fwd_handle).await;
         if let Err(join_err) = ctl_handle.await
             && join_err.is_panic()
         {
@@ -192,31 +169,14 @@ impl SourceManager {
     pub async fn run(
         &mut self,
         cmd_rx: mpsc::Receiver<SourceCommand>,
-        mut loopback_rx: mpsc::Receiver<(u32, LoopbackState, bool)>,
+        loopback_rx: mpsc::Receiver<(u32, LoopbackState, bool)>,
     ) {
         let expected_loopbacks = self.arbiter.registry().loopback_subdevices().len();
-        let registry = self.arbiter.registry().clone();
         let (evt_tx, evt_rx) = mpsc::channel(64);
-        let fwd = tokio::spawn(async move {
-            while let Some((subdevice, state, from_event)) = loopback_rx.recv().await {
-                let Some(source_id) = registry.by_loopback_subdevice(subdevice).cloned() else {
-                    continue;
-                };
-                let evt = SourceWatchEvent {
-                    connection: SourceConnection::AlwaysAvailable,
-                    streaming: state.active,
-                    rate_hz: state.rate_hz,
-                    capture_device: None,
-                };
-                if evt_tx.send((source_id, evt, from_event)).await.is_err() {
-                    break;
-                }
-            }
-        });
+        let fwd = spawn_loopback_forwarder(self.arbiter.registry().clone(), loopback_rx, evt_tx);
         self.run_with_events_expected(cmd_rx, evt_rx, expected_loopbacks)
             .await;
-        fwd.abort();
-        let _ = fwd.await;
+        abort_and_rethrow(fwd).await;
     }
 
     /// Runs the source-manager event loop from injected command and unified source-watch receivers.
@@ -239,6 +199,7 @@ impl SourceManager {
     ) {
         let mut seeded = expected_watchers == 0;
         let mut pending_seed: Vec<(SourceId, SourceWatchEvent)> = Vec::new();
+        let mut seed_any_from_event = false;
         let seed_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
 
         if let Some((conn, emitter)) = self.dbus.as_ref() {
@@ -277,12 +238,13 @@ impl SourceManager {
                         break;
                     };
                     if !seeded {
+                        seed_any_from_event |= from_event;
                         pending_seed.retain(|(id, _)| id != &source_id);
                         pending_seed.push((source_id, evt));
                         if pending_seed.len() >= expected_watchers {
                             let outcome = self.arbiter.seed_events(pending_seed.drain(..));
                             seeded = true;
-                            self.apply_outcome(outcome, from_event).await;
+                            self.apply_outcome(outcome, seed_any_from_event).await;
                         }
                     } else {
                         let outcome = self.arbiter.on_watch_event(&source_id, evt);
@@ -297,7 +259,7 @@ impl SourceManager {
                     );
                     let outcome = self.arbiter.seed_events(pending_seed.drain(..));
                     seeded = true;
-                    self.apply_outcome(outcome, false).await;
+                    self.apply_outcome(outcome, seed_any_from_event).await;
                 }
                 () = tokio::time::sleep(reconcile_interval), if active_stream => {
                     if let Some(req) = self.desired_route.clone() {
@@ -657,5 +619,37 @@ async fn backoff_sleep(cmd_tx: &mpsc::Sender<SourceCommand>, dur: Duration) {
     tokio::select! {
         () = cmd_tx.closed() => {}
         () = tokio::time::sleep(dur) => {}
+    }
+}
+
+fn spawn_loopback_forwarder(
+    registry: SourceRegistry,
+    mut rx: mpsc::Receiver<(u32, LoopbackState, bool)>,
+    tx: mpsc::Sender<(SourceId, SourceWatchEvent, bool)>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some((subdevice, state, from_event)) = rx.recv().await {
+            let Some(source_id) = registry.by_loopback_subdevice(subdevice).cloned() else {
+                continue;
+            };
+            let evt = SourceWatchEvent {
+                connection: SourceConnection::AlwaysAvailable,
+                streaming: state.active,
+                rate_hz: state.rate_hz,
+                capture_device: None,
+            };
+            if tx.send((source_id, evt, from_event)).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
+async fn abort_and_rethrow(handle: tokio::task::JoinHandle<()>) {
+    handle.abort();
+    if let Err(join_err) = handle.await
+        && join_err.is_panic()
+    {
+        std::panic::resume_unwind(join_err.into_panic());
     }
 }

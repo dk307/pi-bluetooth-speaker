@@ -563,21 +563,33 @@ pub fn send_hid_media_key(hidg_path: &std::path::Path, key: UsbHidKey) -> std::i
     file.flush()
 }
 
-/// Dispatches a USB HID media key press+release off the UI render thread.
+/// Dispatches a USB HID media key press+release off the UI render thread via a single
+/// serialized worker channel (bounding threads and preventing interleaved reports).
 pub fn dispatch_usb_hid_key(key: UsbHidKey) {
-    std::thread::spawn(move || {
-        let path = std::path::Path::new(DEFAULT_HIDG_PATH);
-        if !path.exists() {
-            tracing::debug!(
-                ?key,
-                "USB HID gadget /dev/hidg0 not present; ignoring media key"
-            );
-            return;
-        }
-        if let Err(e) = send_hid_media_key(path, key) {
-            tracing::warn!(?key, error = %e, "Failed to send USB HID media key");
-        } else {
-            tracing::debug!(?key, "Sent USB HID media key");
-        }
+    static TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<UsbHidKey>> =
+        std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<UsbHidKey>(16);
+        std::thread::spawn(move || {
+            let path = std::path::Path::new(DEFAULT_HIDG_PATH);
+            for key in rx {
+                if !path.exists() {
+                    tracing::debug!(
+                        ?key,
+                        "USB HID gadget /dev/hidg0 not present; ignoring media key"
+                    );
+                    continue;
+                }
+                if let Err(e) = send_hid_media_key(path, key) {
+                    tracing::warn!(?key, error = %e, "Failed to send USB HID media key");
+                } else {
+                    tracing::debug!(?key, "Sent USB HID media key");
+                }
+            }
+        });
+        tx
     });
+    if tx.try_send(key).is_err() {
+        tracing::debug!(?key, "USB HID queue full; dropping media key");
+    }
 }
