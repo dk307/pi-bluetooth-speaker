@@ -557,16 +557,12 @@ impl AmpBackend for I2cAmpBackend {
         write_state_pop_free(
             state,
             |muted| async move {
-                self.amp
-                    .write_serial_mute_async(muted)
-                    .await
-                    .map_err(AmpError::from)
+                self.amp.write_serial_mute_async(muted).await?;
+                Ok(())
             },
             |level_raw| async move {
-                self.amp
-                    .write_master_volume_async(level_raw)
-                    .await
-                    .map_err(AmpError::from)
+                self.amp.write_master_volume_async(level_raw).await?;
+                Ok(())
             },
         )
         .await
