@@ -67,7 +67,7 @@ pub use now_playing::{
     AudioSourceEntry, AudioSourcesState, MediaSourceKind, MpdCommand, MpdCommandQueue,
     NowPlayingSnapshot, PlaybackModeState, SOURCE_ID_BLUETOOTH, SOURCE_ID_MPD, SOURCE_ID_USB,
     SourceCommand, SourceCommandQueue, StreamMetadata, TransportAction, TransportCapabilities,
-    UNKNOWN_TIMELINE_MS,
+    UNKNOWN_TIMELINE_MS, UsbHidKey, dispatch_usb_hid_key, send_hid_media_key,
 };
 #[doc(inline)]
 pub use playlists::{

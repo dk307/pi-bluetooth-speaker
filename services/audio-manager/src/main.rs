@@ -267,17 +267,36 @@ async fn run_i2c_mode(config: Config) -> anyhow::Result<()> {
                 Some(connection.clone()),
             ));
         let amp_level_rx = controller.subscribe_level();
+        let amp_muted_rx = controller.subscribe_muted();
         for def in source_registry.definitions() {
-            if let crate::sources::registry::ControlSpec::MpdTcp { host, port } = &def.control {
-                let mpd = speaker_mpd::MpdDevice::with_endpoint(host.clone(), *port);
-                tokio::spawn(crate::sources::mpd_volume_sync::run_mpd_volume_sync(
-                    def.id.clone(),
-                    mpd,
-                    source_snapshot.clone(),
-                    cmd_tx.clone(),
-                    amp_level_rx.clone(),
-                    Some(connection.clone()),
-                ));
+            match &def.control {
+                crate::sources::registry::ControlSpec::MpdTcp { host, port } => {
+                    let mpd = speaker_mpd::MpdDevice::with_endpoint(host.clone(), *port);
+                    tokio::spawn(crate::sources::mpd_volume_sync::run_mpd_volume_sync(
+                        def.id.clone(),
+                        mpd,
+                        source_snapshot.clone(),
+                        cmd_tx.clone(),
+                        amp_level_rx.clone(),
+                        Some(connection.clone()),
+                    ));
+                }
+                crate::sources::registry::ControlSpec::None => {
+                    if let crate::sources::registry::CaptureSpec::AlsaDirect { device, .. } =
+                        &def.capture
+                    {
+                        tokio::spawn(crate::sources::uac2_volume_sync::run_uac2_volume_sync(
+                            def.id.clone(),
+                            device.clone(),
+                            source_snapshot.clone(),
+                            cmd_tx.clone(),
+                            amp_level_rx.clone(),
+                            amp_muted_rx.clone(),
+                            Some(connection.clone()),
+                        ));
+                    }
+                }
+                crate::sources::registry::ControlSpec::BluetoothDbus => {}
             }
         }
         let source_mgr = crate::sources::manager::SourceManager::new(

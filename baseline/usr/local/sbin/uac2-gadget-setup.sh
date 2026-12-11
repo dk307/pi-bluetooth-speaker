@@ -9,6 +9,7 @@ set -euo pipefail
 
 GADGET_DIR="/sys/kernel/config/usb_gadget/uac2"
 FUNC_DIR="${GADGET_DIR}/functions/uac2.usb0"
+HID_DIR="${GADGET_DIR}/functions/hid.usb0"
 CFG_DIR="${GADGET_DIR}/configs/c.1"
 
 # Idempotency: if already bound to a UDC, leave the active gadget untouched.
@@ -89,8 +90,24 @@ echo 3 > "${FUNC_DIR}/c_hs_bint"
 echo 5 > "${FUNC_DIR}/fb_max"
 # 0x0301 (769) = USB Audio Speaker terminal type
 echo 769 > "${FUNC_DIR}/c_terminal_type"
-echo 0 > "${FUNC_DIR}/c_volume_present"
-echo 0 > "${FUNC_DIR}/c_mute_present"
+# Phase 4: UAC2 Feature Unit (-60.0 to 0.0 dB in 0.5 dB steps; 1/256 dB units)
+echo 1 > "${FUNC_DIR}/c_volume_present"
+echo 1 > "${FUNC_DIR}/c_mute_present"
+echo -15360 > "${FUNC_DIR}/c_volume_min"
+echo 0 > "${FUNC_DIR}/c_volume_max"
+echo 128 > "${FUNC_DIR}/c_volume_res"
 
 ln -sfn "${FUNC_DIR}" "${CFG_DIR}/uac2.usb0"
+
+# Consumer-Control-only HID media keys (Play/Pause, Next, Previous) — no Keyboard
+# collection so macOS never triggers Keyboard Setup Assistant.
+modprobe usb_f_hid || true
+if mkdir -p "${HID_DIR}" 2>/dev/null; then
+    echo 0 > "${HID_DIR}/protocol"
+    echo 0 > "${HID_DIR}/subclass"
+    echo 1 > "${HID_DIR}/report_length"
+    printf '\x05\x0c\x09\x01\xa1\x01\x15\x00\x25\x01\x75\x01\x95\x03\x09\xcd\x09\xb5\x09\xb6\x81\x02\x95\x05\x81\x03\xc0' > "${HID_DIR}/report_desc"
+    ln -sfn "${HID_DIR}" "${CFG_DIR}/hid.usb0"
+fi
+
 printf '%s\n' "${udc_name}" > "${GADGET_DIR}/UDC"

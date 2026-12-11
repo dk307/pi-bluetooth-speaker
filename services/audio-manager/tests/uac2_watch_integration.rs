@@ -332,3 +332,16 @@ async fn source_manager_routes_seeded_usb_192k_to_camilladsp() {
     drop(evt_tx);
     let _ = task.await;
 }
+
+#[tokio::test]
+async fn spawn_uac2_watcher_recovers_missing_card_and_exits_on_rx_drop() {
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    let handle = audio_manager::sources::uac2_watch::spawn_uac2_watcher(
+        SourceId::parse("usb").unwrap(),
+        Box::from("hw:NonExistentUac2TestCard,0"),
+        tx,
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(rx);
+    handle.await.expect("watcher joins cleanly");
+}

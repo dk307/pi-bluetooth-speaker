@@ -731,7 +731,6 @@ export component NowPlayingView inherits Rectangle {
                     y: right_col.transport_center_y - self.height / 2;
                     width: 100%;
                     height: 86px * TouchScale.widget_scale;
-                    visible: root.active_source_id != "usb";
                     cache-rendering-hint: true;
 
                     HorizontalLayout {

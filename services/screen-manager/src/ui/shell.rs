@@ -3109,7 +3109,10 @@ impl AppShell {
                             tracing::debug!("Play/Pause requested (no MPD transport wired)");
                         }
                     }
-                    crate::ui::MediaSourceKind::UsbAudio | crate::ui::MediaSourceKind::Other(_) => {
+                    crate::ui::MediaSourceKind::UsbAudio => {
+                        crate::ui::dispatch_usb_hid_key(crate::ui::UsbHidKey::PlayPause);
+                    }
+                    crate::ui::MediaSourceKind::Other(_) => {
                         tracing::debug!("Play/Pause requested on passive source");
                     }
                 }
@@ -3147,7 +3150,10 @@ impl AppShell {
                         cmds.push(crate::ui::MpdCommand::Next);
                     }
                 }
-                crate::ui::MediaSourceKind::UsbAudio | crate::ui::MediaSourceKind::Other(_) => {}
+                crate::ui::MediaSourceKind::UsbAudio => {
+                    crate::ui::dispatch_usb_hid_key(crate::ui::UsbHidKey::NextTrack);
+                }
+                crate::ui::MediaSourceKind::Other(_) => {}
             });
 
         let transport_prev = Rc::clone(&self.transport_commands);
@@ -3167,7 +3173,10 @@ impl AppShell {
                         cmds.push(crate::ui::MpdCommand::Previous);
                     }
                 }
-                crate::ui::MediaSourceKind::UsbAudio | crate::ui::MediaSourceKind::Other(_) => {}
+                crate::ui::MediaSourceKind::UsbAudio => {
+                    crate::ui::dispatch_usb_hid_key(crate::ui::UsbHidKey::PreviousTrack);
+                }
+                crate::ui::MediaSourceKind::Other(_) => {}
             });
 
         self.setup_mpd_and_source_callbacks();
