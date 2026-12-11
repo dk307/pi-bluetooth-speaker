@@ -282,18 +282,11 @@ impl NowPlayingSnapshot {
                 url: Box::from(""),
             }
         });
-        let artist: Box<str> = if let Some(info) = &stream_info {
-            Box::from(format!("UAC2 • {}", info.format))
-        } else if is_connected {
-            Box::from("USB-C Audio Input (UAC2)")
-        } else {
-            Box::from("Plug in USB-C cable")
-        };
         Self {
             source: MediaSourceKind::UsbAudio,
             source_label: Box::from(""),
             title: Box::from(title),
-            artist,
+            artist: Box::from(""),
             album: Box::from(""),
             is_playing: is_streaming,
             position_ms: UNKNOWN_TIMELINE_MS,

@@ -405,18 +405,18 @@ fn usb_audio_snapshot_and_shell_state_transitions() {
     assert_eq!(disc.duration_ms, screen_manager::ui::UNKNOWN_TIMELINE_MS);
     assert!(disc.stream_info.is_none());
     assert!(!disc.capabilities.can_play_pause);
-    assert_eq!(disc.artist.as_ref(), "Plug in USB-C cable");
+    assert_eq!(disc.artist.as_ref(), "");
 
     let conn = NowPlayingSnapshot::from_usb_audio("connected", 0, 24);
     assert_eq!(conn.title.as_ref(), "USB Audio Connected — Ready");
-    assert_eq!(conn.artist.as_ref(), "USB-C Audio Input (UAC2)");
+    assert_eq!(conn.artist.as_ref(), "");
     assert!(!conn.is_playing);
     assert!(conn.stream_info.is_none());
     assert!(conn.capabilities.can_play_pause);
 
     let stream = NowPlayingSnapshot::from_usb_audio("streaming", 192_000, 24);
     assert_eq!(stream.title.as_ref(), "USB Audio Active");
-    assert_eq!(stream.artist.as_ref(), "UAC2 • 192 kHz • 24-bit • Stereo");
+    assert_eq!(stream.artist.as_ref(), "");
     assert!(stream.is_playing);
     assert!(stream.capabilities.can_play_pause);
     assert!(stream.capabilities.can_next);
