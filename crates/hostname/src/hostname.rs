@@ -386,7 +386,8 @@ fn apply_dbus_hostnames_impl(
     Ok(())
 }
 
-/// [`apply_dbus_hostnames_impl`] exposed for host integration tests.
+/// Applies hostname and device-name updates over an injected D-Bus
+/// connection instead of opening the system bus itself.
 ///
 /// # Errors
 /// Returns [`SystemError`] when a hostname1 call fails for a reason other

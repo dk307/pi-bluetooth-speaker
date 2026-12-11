@@ -14,4 +14,5 @@ pub use hostname::{
 
 /// Applies hostnames over an injected connection (test seam).
 #[cfg(feature = "test-util")]
+#[doc(inline)]
 pub use hostname::apply_dbus_hostnames_on;
