@@ -235,13 +235,17 @@ where
 /// Core of the hardware edge watch over injectable poll outcomes: the
 /// loop state machine (edge → callback, timeout → re-arm check,
 /// error → warn + backoff sleep) with no rppal dependency.
-fn watch_error_edges_impl<P, F, K>(
+///
+/// Generic over the poll error so the production wrapper logs the typed
+/// `rppal::gpio::Error` unchanged while scripted tests pass `String`.
+fn watch_error_edges_impl<P, F, K, E>(
     mut poll: P,
     mut on_edge: F,
     keep_going: K,
     mut sleep: impl FnMut(Duration),
 ) where
-    P: FnMut() -> Result<Option<()>, String>,
+    P: FnMut() -> Result<Option<()>, E>,
+    E: std::fmt::Display,
     F: FnMut() -> bool + Send,
     K: Fn() -> bool + Send,
 {
@@ -285,7 +289,6 @@ where
             error
                 .poll_interrupt(true, Some(EDGE_POLL_INTERVAL))
                 .map(|event| event.map(|_| ()))
-                .map_err(|e| e.to_string())
         },
         on_edge,
         keep_going,
