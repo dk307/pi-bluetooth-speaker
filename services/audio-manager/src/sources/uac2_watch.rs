@@ -389,14 +389,19 @@ fn uac2_ctl_thread(
             continue;
         };
 
-        backoff = INITIAL_RETRY_BACKOFF;
         info!(
             source = %source_id,
             ctl = %ctl_name,
             capture_device = %capture_dev,
             "Opened UAC2 ALSA control interface"
         );
-        poll_uac2_ctl(source_id, &ctl, &capture_dev, udc_root, &mut state, tx);
+        if poll_uac2_ctl(source_id, &ctl, &capture_dev, udc_root, &mut state, tx) {
+            backoff = INITIAL_RETRY_BACKOFF;
+        }
+        if !tx.is_closed() {
+            std::thread::sleep(backoff);
+            backoff = (backoff * 2).min(MAX_RETRY_BACKOFF);
+        }
     }
 }
 
@@ -421,13 +426,15 @@ fn poll_uac2_ctl(
     udc_root: &Path,
     state: &mut Uac2WatchState,
     tx: &mpsc::Sender<(SourceId, SourceWatchEvent, bool)>,
-) {
+) -> bool {
     let mut from_event = false;
+    let mut had_success = false;
     while !tx.is_closed() {
         let Some(rate_hz) = read_capture_rate(ctl) else {
             warn!(source = %source_id, "Failed to read UAC2 Capture Rate; reopening ctl");
-            return;
+            return had_success;
         };
+        had_success = true;
         let udc_configured = read_any_udc_configured(udc_root);
         let now = Instant::now();
 
@@ -438,7 +445,7 @@ fn poll_uac2_ctl(
                 .blocking_send((source_id.clone(), evt, evt_from_alsa))
                 .is_err()
             {
-                return;
+                return had_success;
             }
         }
 
@@ -459,10 +466,11 @@ fn poll_uac2_ctl(
             Ok(false) => false,
             Err(e) => {
                 warn!(source = %source_id, error = %e, "UAC2 ALSA ctl wait failed; reopening");
-                return;
+                return had_success;
             }
         };
     }
+    had_success
 }
 
 fn read_capture_rate(ctl: &Ctl) -> Option<u32> {
