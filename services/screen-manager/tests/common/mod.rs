@@ -6,7 +6,8 @@
 // Every test binary compiles this whole module but only calls the helpers it
 // needs (e.g. `tick` for the bt suites, `poll_until` for the source suites),
 // so unused-per-binary items would otherwise trip `dead_code` in siblings.
-#![allow(
+// No binary uses both helpers, so the expectation is fulfilled everywhere.
+#![expect(
     dead_code,
     reason = "helpers are shared across test binaries; each uses its own subset"
 )]
