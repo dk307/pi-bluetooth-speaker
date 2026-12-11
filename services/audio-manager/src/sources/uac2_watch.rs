@@ -285,9 +285,29 @@ pub fn is_udc_state_configured(raw_state: &str) -> bool {
     raw_state.trim() == "configured"
 }
 
-/// Checks whether any UDC under `udc_root` (typically `/sys/class/udc`) is `"configured"`.
+/// Returns `true` if `dwc2` debugfs `state` text reports `DSTS` bit 0 (`SUSPSTS = 1`).
+///
+/// On a 5V-GPIO-powered Raspberry Pi 4, USB-C `VBUS` remains tied to the 5V rail so
+/// `/sys/class/udc/fe980000.usb/state` stays `"configured"` after cable unplug; `dwc2`
+/// still sets `DSTS.SUSPSTS` (`& 0x1`) when host SOFs stop.
 #[must_use]
-pub fn read_any_udc_configured(udc_root: &Path) -> bool {
+pub fn is_dwc2_dsts_suspended(debug_state: &str) -> bool {
+    for token in debug_state.split(|c: char| c.is_whitespace() || c == ',') {
+        if let Some(hex) = token
+            .strip_prefix("DSTS=0x")
+            .or_else(|| token.strip_prefix("DSTS=0X"))
+            && let Ok(dsts) = u32::from_str_radix(hex, 16)
+        {
+            return (dsts & 0x1) != 0;
+        }
+    }
+    false
+}
+
+/// Checks whether any UDC under `udc_root` (typically `/sys/class/udc`) is `"configured"`
+/// and not bus-suspended in `dwc2` debugfs (`debug_usb_root`, typically `/sys/kernel/debug/usb`).
+#[must_use]
+pub fn read_any_udc_configured_with_debug(udc_root: &Path, debug_usb_root: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(udc_root) else {
         return false;
     };
@@ -296,10 +316,23 @@ pub fn read_any_udc_configured(udc_root: &Path) -> bool {
         if let Ok(raw) = std::fs::read_to_string(state_path)
             && is_udc_state_configured(&raw)
         {
+            let debug_state_path = debug_usb_root.join(entry.file_name()).join("state");
+            if let Ok(debug_raw) = std::fs::read_to_string(debug_state_path)
+                && is_dwc2_dsts_suspended(&debug_raw)
+            {
+                continue;
+            }
             return true;
         }
     }
     false
+}
+
+/// Checks whether any UDC under `udc_root` (typically `/sys/class/udc`) is `"configured"`
+/// and not bus-suspended.
+#[must_use]
+pub fn read_any_udc_configured(udc_root: &Path) -> bool {
+    read_any_udc_configured_with_debug(udc_root, Path::new("/sys/kernel/debug/usb"))
 }
 
 /// Spawns the background UAC2 ALSA/UDC watcher thread for `source_id`.

@@ -111,6 +111,36 @@ fn read_any_udc_configured_handles_states_and_missing_dir() {
 
     std::fs::write(udc.join("state"), "configured\n").expect("write configured");
     assert!(read_any_udc_configured(dir.path()));
+
+    let debug_dir = speaker_common::diag::ScopedTempDir::new("uac2-debug-test");
+    let debug_udc = debug_dir.path().join("fe980000.usb");
+    std::fs::create_dir_all(&debug_udc).expect("create debug udc dir");
+    std::fs::write(
+        debug_udc.join("state"),
+        "DCFG=0x00040070, DCTL=0x00000000, DSTS=0x001d3e01\n",
+    )
+    .expect("write suspended dsts");
+    assert!(
+        !audio_manager::sources::uac2_watch::read_any_udc_configured_with_debug(
+            dir.path(),
+            debug_dir.path()
+        )
+    );
+
+    std::fs::write(
+        debug_udc.join("state"),
+        "DCFG=0x00040070, DCTL=0x00000000, DSTS=0x001d3e00\n",
+    )
+    .expect("write active dsts");
+    assert!(
+        audio_manager::sources::uac2_watch::read_any_udc_configured_with_debug(
+            dir.path(),
+            debug_dir.path()
+        )
+    );
+    assert!(!audio_manager::sources::uac2_watch::is_dwc2_dsts_suspended(
+        "DCTL=0x00000000\n"
+    ));
 }
 
 #[test]
