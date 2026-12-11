@@ -2028,11 +2028,6 @@ fn parse_sdp_service_search_attr_rsp_params(params: &[u8]) -> Result<(&[u8], &[u
 }
 
 /// SDP Data Element parsed from a byte slice.
-///
-/// Declared once in this private module and re-exported with conditional
-/// visibility below — `pub(crate)` in production, `pub` under `test-util` for
-/// the integration tests that drive `test_read_sdp_element` — so both builds
-/// compile the same definition.
 mod sdp_seam {
     /// SDP Data Element parsed from a byte slice.
     #[derive(Debug, Clone, PartialEq, Eq)]

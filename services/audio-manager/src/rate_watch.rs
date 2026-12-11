@@ -477,11 +477,6 @@ fn open_loopback_ctl(subdevices: &[u32]) -> Option<Ctl> {
 
 /// Sans-I/O loopback seam shared by the production ctl thread and the
 /// integration tests.
-///
-/// Every item is declared `pub` inside this private module and re-exported
-/// with conditional visibility immediately below, so a single definition
-/// serves both builds: `pub(crate)` in production (never public API) and
-/// `pub` under `test-util` for the tests driving [`poll_loopback_step`].
 mod loopback_seam {
     use std::collections::HashMap;
 
@@ -514,9 +509,6 @@ mod loopback_seam {
     /// in `prev` only after a successful send, then waits via `wait` for the
     /// next iteration's `from_event` flag. A failed send or a failed wait stops
     /// the loop so the caller can reopen the ctl handle.
-    ///
-    /// Exposed publicly only under the `test-util` feature for integration
-    /// tests; production calls it through the crate-internal re-export.
     pub fn poll_loopback_step<R, S, W>(
         subdevices: &[u32],
         prev: &mut HashMap<u32, LoopbackState>,
@@ -552,9 +544,6 @@ mod loopback_seam {
     ///
     /// A missing boolean defaults to inactive; a missing or negative rate
     /// defaults to `0` Hz (every non-negative `i32` fits in `u32`).
-    ///
-    /// Exposed publicly only under the `test-util` feature for integration
-    /// tests; production calls it through the crate-internal re-export.
     pub fn loopback_state_from_values(
         active: Option<bool>,
         rate_raw: Option<i32>,

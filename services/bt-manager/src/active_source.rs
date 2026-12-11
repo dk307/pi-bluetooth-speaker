@@ -867,11 +867,6 @@ async fn fetch_bluez_objects(conn: &Connection) -> Option<ManagedObjects> {
 }
 
 /// Pause-target selection shared by the arbiter and the integration tests.
-///
-/// `select_pause_target` and `pause_remote_player` are declared `pub` inside
-/// this private module and re-exported with conditional visibility below —
-/// `pub(crate)` in production (never public API), `pub` under `test-util` —
-/// so a single definition serves both builds.
 mod pause_seam {
     use speaker_bluetooth::connection::{DbusClient, ManagedObjects};
     use speaker_bluetooth::{BtAddress, device_address_from_path};

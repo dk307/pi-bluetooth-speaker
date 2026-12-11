@@ -246,15 +246,10 @@ impl Transport for LiveTransport {
 /// Production uses [`MirrorDns::Real`] (a `hickory-resolver` instance); tests
 /// inject scripted answers through [`MirrorDns::Scripted`] so the
 /// SRV → PTR → static orchestration is hermetically coverable without real
-/// DNS. It is an enum rather than a trait because the only alternate
-/// implementation is a sans-io test double (M-DI-HIERARCHY); the `transport`
-/// module itself is crate-private, so the type is never public API — the
-/// crate root re-exports it only under the `test-util` feature.
+/// DNS.
 #[derive(Debug)]
 pub enum MirrorDns {
-    /// Production resolver backed by `hickory-resolver` (boxed: the resolver
-    /// is far larger than the scripted variant, and this is constructed once
-    /// per discovery run).
+    /// Production resolver backed by `hickory-resolver`.
     Real(Box<TokioResolver>),
     /// Scripted SRV/PTR answers for hermetic offline tests.
     #[cfg(feature = "test-util")]

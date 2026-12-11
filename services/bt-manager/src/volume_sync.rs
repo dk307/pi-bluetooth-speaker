@@ -727,11 +727,6 @@ async fn subscribe_streams_once(
 
 /// Signal-handler seam shared by the volume-sync loop and the integration
 /// tests.
-///
-/// The three `PropertiesChanged` handlers are declared `pub` inside this
-/// private module and re-exported with conditional visibility below —
-/// `pub(crate)` in production (never public API), `pub` under `test-util` —
-/// so a single definition serves both builds.
 mod signal_seam {
     use std::collections::HashMap;
     use std::time::Instant;

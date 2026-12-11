@@ -2547,10 +2547,6 @@ pub fn sleep_or_stop(duration: Duration, running: &AtomicBool) {
 
 /// Sans-I/O backlight retry seam shared by the brightness worker and the
 /// host integration tests.
-///
-/// The function is declared once in this private module and re-exported with
-/// conditional visibility below — `pub(crate)` in production (never public
-/// API), `pub` under `test-util` — so both builds run the same definition.
 #[cfg(feature = "ui")]
 mod backlight_retry {
     use std::sync::atomic::{AtomicBool, Ordering};
