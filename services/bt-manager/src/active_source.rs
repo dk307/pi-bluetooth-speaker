@@ -22,7 +22,7 @@ use tokio::sync::watch;
 use zbus::fdo::ObjectManagerProxy;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
-use zbus::{Connection, MatchRule, MessageStream, Proxy};
+use zbus::{Connection, MatchRule, MessageStream};
 
 const PROPS_QUEUE: usize = 256;
 const IFACE_QUEUE: usize = 64;
@@ -866,67 +866,91 @@ async fn fetch_bluez_objects(conn: &Connection) -> Option<ManagedObjects> {
     }
 }
 
-/// Selects the `BlueZ` D-Bus object path and interface (`MediaPlayer1` preferred,
-/// falling back to `MediaControl1`) to pause `device`.
-#[must_use]
-pub fn select_pause_target(
-    objects: &ManagedObjects,
-    device: BtAddress,
-) -> Option<(Box<str>, &'static str)> {
-    if let Some(player_path) = DbusClient::find_player_path_for_device(objects, device) {
-        return Some((player_path, "org.bluez.MediaPlayer1"));
+/// Pause-target selection shared by the arbiter and the integration tests.
+///
+/// `select_pause_target` and `pause_remote_player` are declared `pub` inside
+/// this private module and re-exported with conditional visibility below —
+/// `pub(crate)` in production (never public API), `pub` under `test-util` —
+/// so a single definition serves both builds.
+mod pause_seam {
+    use speaker_bluetooth::connection::{DbusClient, ManagedObjects};
+    use speaker_bluetooth::{BtAddress, device_address_from_path};
+    use zbus::{Connection, Proxy};
+
+    use super::fetch_bluez_objects;
+
+    /// Selects the `BlueZ` D-Bus object path and interface (`MediaPlayer1` preferred,
+    /// falling back to `MediaControl1`) to pause `device`.
+    #[must_use]
+    pub fn select_pause_target(
+        objects: &ManagedObjects,
+        device: BtAddress,
+    ) -> Option<(Box<str>, &'static str)> {
+        if let Some(player_path) = DbusClient::find_player_path_for_device(objects, device) {
+            return Some((player_path, "org.bluez.MediaPlayer1"));
+        }
+        find_media_control_path(objects, device).map(|p| (p, "org.bluez.MediaControl1"))
     }
-    find_media_control_path(objects, device).map(|p| (p, "org.bluez.MediaControl1"))
+
+    /// Sends `Pause` to `device`'s `BlueZ` player (best-effort).
+    pub async fn pause_remote_player(conn: &Connection, device: BtAddress) {
+        let Some(objects) = fetch_bluez_objects(conn).await else {
+            return;
+        };
+        let Some((target_path, iface)) = select_pause_target(&objects, device) else {
+            tracing::debug!(%device, "No BlueZ MediaPlayer1 or MediaControl1 found for device");
+            return;
+        };
+        let builder = match zbus::proxy::Builder::<Proxy<'_>>::new(conn)
+            .destination("org.bluez")
+            .and_then(|b| b.path(target_path.as_ref()))
+            .and_then(|b| b.interface(iface))
+        {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!(%device, path = %target_path, iface, error = %e, "Invalid BlueZ pause proxy params");
+                return;
+            }
+        };
+        let proxy = match builder.build().await {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(%device, path = %target_path, iface, error = %e, "Failed to build BlueZ pause proxy");
+                return;
+            }
+        };
+        match proxy.call_method("Pause", &()).await {
+            Ok(_) => tracing::info!(%device, path = %target_path, iface, "Paused Bluetooth player"),
+            Err(e) => {
+                tracing::warn!(%device, path = %target_path, iface, error = %e, "Failed to pause Bluetooth player");
+            }
+        }
+    }
+
+    /// Finds the `org.bluez.MediaControl1` object path for `device` (PDF fallback
+    /// when no `org.bluez.MediaPlayer1` object is present).
+    fn find_media_control_path(objects: &ManagedObjects, device: BtAddress) -> Option<Box<str>> {
+        objects
+            .iter()
+            .find(|(path, ifaces)| {
+                device_address_from_path(path.as_str()) == Some(device)
+                    && ifaces
+                        .iter()
+                        .any(|(iface, _)| iface.as_str() == "org.bluez.MediaControl1")
+            })
+            .map(|(path, _)| Box::from(path.as_str()))
+    }
 }
 
-/// Sends `Pause` to `device`'s `BlueZ` player (best-effort).
-pub async fn pause_remote_player(conn: &Connection, device: BtAddress) {
-    let Some(objects) = fetch_bluez_objects(conn).await else {
-        return;
-    };
-    let Some((target_path, iface)) = select_pause_target(&objects, device) else {
-        tracing::debug!(%device, "No BlueZ MediaPlayer1 or MediaControl1 found for device");
-        return;
-    };
-    let builder = match zbus::proxy::Builder::<Proxy<'_>>::new(conn)
-        .destination("org.bluez")
-        .and_then(|b| b.path(target_path.as_ref()))
-        .and_then(|b| b.interface(iface))
-    {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::warn!(%device, path = %target_path, iface, error = %e, "Invalid BlueZ pause proxy params");
-            return;
-        }
-    };
-    let proxy = match builder.build().await {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::warn!(%device, path = %target_path, iface, error = %e, "Failed to build BlueZ pause proxy");
-            return;
-        }
-    };
-    match proxy.call_method("Pause", &()).await {
-        Ok(_) => tracing::info!(%device, path = %target_path, iface, "Paused Bluetooth player"),
-        Err(e) => {
-            tracing::warn!(%device, path = %target_path, iface, error = %e, "Failed to pause Bluetooth player");
-        }
-    }
-}
+// Production only calls `pause_remote_player` from the arbiter;
+// `select_pause_target` has no caller outside the seam, so it stays
+// module-private in production and is exported solely for the tests that
+// drive it directly.
+#[cfg(not(feature = "test-util"))]
+pub(crate) use pause_seam::pause_remote_player;
 
-/// Finds the `org.bluez.MediaControl1` object path for `device` (PDF fallback
-/// when no `org.bluez.MediaPlayer1` object is present).
-fn find_media_control_path(objects: &ManagedObjects, device: BtAddress) -> Option<Box<str>> {
-    objects
-        .iter()
-        .find(|(path, ifaces)| {
-            device_address_from_path(path.as_str()) == Some(device)
-                && ifaces
-                    .iter()
-                    .any(|(iface, _)| iface.as_str() == "org.bluez.MediaControl1")
-        })
-        .map(|(path, _)| Box::from(path.as_str()))
-}
+#[cfg(feature = "test-util")]
+pub use pause_seam::{pause_remote_player, select_pause_target};
 
 async fn apply_outcome(outcome: ArbiterOutcome, ctx: &ArbiterCtx<'_>) {
     if let Some(new_active) = outcome.active_changed {
