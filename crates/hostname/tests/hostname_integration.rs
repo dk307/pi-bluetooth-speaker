@@ -67,6 +67,10 @@ fn system_setup_mock_synchronizes_bluetooth_hostname_and_upmpdcli() {
     assert_eq!(ctrl.pretty_hostname().as_deref(), Some("Studio Monitor 1"));
     assert_eq!(ctrl.static_hostname().as_deref(), Some("studio-monitor-1"));
     assert_eq!(
+        ctrl.usb_gadget_product().as_deref(),
+        Some("Studio Monitor 1")
+    );
+    assert_eq!(
         ctrl.restarted_units(),
         vec![Box::<str>::from("upmpdcli.service")]
     );
@@ -98,4 +102,28 @@ fn system_setup_mock_synchronizes_bluetooth_hostname_and_upmpdcli() {
     let invalid = SystemError::invalid_input("bad");
     assert!(invalid.is_invalid_input());
     assert!(invalid.source().is_none());
+}
+
+#[test]
+fn usb_gadget_product_updates_existing_file_and_skips_missing() {
+    let dir = speaker_common::diag::ScopedTempDir::new("speaker-hostname-usb");
+    let product_file = dir.path().join("product");
+
+    // Missing file is a clean no-op.
+    let (bt, _) = BluetoothDevice::new_mocked();
+    let (setup, _) = SystemSetup::new_mocked_with_usb_path(&product_file);
+    setup
+        .set_device_name(&bt, Some("hci0"), "No File Yet")
+        .expect("missing product file is a no-op");
+    assert!(!product_file.exists());
+
+    // Existing file is updated in place without touching directories.
+    std::fs::write(&product_file, "Old Name").expect("seed product file");
+    setup
+        .set_device_name(&bt, Some("hci0"), "Studio Monitor 2")
+        .expect("updates existing product file");
+    assert_eq!(
+        std::fs::read_to_string(&product_file).expect("read product file"),
+        "Studio Monitor 2"
+    );
 }

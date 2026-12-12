@@ -711,6 +711,7 @@ export component MainWindow inherits Window {
             spectrum_led_mask: root.viz_spectrum_led_mask;
             has_cover_art: root.has_cover_art;
             cover_image: root.cover_image;
+            active_source_id: root.active_source_id;
             close_requested => {
                 root.visualizer_active = false;
                 root.close_visualizer();
@@ -897,9 +898,12 @@ export component MainWindow inherits Window {
                 bit_depth: root.stream_bit_depth;
                 stream_format: root.bt_stream_format;
                 delay_text: root.bt_delay_text;
-                detail_label: root.active_source_id == "rmpd" ? "Bitrate" : "Latency";
+                detail_label: root.active_source_id == "rmpd"
+                    ? "Bitrate"
+                    : (root.active_source_id == "usb" ? "Protocol" : "Latency");
                 stream_url: root.active_source_id == "rmpd" ? root.stream_url : "";
-                connected: root.bt_connected || (root.active_source_id != "bluetooth" && root.stream_codec != "");
+                connected: (root.active_source_id == "bluetooth" && root.bt_connected)
+                    || (root.active_source_id != "bluetooth" && root.stream_codec != "");
                 dismiss_requested => { root.dismiss_codec_hud(); }
             }
 

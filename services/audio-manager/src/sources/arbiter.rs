@@ -3,9 +3,10 @@
 use std::collections::HashMap;
 
 use crate::sources::registry::{
-    AutoSwitchPolicy, DEFAULT_SOURCE_RATE_HZ, SourceId, SourceRegistry,
+    AutoSwitchPolicy, CaptureSpec, DEFAULT_SOURCE_RATE_HZ, SourceId, SourceRegistry,
 };
 use crate::sources::state_file::PersistedSourceState;
+use crate::sources::uac2_watch::{SourceConnection, SourceWatchEvent};
 
 /// Desired `CamillaDSP` capture target emitted by [`SourceArbiter`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +29,7 @@ pub struct SourceStatusView {
     pub id: SourceId,
     /// Display name.
     pub display_name: Box<str>,
-    /// `"streaming"` or `"idle"`.
+    /// `"streaming"`, `"idle"`, `"connected"`, or `"disconnected"`.
     pub state: &'static str,
     /// Configured priority.
     pub priority: u8,
@@ -59,8 +60,10 @@ pub struct ArbiterOutcome {
 struct SourceRuntime {
     order: usize,
     priority: u8,
+    connection: SourceConnection,
     streaming: bool,
     rate_hz: u32,
+    capture_device_override: Option<Box<str>>,
     last_active_seq: u64,
 }
 
@@ -82,13 +85,19 @@ impl SourceArbiter {
     pub fn new(registry: SourceRegistry, persisted: PersistedSourceState) -> Self {
         let mut runtime = HashMap::with_capacity(registry.definitions().len());
         for (order, def) in registry.definitions().iter().enumerate() {
+            let connection = match def.capture {
+                CaptureSpec::Loopback { .. } => SourceConnection::AlwaysAvailable,
+                CaptureSpec::AlsaDirect { .. } => SourceConnection::Disconnected,
+            };
             runtime.insert(
                 def.id.clone(),
                 SourceRuntime {
                     order,
                     priority: def.priority,
+                    connection,
                     streaming: false,
                     rate_hz: 0,
+                    capture_device_override: None,
                     last_active_seq: 0,
                 },
             );
@@ -154,7 +163,7 @@ impl SourceArbiter {
                 SourceStatusView {
                     id: def.id.clone(),
                     display_name: def.display_name.clone(),
-                    state: if rt.streaming { "streaming" } else { "idle" },
+                    state: rt.connection.wire_state(rt.streaming),
                     priority: def.priority,
                     sample_rate_hz: if rt.streaming { rt.rate_hz } else { 0 },
                     is_active: self.active.as_ref() == Some(&def.id),
@@ -168,20 +177,36 @@ impl SourceArbiter {
         &mut self,
         readings: impl IntoIterator<Item = (SourceId, bool, u32)>,
     ) -> ArbiterOutcome {
+        let events = readings.into_iter().map(|(id, streaming, rate_hz)| {
+            (
+                id,
+                SourceWatchEvent {
+                    connection: SourceConnection::AlwaysAvailable,
+                    streaming,
+                    rate_hz,
+                    capture_device: None,
+                },
+            )
+        });
+        self.seed_events(events)
+    }
+
+    /// Seeds initial watch events (connection, streaming, rate, device) at startup.
+    pub fn seed_events(
+        &mut self,
+        readings: impl IntoIterator<Item = (SourceId, SourceWatchEvent)>,
+    ) -> ArbiterOutcome {
         let prev_active = self.active.clone();
-        for (id, raw_streaming, rate_hz) in readings {
-            // The Bluetooth source is not loopback-driven: its activity is set
-            // by bt-manager's Status-gated `ActiveDevice` (`on_bluetooth_active`),
-            // so never seed it as streaming from a raw loopback/PCM reading.
-            // Preserve `rt.streaming` if `on_bluetooth_active(true)` arrived
-            // before `seed()`, and preserve `rate_hz` when the loopback
-            // subdevice is already active so `on_bluetooth_active(true)` uses
-            // the true stream rate rather than the 48 kHz fallback.
+        for (id, evt) in readings {
             let is_bt = self.is_bluetooth(&id);
             if let Some(rt) = self.runtime.get_mut(&id) {
-                let streaming = if is_bt { rt.streaming } else { raw_streaming };
+                rt.connection = evt.connection;
+                if evt.capture_device.is_some() {
+                    rt.capture_device_override = evt.capture_device;
+                }
+                let streaming = if is_bt { rt.streaming } else { evt.streaming };
                 rt.streaming = streaming;
-                rt.rate_hz = if raw_streaming { rate_hz } else { 0 };
+                rt.rate_hz = if evt.streaming { evt.rate_hz } else { 0 };
                 if streaming {
                     self.seq = self.seq.saturating_add(1);
                     rt.last_active_seq = self.seq;
@@ -251,12 +276,35 @@ impl SourceArbiter {
 
     /// Processes a streaming/sample-rate update for `id`.
     pub fn on_activity(&mut self, id: &SourceId, streaming: bool, rate_hz: u32) -> ArbiterOutcome {
+        let connection = self
+            .runtime
+            .get(id)
+            .map_or(SourceConnection::AlwaysAvailable, |rt| rt.connection);
+        self.on_watch_event(
+            id,
+            SourceWatchEvent {
+                connection,
+                streaming,
+                rate_hz,
+                capture_device: None,
+            },
+        )
+    }
+
+    /// Processes a full [`SourceWatchEvent`] (connection, streaming, rate, resolved device) for `id`.
+    pub fn on_watch_event(&mut self, id: &SourceId, evt: SourceWatchEvent) -> ArbiterOutcome {
         let is_bt = self.is_bluetooth(id);
         let Some(rt) = self.runtime.get_mut(id) else {
             return ArbiterOutcome::default();
         };
         let was_streaming = rt.streaming;
         let prev_rate = rt.rate_hz;
+        rt.connection = evt.connection;
+        if evt.capture_device.is_some() {
+            rt.capture_device_override = evt.capture_device;
+        }
+        let streaming = evt.streaming;
+        let rate_hz = evt.rate_hz;
 
         if is_bt {
             // PDF: the Bluetooth source's play/pause is driven by bt-manager's
@@ -627,7 +675,10 @@ impl SourceArbiter {
         let def = self.registry.get(id)?;
         let rt = self.runtime.get(id)?;
         Some(DspTarget {
-            capture_device: def.capture.camilladsp_device(),
+            capture_device: rt
+                .capture_device_override
+                .clone()
+                .unwrap_or_else(|| def.capture.camilladsp_device()),
             rate_hz: self.effective_rate(id),
             streaming: rt.streaming,
             force_detach,
