@@ -7,6 +7,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.5.0](https://github.com/dk307/pi-bluetooth-speaker/compare/v2.4.0...v2.5.0) - 2026-12-12
+
+### Added
+
+- *(screen-manager)* organic multi-mode radial visualizers & per-visualizer settings ([#142](https://github.com/dk307/pi-bluetooth-speaker/pull/142))
+- *(usb-otg)* add 192 kHz UAC2 audio source, HID media keys, and UI ([#141](https://github.com/dk307/pi-bluetooth-speaker/pull/141))
+- *(boot)* silent appliance console, early boot-splash, and live BootProbe progress ([#132](https://github.com/dk307/pi-bluetooth-speaker/pull/132))
+- *(screen-manager)* add General Setup screen and speaker-hostname D-Bus sync ([#130](https://github.com/dk307/pi-bluetooth-speaker/pull/130))
+- *(pi4)* migrate baseline, cross-builds, and GLES 3.1 Radial FFT to Raspberry Pi 4 ([#128](https://github.com/dk307/pi-bluetooth-speaker/pull/128))
+- *(screen-manager)* Cover Art Settings, Settings hub cleanup, and cover-art cleanups ([#126](https://github.com/dk307/pi-bluetooth-speaker/pull/126))
+- *(cover-art)* add speaker-cover-art crate for MPD and Bluetooth ([#125](https://github.com/dk307/pi-bluetooth-speaker/pull/125))
+- *(ui)* per-row source actions + player title routing by active source ([#120](https://github.com/dk307/pi-bluetooth-speaker/pull/120))
+
+### Fixed
+
+- *(screen-manager)* center playlist empty and loading states ([#136](https://github.com/dk307/pi-bluetooth-speaker/pull/136))
+- *(ci)* anchor checkpoint countdown tick and add speaker-cover-art to release-plz ([#127](https://github.com/dk307/pi-bluetooth-speaker/pull/127))
+
+### Other
+
+- *(agents)* update agent instructions for Raspberry Pi 4 (BCM2711/Cortex-A72) ([#137](https://github.com/dk307/pi-bluetooth-speaker/pull/137))
+- Unify list rows onto shared M3 ExpressiveListRow component ([#124](https://github.com/dk307/pi-bluetooth-speaker/pull/124))
+- Add Network settings screens (NetworkManager, Wi-Fi/Ethernet, virtual keyboard) ([#119](https://github.com/dk307/pi-bluetooth-speaker/pull/119))
+- MPD playlist browsing: two-level playlist browser on Now Playing ([#117](https://github.com/dk307/pi-bluetooth-speaker/pull/117))
+- *(audio-manager)* synchronize reconcile timer test before pausing … ([#122](https://github.com/dk307/pi-bluetooth-speaker/pull/122))
+- update Cargo.toml dependencies
+- *(dsp)* upgrade to CamillaDSP 5.0.0-beta.3 and add upgrade playbook ([#134](https://github.com/dk307/pi-bluetooth-speaker/pull/134))
+
 ### Changed
 
 - *(dsp)* upgrade to CamillaDSP 5.0.0-beta.3 (schema `deny_unknown_fields` command migration, wire-format guard test, rate-adjust 2 s default) and add the reusable upgrade playbook
