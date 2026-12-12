@@ -417,10 +417,7 @@ fn shade_pixel(
 ) -> (f32, f32) {
     let (core_alpha, glow_alpha, grad_t) = match frame.style {
         RadialStyle::Wave => {
-            let bar_len = (r_f - R_INNER).max(MIN_BAR_LEN);
-            let rel_t = ((r - R_INNER) / bar_len).clamp(0.0, 1.0);
-            let abs_t = ((r - R_INNER) / MAX_BAR_LEN).clamp(0.0, 1.0);
-            let gt = (abs_t + 0.60 * (rel_t - abs_t) + ang_wash).clamp(0.0, 1.0);
+            let (rel_t, gt) = compute_gradient_t(r, r_f, ang_wash);
 
             let d_front = r - r_f;
             let inside_front = if r >= R_INNER && d_front <= 0.6 {
@@ -466,10 +463,7 @@ fn shade_pixel(
             (0.0, a, gt)
         }
         RadialStyle::Petals | RadialStyle::Bars => {
-            let bar_len = (r_f - R_INNER).max(MIN_BAR_LEN);
-            let rel_t = ((r - R_INNER) / bar_len).clamp(0.0, 1.0);
-            let abs_t = ((r - R_INNER) / MAX_BAR_LEN).clamp(0.0, 1.0);
-            let gt = abs_t + 0.60 * (rel_t - abs_t);
+            let (_, gt) = compute_gradient_t(r, r_f, 0.0);
 
             let d_tip = r - r_f;
             let bar_alpha = if r >= R_INNER && d_tip <= 0.6 {
@@ -507,6 +501,15 @@ fn shade_pixel(
     };
 
     (core_alpha.max(glow_alpha).clamp(0.0, 1.0), grad_t)
+}
+
+#[inline]
+fn compute_gradient_t(r: f32, r_f: f32, ang_wash: f32) -> (f32, f32) {
+    let bar_len = (r_f - R_INNER).max(MIN_BAR_LEN);
+    let rel_t = ((r - R_INNER) / bar_len).clamp(0.0, 1.0);
+    let abs_t = ((r - R_INNER) / MAX_BAR_LEN).clamp(0.0, 1.0);
+    let gt = (abs_t + 0.60 * (rel_t - abs_t) + ang_wash).clamp(0.0, 1.0);
+    (rel_t, gt)
 }
 
 fn catmull_rom_48(h: &[f32; 48], u: f32) -> f32 {

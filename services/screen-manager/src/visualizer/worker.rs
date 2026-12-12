@@ -140,10 +140,13 @@ impl VisualizerController {
     /// active stream open without reconnecting.
     pub fn set_active_mode(&mut self, mode: Option<VisualizerMode>, force_60fps: bool) {
         let next_active = mode.is_some();
+        let mode_changed = mode.is_some_and(|m| m != self.mode);
         if let Some(m) = mode {
             self.mode = m;
         }
-        if self.active == next_active && (!next_active || self.force_60fps == force_60fps) {
+        let stream_changed =
+            self.active != next_active || (next_active && self.force_60fps != force_60fps);
+        if !stream_changed && !mode_changed {
             return;
         }
         self.active = next_active;
@@ -159,12 +162,15 @@ impl VisualizerController {
         self.agc.reset();
         self.organic.reset();
         self.elapsed_secs = 0.0;
+        self.rotation_rad = 0.0;
         let _ = self.spectrum_slot.take();
-        let max_rate_hz = if force_60fps { 60.0 } else { 40.0 };
-        let _ = self.cmd_tx.send(WorkerCommand::SetActive {
-            active: next_active,
-            max_rate_hz,
-        });
+        if stream_changed {
+            let max_rate_hz = if force_60fps { 60.0 } else { 40.0 };
+            let _ = self.cmd_tx.send(WorkerCommand::SetActive {
+                active: next_active,
+                max_rate_hz,
+            });
+        }
     }
 
     /// Returns the currently active visualizer mode, if visible.
