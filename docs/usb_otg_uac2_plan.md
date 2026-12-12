@@ -82,7 +82,7 @@ Verified on `dietpi2` (`192.168.2.179`, Raspberry Pi 4B Rev 1.5, `6.18.65+rpt-rp
    - `After=sys-kernel-config.mount` (and `Wants=sys-kernel-config.mount`)
    - `Before=audio-manager.service camilladsp.service`
    - No `ExecStop` unbind during normal source switches (static lifetime across uptime).
-4. **Live Rename Sync (`crates/hostname/src/hostname.rs`):** Extend `set_device_name` to also write the new friendly name to `/sys/kernel/config/usb_gadget/uac2/strings/0x409/product` best-effort (no-op if absent, never unbinding the UDC) with integration test coverage, so UI speaker renames take effect on the next USB cable replug without a reboot.
+4. **Live Rename Sync (`crates/hostname/src/hostname.rs`):** Extend `set_device_name` to also write the new friendly name to `/sys/kernel/config/usb_gadget/uac2/strings/0x409/product` best-effort (no-op if absent, never unbinding the UDC) with integration test coverage, so `iProduct` updates on the next USB cable replug without a reboot (note: Windows's audio endpoint name comes from boot-time `function_name` and updates on reboot).
 5. **Baseline `install.sh` / `verify.sh`:** Wire installation, `systemctl enable uac2-gadget.service`, and verification of `/sys/class/udc/` and `/proc/asound/UAC2Gadget`.
 
 ---

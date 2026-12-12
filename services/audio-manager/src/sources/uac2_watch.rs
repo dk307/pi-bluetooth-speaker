@@ -271,7 +271,10 @@ pub fn resolve_uac2_card_from_proc_cards(
         if target_short.is_some_and(|t| t == short_trimmed) {
             return Some((format!("hw:{card_idx}"), format!("hw:{card_idx},0")));
         }
-        if fallback_idx.is_none() && after_bracket.contains("UAC2_Gadget") {
+        if target_short == Some("UAC2Gadget")
+            && fallback_idx.is_none()
+            && after_bracket.contains("UAC2_Gadget")
+        {
             fallback_idx = Some(card_idx);
         }
     }
@@ -397,6 +400,13 @@ fn uac2_ctl_thread(
         );
         if poll_uac2_ctl(source_id, &ctl, &capture_dev, udc_root, &mut state, tx) {
             backoff = INITIAL_RETRY_BACKOFF;
+        }
+        if let Some((evt, from_event)) = state.reset_on_error()
+            && tx
+                .blocking_send((source_id.clone(), evt, from_event))
+                .is_err()
+        {
+            return;
         }
         if !tx.is_closed() {
             std::thread::sleep(backoff);

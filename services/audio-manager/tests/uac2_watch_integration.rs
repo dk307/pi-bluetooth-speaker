@@ -89,6 +89,10 @@ fn resolve_uac2_card_supports_exact_and_pretty_hostname_driver_fallback() {
         resolve_uac2_card_from_proc_cards(cards_renamed, "hw:UAC2Gadget,0"),
         Some(("hw:2".to_owned(), "hw:2,0".to_owned()))
     );
+    assert_eq!(
+        resolve_uac2_card_from_proc_cards(cards_renamed, "hw:ExternalDac,0"),
+        None
+    );
 
     let cards_none = " 0 [Loopback       ]: Loopback - Loopback\n";
     assert_eq!(
@@ -110,9 +114,14 @@ fn read_any_udc_configured_handles_states_and_missing_dir() {
     assert!(!is_udc_state_configured("suspended\n"));
 
     std::fs::write(udc.join("state"), "configured\n").expect("write configured");
-    assert!(read_any_udc_configured(dir.path()));
 
     let debug_dir = speaker_common::diag::ScopedTempDir::new("uac2-debug-test");
+    assert!(
+        audio_manager::sources::uac2_watch::read_any_udc_configured_with_debug(
+            dir.path(),
+            debug_dir.path()
+        )
+    );
     let debug_udc = debug_dir.path().join("fe980000.usb");
     std::fs::create_dir_all(&debug_udc).expect("create debug udc dir");
     std::fs::write(

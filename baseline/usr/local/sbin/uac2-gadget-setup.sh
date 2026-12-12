@@ -31,6 +31,7 @@ read_speaker_name() {
         name="${name%\"}"
         name="${name#\'}"
         name="${name%\'}"
+        name="$(printf '%s' "${name}" | sed 's/\\"/"/g; s/\\\$/$/g; s/\\\\/\\/g')"
     fi
     if [ -z "${name}" ] && [ -f /etc/hostname ]; then
         name="$(tr -d '[:cntrl:]' < /etc/hostname | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
@@ -79,6 +80,7 @@ printf '%s' "UAC2 Audio" > "${CFG_DIR}/strings/0x409/configuration"
 echo 0xC0 > "${CFG_DIR}/bmAttributes"
 echo 0 > "${CFG_DIR}/MaxPower"
 
+rm -f "${CFG_DIR}/uac2.usb0" "${CFG_DIR}/hid.usb0"
 mkdir -p "${FUNC_DIR}"
 printf '%s' "${func_name}" > "${FUNC_DIR}/function_name"
 echo 0 > "${FUNC_DIR}/p_chmask"
