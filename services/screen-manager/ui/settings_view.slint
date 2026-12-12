@@ -415,6 +415,8 @@ export component SettingsView inherits VerticalLayout {
     in-out property <bool> show_cover_art_providers: false;
     in-out property <bool> show_cover_art_advanced: false;
     in-out property <bool> show_visualizer: false;
+    // -1 = main Music Visualizer screen, 0..=4 = per-visualizer settings sub-screens
+    in-out property <int> active_visualizer_subscreen: -1;
     in-out property <bool> show_advanced: false;
     in-out property <bool> show_widget_preview: false;
     in-out property <string> speaker_alias: "DietPi Speaker";
@@ -427,6 +429,11 @@ export component SettingsView inherits VerticalLayout {
     in property <[SettingRowItem]> cover_art_provider_settings;
     in property <[SettingRowItem]> cover_art_advanced_settings;
     in property <[SettingRowItem]> visualizer_settings;
+    in property <[SettingRowItem]> viz_liquid_halo_settings;
+    in property <[SettingRowItem]> viz_nebula_ring_settings;
+    in property <[SettingRowItem]> viz_petal_bloom_settings;
+    in property <[SettingRowItem]> viz_circular_bars_settings;
+    in property <[SettingRowItem]> viz_spectrum_bars_settings;
     in property <[SettingRowItem]> advanced_settings;
 
     callback bluetooth_clicked();
@@ -437,6 +444,7 @@ export component SettingsView inherits VerticalLayout {
     callback font_scale_changed(float);
     callback setting_step(string, int);
     callback setting_toggle(string, bool);
+    callback reset_visualizer_settings(int);
     callback save_device_name(string);
 
     padding: root.show_widget_preview ? 0px : MaterialStyleMetrics.padding_12;
@@ -621,11 +629,59 @@ export component SettingsView inherits VerticalLayout {
         }
     }
 
-    // View 2c: Dedicated Music Visualizer sub-screen (catalog rows where tier == Visualizer).
-    if root.show_visualizer && !root.show_themes && !root.show_cover_art : SettingSubScreen {
+    // View 2c: Dedicated Music Visualizer sub-screen (global rows + per-visualizer sub-screen entries).
+    if root.show_visualizer && root.active_visualizer_subscreen < 0 && !root.show_themes && !root.show_cover_art : SettingSubScreen {
         rows: root.visualizer_settings;
         setting_step(id, dir) => { root.setting_step(id, dir); }
         setting_toggle(id, right) => { root.setting_toggle(id, right); }
+
+        // Section divider between global visualizer settings and per-visualizer customization screens.
+        Rectangle {
+            height: 1px;
+            background: MaterialPalette.outline_variant;
+        }
+
+        for entry[idx] in [
+            { title: "Liquid Halo" },
+            { title: "Nebula Ring" },
+            { title: "Petal Bloom" },
+            { title: "Circular Bars" },
+            { title: "Spectrum Bars" },
+        ] : ExpressiveListRow {
+            title: entry.title;
+            show_leading: false;
+            clicked => { root.active_visualizer_subscreen = idx; }
+
+            Image {
+                source: @image-url("material/ui/icons/chevron_forward.svg");
+                colorize: MaterialPalette.on_surface_variant;
+                width: MaterialStyleMetrics.icon_size_24;
+                height: self.width;
+                image-fit: contain;
+            }
+        }
+    }
+
+    // View 2c-i: Dedicated per-visualizer customization sub-screen (0..=4) with Reset to Defaults.
+    if root.show_visualizer && root.active_visualizer_subscreen >= 0 && !root.show_themes && !root.show_cover_art : SettingSubScreen {
+        rows: root.active_visualizer_subscreen == 0 ? root.viz_liquid_halo_settings
+            : root.active_visualizer_subscreen == 1 ? root.viz_nebula_ring_settings
+            : root.active_visualizer_subscreen == 2 ? root.viz_petal_bloom_settings
+            : root.active_visualizer_subscreen == 3 ? root.viz_circular_bars_settings
+            : root.viz_spectrum_bars_settings;
+        setting_step(id, dir) => { root.setting_step(id, dir); }
+        setting_toggle(id, right) => { root.setting_toggle(id, right); }
+
+        Rectangle {
+            height: 1px;
+            background: MaterialPalette.outline_variant;
+        }
+
+        ExpressiveListRow {
+            title: "Reset to Defaults";
+            show_leading: false;
+            clicked => { root.reset_visualizer_settings(root.active_visualizer_subscreen); }
+        }
     }
 
     // View 2d: Cover Art Settings — Basic rows + entry points for Providers and Advanced sub-screens.

@@ -563,27 +563,36 @@ impl_bounded_int_traits!(
 );
 
 /// Active visualizer screen mode (persisted as `default_visualizer` in [`CoreConfig`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "&'static str")]
 #[repr(i32)]
 pub enum VisualizerMode {
-    /// Bilateral 48-bar radial FFT ring around central album art.
+    /// Dual-layer periodic Catmull-Rom silk ribbon around central album art.
     #[default]
-    RadialFft = 0,
+    LiquidHalo = 0,
+    /// Soft ambient aurora corona ring around central album art.
+    NebulaRing = 1,
+    /// Sculpted 2D capsule SDF petals with hub fillets and floating peak embers.
+    PetalBloom = 2,
+    /// Modernized 48-spoke rounded circular bars with peak caps.
+    CircularBars = 3,
     /// 24-band Glasberg–Moore ERB linear bar spectrum analyzer.
-    LinearSpectrum = 1,
+    LinearSpectrum = 4,
 }
 
 impl VisualizerMode {
     /// Total number of registered visualizer screens.
-    pub const COUNT: i32 = 2;
+    pub const COUNT: i32 = 5;
 
-    const SLUGS: [(Self, &str); 2] = [
-        (Self::RadialFft, "radial_fft"),
+    const SLUGS: [(Self, &str); 5] = [
+        (Self::LiquidHalo, "liquid_halo"),
+        (Self::NebulaRing, "nebula_ring"),
+        (Self::PetalBloom, "petal_bloom"),
+        (Self::CircularBars, "circular_bars"),
         (Self::LinearSpectrum, "linear_spectrum"),
     ];
 
-    /// Returns the canonical config slug (`"radial_fft"` or `"linear_spectrum"`).
+    /// Returns the canonical config slug.
     #[must_use]
     pub const fn slug(self) -> &'static str {
         let mut i = 0;
@@ -594,21 +603,25 @@ impl VisualizerMode {
             }
             i += 1;
         }
-        "radial_fft"
+        "liquid_halo"
     }
 
-    /// Parses a canonical config slug back into [`VisualizerMode`].
+    /// Parses a canonical config slug (including legacy `"radial_fft"`) into [`VisualizerMode`].
     ///
     /// # Errors
     /// Returns a human-readable error if `slug` is not a recognized mode slug.
     pub fn parse_slug(slug: &str) -> Result<Self, String> {
+        if slug == "radial_fft" {
+            return Ok(Self::CircularBars);
+        }
         Self::SLUGS
             .iter()
             .find(|&&(_, s)| s == slug)
             .map(|&(m, _)| m)
             .ok_or_else(|| {
                 format!(
-                    "invalid default_visualizer '{slug}': expected 'radial_fft' or 'linear_spectrum'"
+                    "invalid default_visualizer '{slug}': expected 'liquid_halo', 'nebula_ring', \
+                     'petal_bloom', 'circular_bars', 'radial_fft', or 'linear_spectrum'"
                 )
             })
     }
@@ -617,12 +630,33 @@ impl VisualizerMode {
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
-            Self::RadialFft => "Circular Bars",
+            Self::LiquidHalo => "Liquid Halo",
+            Self::NebulaRing => "Nebula Ring",
+            Self::PetalBloom => "Petal Bloom",
+            Self::CircularBars => "Circular Bars",
             Self::LinearSpectrum => "Spectrum Bars",
         }
     }
 
-    /// Returns the Slint `visualizer_mode` integer index (`0` or `1`).
+    /// Returns `true` for the four radial visualizer modes.
+    #[must_use]
+    pub const fn is_radial(self) -> bool {
+        !matches!(self, Self::LinearSpectrum)
+    }
+
+    /// Returns the [`RadialStyle`] corresponding to this mode, or `None` for [`Self::LinearSpectrum`].
+    #[must_use]
+    pub const fn radial_style(self) -> Option<RadialStyle> {
+        match self {
+            Self::LiquidHalo => Some(RadialStyle::Wave),
+            Self::NebulaRing => Some(RadialStyle::Aura),
+            Self::PetalBloom => Some(RadialStyle::Petals),
+            Self::CircularBars => Some(RadialStyle::Bars),
+            Self::LinearSpectrum => None,
+        }
+    }
+
+    /// Returns the Slint `visualizer_mode` integer index (`0..=4`).
     #[must_use]
     pub const fn as_index(self) -> i32 {
         self as i32
@@ -632,8 +666,11 @@ impl VisualizerMode {
     #[must_use]
     pub const fn from_index(idx: i32) -> Self {
         match idx.rem_euclid(Self::COUNT) {
-            1 => Self::LinearSpectrum,
-            _ => Self::RadialFft,
+            1 => Self::NebulaRing,
+            2 => Self::PetalBloom,
+            3 => Self::CircularBars,
+            4 => Self::LinearSpectrum,
+            _ => Self::LiquidHalo,
         }
     }
 
@@ -647,6 +684,505 @@ impl VisualizerMode {
     #[must_use]
     pub const fn prev(self) -> Self {
         Self::from_index(self as i32 - 1)
+    }
+}
+
+/// Geometry style rendered by the single-pass radial GPU shader and CPU LUT fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(i32)]
+pub enum RadialStyle {
+    /// Dual-layer periodic Catmull-Rom ribbon with silk edge highlight and echo bloom.
+    #[default]
+    Wave = 0,
+    /// Soft radial corona density with harmonic ripple.
+    Aura = 1,
+    /// 2D Capsule SDF petals blended into hub via `smin` + floating circular peak embers.
+    Petals = 2,
+    /// 48-spoke rounded-cap bars with floating peak caps and subtle glow.
+    Bars = 3,
+}
+
+impl RadialStyle {
+    /// Returns the integer uniform index (`0..=3`).
+    #[must_use]
+    pub const fn as_index(self) -> i32 {
+        self as i32
+    }
+
+    /// Returns `true` when the style shows peak indicators (Petals and Bars).
+    #[must_use]
+    pub const fn supports_peaks(self) -> bool {
+        matches!(self, Self::Petals | Self::Bars)
+    }
+}
+
+/// Angular frequency-band symmetry layout for radial visualizers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(i32)]
+pub enum SymmetryMode {
+    /// Full-resolution 24-band bilateral mirror (bass at bottom, treble at top).
+    #[default]
+    Mirror2 = 0,
+    /// Continuous 360° sweep around the ring.
+    Radial360 = 1,
+    /// 3-fold mirrored lotus motif repeated every 120°.
+    Lotus3 = 2,
+    /// Legacy 4-quadrant even/odd butterfly symmetry.
+    Quad4 = 3,
+}
+
+impl SymmetryMode {
+    /// Total number of symmetry modes.
+    pub const COUNT: i32 = 4;
+
+    /// Returns the integer uniform index (`0..=3`).
+    #[must_use]
+    pub const fn as_index(self) -> i32 {
+        self as i32
+    }
+
+    /// Converts an integer index (wrapping modulo `COUNT`) into a [`SymmetryMode`].
+    #[must_use]
+    pub const fn from_index(idx: i32) -> Self {
+        match idx.rem_euclid(Self::COUNT) {
+            1 => Self::Radial360,
+            2 => Self::Lotus3,
+            3 => Self::Quad4,
+            _ => Self::Mirror2,
+        }
+    }
+
+    /// Returns the human-readable display name.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Mirror2 => "Bilateral",
+            Self::Radial360 => "360° Flow",
+            Self::Lotus3 => "3-Fold Lotus",
+            Self::Quad4 => "4-Quadrant",
+        }
+    }
+
+    /// Cycles forward through symmetry modes.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        Self::from_index(self as i32 + 1)
+    }
+
+    /// Cycles backward through symmetry modes.
+    #[must_use]
+    pub const fn prev(self) -> Self {
+        Self::from_index(self as i32 - 1)
+    }
+}
+
+/// Adaptive Gain Control (AGC) envelope mode for radial visualizers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(i32)]
+pub enum AgcMode {
+    /// Balanced dual-envelope AGC (2.2 s release, 26–44 dB span).
+    #[default]
+    Normal = 0,
+    /// Lively, quick-adapting AGC (1.2 s release, 20–32 dB span).
+    Vivid = 1,
+    /// Gentle AGC preserving track loudness differences (5.0 s release, 32–48 dB span).
+    Lazy = 2,
+    /// Fixed `-60..0 dBFS` normalization (no AGC).
+    Off = 3,
+}
+
+impl AgcMode {
+    /// Total number of AGC modes.
+    pub const COUNT: i32 = 4;
+
+    /// Converts an integer index (wrapping modulo `COUNT`) into an [`AgcMode`].
+    #[must_use]
+    pub const fn from_index(idx: i32) -> Self {
+        match idx.rem_euclid(Self::COUNT) {
+            1 => Self::Vivid,
+            2 => Self::Lazy,
+            3 => Self::Off,
+            _ => Self::Normal,
+        }
+    }
+
+    /// Returns the human-readable display name.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Vivid => "Vivid",
+            Self::Lazy => "Lazy",
+            Self::Off => "Off",
+        }
+    }
+
+    /// Cycles forward through AGC modes.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        Self::from_index(self as i32 + 1)
+    }
+
+    /// Cycles backward through AGC modes.
+    #[must_use]
+    pub const fn prev(self) -> Self {
+        Self::from_index(self as i32 - 1)
+    }
+}
+
+/// Minimum shared spectral tilt in dB/octave (`0.0`).
+pub const MIN_VIZ_TILT_QUARTER_DB: i32 = 0;
+/// Maximum shared spectral tilt in quarter-dB/octave (`24` = `6.0 dB/oct`).
+pub const MAX_VIZ_TILT_QUARTER_DB: i32 = 24;
+/// Default shared spectral tilt in quarter-dB/octave (`17` = `4.25 dB/oct`).
+pub const DEFAULT_VIZ_TILT_QUARTER_DB: i32 = 17;
+
+/// Minimum shared silence gate threshold in dBFS (`-80`).
+pub const MIN_VIZ_SILENCE_GATE_DB: i32 = -80;
+/// Maximum shared silence gate threshold in dBFS (`-45`).
+pub const MAX_VIZ_SILENCE_GATE_DB: i32 = -45;
+/// Default shared silence gate threshold in dBFS (`-66`).
+pub const DEFAULT_VIZ_SILENCE_GATE_DB: i32 = -66;
+
+/// Per-visualizer customization settings for a radial visualizer mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RadialVizConfig {
+    /// Angular symmetry layout.
+    pub symmetry: SymmetryMode,
+    /// Adaptive Gain Control mode.
+    pub agc_mode: AgcMode,
+    /// Motion reactivity in percent (`0..=100`).
+    pub reactivity_pct: u8,
+    /// Inter-band spatial smoothing in percent (`0..=100`).
+    pub smoothness_pct: u8,
+    /// OKLCH chroma vibrancy in percent (`0..=150`).
+    pub vibrancy_pct: u8,
+    /// Single-pass analytical outer glow in percent (`0..=100`).
+    pub glow_pct: u8,
+    /// Log-spectral-flux beat accent strength in percent (`0..=100`).
+    pub beat_accent_pct: u8,
+    /// Continuous ring rotation speed in degrees/sec (`-30..=30`).
+    pub rotation_deg_per_sec: i8,
+    /// Calm `0.25 Hz` living breath animation below the silence gate.
+    pub idle_breath: bool,
+    /// Render floating peak embers/caps (used by Petal Bloom and Circular Bars).
+    pub show_peaks: bool,
+}
+
+impl Default for RadialVizConfig {
+    fn default() -> Self {
+        Self::liquid_halo_default()
+    }
+}
+
+impl RadialVizConfig {
+    /// Curated defaults for [`VisualizerMode::LiquidHalo`].
+    #[must_use]
+    pub const fn liquid_halo_default() -> Self {
+        Self {
+            symmetry: SymmetryMode::Mirror2,
+            agc_mode: AgcMode::Normal,
+            reactivity_pct: 55,
+            smoothness_pct: 70,
+            vibrancy_pct: 105,
+            glow_pct: 72,
+            beat_accent_pct: 55,
+            rotation_deg_per_sec: 3,
+            idle_breath: true,
+            show_peaks: false,
+        }
+    }
+
+    /// Curated defaults for [`VisualizerMode::NebulaRing`].
+    #[must_use]
+    pub const fn nebula_ring_default() -> Self {
+        Self {
+            symmetry: SymmetryMode::Lotus3,
+            agc_mode: AgcMode::Lazy,
+            reactivity_pct: 35,
+            smoothness_pct: 90,
+            vibrancy_pct: 95,
+            glow_pct: 90,
+            beat_accent_pct: 35,
+            rotation_deg_per_sec: 5,
+            idle_breath: true,
+            show_peaks: false,
+        }
+    }
+
+    /// Curated defaults for [`VisualizerMode::PetalBloom`].
+    #[must_use]
+    pub const fn petal_bloom_default() -> Self {
+        Self {
+            symmetry: SymmetryMode::Mirror2,
+            agc_mode: AgcMode::Normal,
+            reactivity_pct: 55,
+            smoothness_pct: 50,
+            vibrancy_pct: 115,
+            glow_pct: 65,
+            beat_accent_pct: 60,
+            rotation_deg_per_sec: 0,
+            idle_breath: true,
+            show_peaks: true,
+        }
+    }
+
+    /// Curated defaults for [`VisualizerMode::CircularBars`].
+    #[must_use]
+    pub const fn circular_bars_default() -> Self {
+        Self {
+            symmetry: SymmetryMode::Mirror2,
+            agc_mode: AgcMode::Lazy,
+            reactivity_pct: 65,
+            smoothness_pct: 20,
+            vibrancy_pct: 85,
+            glow_pct: 25,
+            beat_accent_pct: 20,
+            rotation_deg_per_sec: 0,
+            idle_breath: false,
+            show_peaks: true,
+        }
+    }
+
+    /// Returns the curated default config for `mode`.
+    #[must_use]
+    pub const fn default_for(mode: VisualizerMode) -> Self {
+        match mode {
+            VisualizerMode::LiquidHalo | VisualizerMode::LinearSpectrum => {
+                Self::liquid_halo_default()
+            }
+            VisualizerMode::NebulaRing => Self::nebula_ring_default(),
+            VisualizerMode::PetalBloom => Self::petal_bloom_default(),
+            VisualizerMode::CircularBars => Self::circular_bars_default(),
+        }
+    }
+
+    /// Validates that all numeric fields are within their allowed domain bounds.
+    ///
+    /// # Errors
+    /// Returns [`ConfigError`] if any percentage or rotation speed is out of range.
+    pub fn validate(&self, label: &str) -> Result<(), ConfigError> {
+        let checks = [
+            ("reactivity_pct", i32::from(self.reactivity_pct), 0, 100),
+            ("smoothness_pct", i32::from(self.smoothness_pct), 0, 100),
+            ("vibrancy_pct", i32::from(self.vibrancy_pct), 0, 150),
+            ("glow_pct", i32::from(self.glow_pct), 0, 100),
+            ("beat_accent_pct", i32::from(self.beat_accent_pct), 0, 100),
+            (
+                "rotation_deg_per_sec",
+                i32::from(self.rotation_deg_per_sec),
+                -30,
+                30,
+            ),
+        ];
+        for (field, val, min, max) in checks {
+            if !(min..=max).contains(&val) {
+                return Err(ConfigError::invalid(format!(
+                    "invalid visualizer.{label}.{field}: {val} (expected {min}..={max})"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Clamps all numeric fields to their valid domain ranges.
+    #[must_use]
+    pub const fn sanitized(self) -> Self {
+        Self {
+            symmetry: self.symmetry,
+            agc_mode: self.agc_mode,
+            reactivity_pct: if self.reactivity_pct > 100 {
+                100
+            } else {
+                self.reactivity_pct
+            },
+            smoothness_pct: if self.smoothness_pct > 100 {
+                100
+            } else {
+                self.smoothness_pct
+            },
+            vibrancy_pct: if self.vibrancy_pct > 150 {
+                150
+            } else {
+                self.vibrancy_pct
+            },
+            glow_pct: if self.glow_pct > 100 {
+                100
+            } else {
+                self.glow_pct
+            },
+            beat_accent_pct: if self.beat_accent_pct > 100 {
+                100
+            } else {
+                self.beat_accent_pct
+            },
+            rotation_deg_per_sec: if self.rotation_deg_per_sec < -30 {
+                -30
+            } else if self.rotation_deg_per_sec > 30 {
+                30
+            } else {
+                self.rotation_deg_per_sec
+            },
+            idle_breath: self.idle_breath,
+            show_peaks: self.show_peaks,
+        }
+    }
+
+    /// Normalized reactivity (`0.0..=1.0`).
+    #[must_use]
+    pub fn reactivity(self) -> f32 {
+        f32::from(self.reactivity_pct.min(100)) / 100.0
+    }
+
+    /// Normalized spatial smoothness (`0.0..=1.0`).
+    #[must_use]
+    pub fn smoothness(self) -> f32 {
+        f32::from(self.smoothness_pct.min(100)) / 100.0
+    }
+
+    /// Normalized OKLCH vibrancy (`0.0..=1.5`).
+    #[must_use]
+    pub fn vibrancy(self) -> f32 {
+        f32::from(self.vibrancy_pct.min(150)) / 100.0
+    }
+
+    /// Normalized outer glow strength (`0.0..=1.0`).
+    #[must_use]
+    pub fn glow(self) -> f32 {
+        f32::from(self.glow_pct.min(100)) / 100.0
+    }
+
+    /// Normalized beat accent strength (`0.0..=1.0`).
+    #[must_use]
+    pub fn beat_accent(self) -> f32 {
+        f32::from(self.beat_accent_pct.min(100)) / 100.0
+    }
+
+    /// Rotation speed in degrees per second (`-30.0..=30.0`).
+    #[must_use]
+    pub fn rotation_deg_s(self) -> f32 {
+        f32::from(self.rotation_deg_per_sec.clamp(-30, 30))
+    }
+}
+
+/// Shared DSP parameters and per-visualizer customization profiles persisted in [`CoreConfig`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VisualizerSettings {
+    /// Shared spectral tilt in quarter-dB/octave (`0..=24` -> `0.0..=6.0 dB/oct`, default `17` = `4.25`).
+    pub tilt_quarter_db: i32,
+    /// Shared silence gate threshold in dBFS (`-80..=-45`, default `-66`).
+    pub silence_gate_db: i32,
+    /// Settings for [`VisualizerMode::LiquidHalo`].
+    pub liquid_halo: RadialVizConfig,
+    /// Settings for [`VisualizerMode::NebulaRing`].
+    pub nebula_ring: RadialVizConfig,
+    /// Settings for [`VisualizerMode::PetalBloom`].
+    pub petal_bloom: RadialVizConfig,
+    /// Settings for [`VisualizerMode::CircularBars`].
+    pub circular_bars: RadialVizConfig,
+}
+
+impl Default for VisualizerSettings {
+    fn default() -> Self {
+        Self {
+            tilt_quarter_db: DEFAULT_VIZ_TILT_QUARTER_DB,
+            silence_gate_db: DEFAULT_VIZ_SILENCE_GATE_DB,
+            liquid_halo: RadialVizConfig::liquid_halo_default(),
+            nebula_ring: RadialVizConfig::nebula_ring_default(),
+            petal_bloom: RadialVizConfig::petal_bloom_default(),
+            circular_bars: RadialVizConfig::circular_bars_default(),
+        }
+    }
+}
+
+impl VisualizerSettings {
+    /// Returns spectral tilt in dB/octave (`0.0..=6.0`).
+    #[must_use]
+    pub fn tilt_db_per_oct(&self) -> f32 {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "tilt_quarter_db is clamped to 0..=24 which is exact in f32"
+        )]
+        {
+            self.tilt_quarter_db
+                .clamp(MIN_VIZ_TILT_QUARTER_DB, MAX_VIZ_TILT_QUARTER_DB) as f32
+                * 0.25
+        }
+    }
+
+    /// Returns silence gate threshold in dBFS (`-80.0..=-45.0`).
+    #[must_use]
+    pub fn silence_gate_dbfs(&self) -> f32 {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "silence_gate_db is clamped to -80..=-45 which is exact in f32"
+        )]
+        {
+            self.silence_gate_db
+                .clamp(MIN_VIZ_SILENCE_GATE_DB, MAX_VIZ_SILENCE_GATE_DB) as f32
+        }
+    }
+
+    /// Validates shared DSP settings and all four per-visualizer profiles.
+    ///
+    /// # Errors
+    /// Returns [`ConfigError`] if any field is outside its valid domain range.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if !(MIN_VIZ_TILT_QUARTER_DB..=MAX_VIZ_TILT_QUARTER_DB).contains(&self.tilt_quarter_db) {
+            return Err(ConfigError::invalid(format!(
+                "invalid visualizer.tilt_quarter_db: {} (expected {MIN_VIZ_TILT_QUARTER_DB}..={MAX_VIZ_TILT_QUARTER_DB})",
+                self.tilt_quarter_db
+            )));
+        }
+        if !(MIN_VIZ_SILENCE_GATE_DB..=MAX_VIZ_SILENCE_GATE_DB).contains(&self.silence_gate_db) {
+            return Err(ConfigError::invalid(format!(
+                "invalid visualizer.silence_gate_db: {} (expected {MIN_VIZ_SILENCE_GATE_DB}..={MAX_VIZ_SILENCE_GATE_DB})",
+                self.silence_gate_db
+            )));
+        }
+        self.liquid_halo.validate("liquid_halo")?;
+        self.nebula_ring.validate("nebula_ring")?;
+        self.petal_bloom.validate("petal_bloom")?;
+        self.circular_bars.validate("circular_bars")?;
+        Ok(())
+    }
+
+    /// Returns the radial config for `mode`, or `None` for [`VisualizerMode::LinearSpectrum`].
+    #[must_use]
+    pub const fn radial_config(&self, mode: VisualizerMode) -> Option<RadialVizConfig> {
+        match mode {
+            VisualizerMode::LiquidHalo => Some(self.liquid_halo.sanitized()),
+            VisualizerMode::NebulaRing => Some(self.nebula_ring.sanitized()),
+            VisualizerMode::PetalBloom => Some(self.petal_bloom.sanitized()),
+            VisualizerMode::CircularBars => Some(self.circular_bars.sanitized()),
+            VisualizerMode::LinearSpectrum => None,
+        }
+    }
+
+    /// Returns a mutable reference to the radial config for `mode` (`None` for `LinearSpectrum`).
+    #[must_use]
+    pub const fn radial_config_mut(
+        &mut self,
+        mode: VisualizerMode,
+    ) -> Option<&mut RadialVizConfig> {
+        match mode {
+            VisualizerMode::LiquidHalo => Some(&mut self.liquid_halo),
+            VisualizerMode::NebulaRing => Some(&mut self.nebula_ring),
+            VisualizerMode::PetalBloom => Some(&mut self.petal_bloom),
+            VisualizerMode::CircularBars => Some(&mut self.circular_bars),
+            VisualizerMode::LinearSpectrum => None,
+        }
+    }
+
+    /// Resets `mode`'s radial settings back to its curated defaults.
+    pub fn reset_radial_mode(&mut self, mode: VisualizerMode) {
+        if let Some(cfg) = self.radial_config_mut(mode) {
+            *cfg = RadialVizConfig::default_for(mode);
+        }
     }
 }
 
@@ -708,8 +1244,12 @@ pub struct CoreConfig {
     pub visualizer_auto_start: bool,
     /// Delay in seconds after playback starts before auto-opening the visualizer (`1..=60`).
     pub visualizer_auto_start_secs: VisualizerAutoStartSecs,
-    /// Default visualization mode (`"radial_fft"` or `"linear_spectrum"`).
+    /// Default visualization mode (`"liquid_halo"`, `"nebula_ring"`, `"petal_bloom"`,
+    /// `"circular_bars"` / `"radial_fft"`, or `"linear_spectrum"`).
     pub default_visualizer: VisualizerMode,
+    /// Shared DSP and per-visualizer customization settings.
+    #[serde(default)]
+    pub visualizer: VisualizerSettings,
     /// Cover-art lookup, Bluetooth upgrade, and matching settings.
     #[serde(default)]
     pub cover_art: CoverArtSettings,
@@ -897,6 +1437,7 @@ impl Default for CoreConfig {
             visualizer_auto_start: true,
             visualizer_auto_start_secs: VisualizerAutoStartSecs::default(),
             default_visualizer: VisualizerMode::default(),
+            visualizer: VisualizerSettings::default(),
             cover_art: CoverArtSettings::default(),
         }
     }
@@ -940,6 +1481,7 @@ impl CoreConfig {
         let config = settings
             .try_deserialize::<Self>()
             .map_err(|e| ConfigError::config(format!("invalid config {}", path.display()), e))?;
+        config.visualizer.validate()?;
         Ok(config)
     }
 

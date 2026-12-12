@@ -1328,13 +1328,16 @@ fn ui_shell_generic_settings_callbacks_clamp_and_sync_models() {
     assert!(!auto_row.is_advanced && auto_row.right_selected && auto_row.id == "auto_brightness");
 
     let viz_rows = shell.window().get_visualizer_settings();
-    assert_eq!(viz_rows.row_count(), 4);
+    assert_eq!(viz_rows.row_count(), 5);
     assert_eq!(
-        viz_rows.row_data(0).expect("autostart row").id.as_str(),
+        viz_rows.row_data(0).unwrap().id.as_str(),
         "visualizer_auto_start"
     );
+    assert_eq!(viz_rows.row_data(3).unwrap().id.as_str(), "visualizer_tilt");
+    let spectrum_rows = shell.window().get_viz_spectrum_bars_settings();
+    assert_eq!(spectrum_rows.row_count(), 1);
     assert_eq!(
-        viz_rows.row_data(3).expect("led mask row").id.as_str(),
+        spectrum_rows.row_data(0).unwrap().id.as_str(),
         "spectrum_led_mask"
     );
 

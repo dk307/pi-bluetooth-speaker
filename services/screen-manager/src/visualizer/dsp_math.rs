@@ -3,6 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::config::{AgcMode, RadialStyle, RadialVizConfig};
+
 /// Number of perceptual ERB spectrum bands rendered in the spectrum visualizer.
 pub const ERB_BAND_COUNT: usize = 24;
 
@@ -67,11 +69,12 @@ pub fn smoothing_coeff(dt: Duration, tau_secs: f32) -> f32 {
 }
 
 /// Maps `CamillaDSP`'s log-spaced spectrum bins into [`ERB_BAND_COUNT`] perceptual bands
-/// with `+3.0 dB/octave` pink-noise tilt (referenced to 1 kHz) applied per bin.
+/// with configurable pink/musical tilt (referenced to 1 kHz) applied per bin.
 #[derive(Debug, Clone)]
 pub struct ErbBandMapper {
     band_edges_hz: [f64; ERB_BAND_COUNT + 1],
     cached_freqs: Arc<[f32]>,
+    cached_tilt_db_per_oct: f32,
     bin_tilts_db: Vec<f32>,
     bin_ranges: [(usize, usize); ERB_BAND_COUNT],
 }
@@ -97,6 +100,7 @@ impl ErbBandMapper {
         Self {
             band_edges_hz,
             cached_freqs: Arc::from([]),
+            cached_tilt_db_per_oct: f32::NAN,
             bin_tilts_db: Vec::new(),
             bin_ranges: [(0, 0); ERB_BAND_COUNT],
         }
@@ -112,10 +116,11 @@ impl ErbBandMapper {
         centers
     }
 
-    /// Maps an incoming `CamillaDSP` spectrum frame into 24 normalized `0.0..=1.0` band targets.
+    /// Maps an incoming `CamillaDSP` spectrum frame into 24 normalized `0.0..=1.0` band targets
+    /// using legacy `+3.0 dB/oct` max-pooling and fixed `-60..0 dBFS` scaling (used by `LinearSpectrum`).
     ///
-    /// Recomputes the bin-to-band lookup table and per-bin `+3.0 dB/octave` tilt
-    /// only when `frequencies` changes. Returns all zeros when empty.
+    /// Recomputes the bin-to-band lookup table and per-bin tilt only when `frequencies`
+    /// or tilt changes. Returns all zeros when empty.
     pub fn map_to_bands(
         &mut self,
         frequencies: &Arc<[f32]>,
@@ -124,11 +129,7 @@ impl ErbBandMapper {
         if frequencies.is_empty() || magnitudes.is_empty() {
             return [0.0; ERB_BAND_COUNT];
         }
-        if !Arc::ptr_eq(&self.cached_freqs, frequencies)
-            && self.cached_freqs.as_ref() != frequencies.as_ref()
-        {
-            self.rebuild_lut(frequencies);
-        }
+        self.ensure_lut(frequencies, 3.0);
 
         let mut out = [0.0_f32; ERB_BAND_COUNT];
         let count = magnitudes.len().min(self.bin_tilts_db.len());
@@ -156,14 +157,84 @@ impl ErbBandMapper {
         out
     }
 
-    fn rebuild_lut(&mut self, frequencies: &Arc<[f32]>) {
+    /// Maps an incoming `CamillaDSP` spectrum frame into 24 tilted dBFS band levels using
+    /// hybrid **65% RMS + 35% Peak** pooling to eliminate uneven ERB bin-count bass bias
+    /// while preserving narrowband tonal punch.
+    ///
+    /// Returns [`f32::NEG_INFINITY`] for empty or non-finite bands.
+    pub fn map_to_bands_db(
+        &mut self,
+        frequencies: &Arc<[f32]>,
+        magnitudes: &[f32],
+        tilt_db_per_oct: f32,
+    ) -> [f32; ERB_BAND_COUNT] {
+        let mut out = [f32::NEG_INFINITY; ERB_BAND_COUNT];
+        if frequencies.is_empty() || magnitudes.is_empty() {
+            return out;
+        }
+        let tilt = if tilt_db_per_oct.is_finite() {
+            tilt_db_per_oct.clamp(0.0, 6.0)
+        } else {
+            4.25
+        };
+        self.ensure_lut(frequencies, tilt);
+
+        let count = magnitudes.len().min(self.bin_tilts_db.len());
+        for (band_idx, &(start, end)) in self.bin_ranges.iter().enumerate() {
+            if start >= end || start >= count {
+                continue;
+            }
+            let clamped_end = end.min(count);
+            let mut peak_db = f32::NEG_INFINITY;
+            let mut power_sum = 0.0_f64;
+            let mut valid_bins = 0_u32;
+            for (mag, bin_tilt) in magnitudes[start..clamped_end]
+                .iter()
+                .zip(&self.bin_tilts_db[start..clamped_end])
+            {
+                if mag.is_finite() {
+                    let tilted = *mag + *bin_tilt;
+                    if tilted > peak_db {
+                        peak_db = tilted;
+                    }
+                    // Linear power sum (10^(dB / 10)), clamped to avoid subnormal underflow.
+                    let clamped_db = f64::from(tilted.max(-140.0));
+                    power_sum += 10.0_f64.powf(clamped_db / 10.0);
+                    valid_bins += 1;
+                }
+            }
+            if valid_bins > 0 && peak_db.is_finite() {
+                let mean_power = (power_sum / f64::from(valid_bins)).max(1e-14);
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "10*log10(mean_power) is bounded to roughly -140..+40 dB"
+                )]
+                let rms_db = (10.0 * mean_power.log10()) as f32;
+                out[band_idx] = 0.65 * rms_db + 0.35 * peak_db;
+            }
+        }
+        out
+    }
+
+    fn ensure_lut(&mut self, frequencies: &Arc<[f32]>, tilt_db_per_oct: f32) {
+        let tilt_changed = (self.cached_tilt_db_per_oct - tilt_db_per_oct).abs() > 1e-4
+            || !self.cached_tilt_db_per_oct.is_finite();
+        let freqs_changed = !Arc::ptr_eq(&self.cached_freqs, frequencies)
+            && self.cached_freqs.as_ref() != frequencies.as_ref();
+        if freqs_changed || tilt_changed {
+            self.rebuild_lut(frequencies, tilt_db_per_oct);
+        }
+    }
+
+    fn rebuild_lut(&mut self, frequencies: &Arc<[f32]>, tilt_db_per_oct: f32) {
         self.cached_freqs = Arc::clone(frequencies);
+        self.cached_tilt_db_per_oct = tilt_db_per_oct;
         let freqs = frequencies.as_ref();
         self.bin_tilts_db = freqs
             .iter()
             .map(|&f| {
                 if f.is_finite() && f > 0.0 {
-                    3.0 * (f / 1000.0).log2()
+                    tilt_db_per_oct * (f / 1000.0).log2()
                 } else {
                     0.0
                 }
@@ -261,4 +332,374 @@ impl SpectrumBallistics {
 
         (self.bars, self.peaks)
     }
+}
+
+/// Squelch-gated dual-envelope Automatic Gain Control (AGC) operating natively in dBFS.
+#[derive(Debug, Clone)]
+pub struct AdaptiveWindowAgc {
+    ceil_db: f32,
+    floor_db: f32,
+}
+
+impl Default for AdaptiveWindowAgc {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AdaptiveWindowAgc {
+    const NOMINAL_CEIL_DB: f32 = -18.0;
+    const NOMINAL_FLOOR_DB: f32 = -54.0;
+    const CEIL_ATTACK_TAU_SECS: f32 = 0.12;
+    const FLOOR_TAU_SECS: f32 = 1.5;
+    const SILENCE_RELAX_TAU_SECS: f32 = 4.0;
+    const SOFT_KNEE: f32 = 0.82;
+    const CONTRAST_GAMMA: f32 = 1.15;
+
+    /// Creates a new AGC initialized to nominal playback bounds (`-54 .. -18 dBFS`).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            ceil_db: Self::NOMINAL_CEIL_DB,
+            floor_db: Self::NOMINAL_FLOOR_DB,
+        }
+    }
+
+    /// Resets envelopes back to nominal playback bounds.
+    pub const fn reset(&mut self) {
+        self.ceil_db = Self::NOMINAL_CEIL_DB;
+        self.floor_db = Self::NOMINAL_FLOOR_DB;
+    }
+
+    /// Normalizes a 24-band tilted dBFS frame into `0.0..=1.0` targets.
+    ///
+    /// Returns `(targets, is_silent)` where `is_silent` is `true` when the frame's
+    /// 90th-percentile level falls at or below `silence_gate_db`.
+    pub fn process(
+        &mut self,
+        bands_db: &[f32; ERB_BAND_COUNT],
+        dt: Duration,
+        mode: AgcMode,
+        silence_gate_db: f32,
+    ) -> ([f32; ERB_BAND_COUNT], bool) {
+        let gate = if silence_gate_db.is_finite() {
+            silence_gate_db.clamp(-80.0, -45.0)
+        } else {
+            -66.0
+        };
+
+        let mut sorted = [-120.0_f32; ERB_BAND_COUNT];
+        for (dst, &db) in sorted.iter_mut().zip(bands_db.iter()) {
+            *dst = if db.is_finite() { db } else { -120.0 };
+        }
+        sorted.sort_by(f32::total_cmp);
+
+        // 20th percentile (index 4 of 0..23) and 90th percentile (index 21 of 0..23).
+        let frame_lo = sorted[4];
+        let frame_hi = sorted[21];
+        let is_silent = frame_hi <= gate;
+
+        if mode == AgcMode::Off {
+            let mut out = [0.0_f32; ERB_BAND_COUNT];
+            if !is_silent {
+                for (dst, &db) in out.iter_mut().zip(bands_db.iter()) {
+                    *dst = normalize_dbfs(db);
+                }
+            }
+            return (out, is_silent);
+        }
+
+        if is_silent {
+            let relax_alpha = smoothing_coeff(dt, Self::SILENCE_RELAX_TAU_SECS);
+            self.ceil_db += relax_alpha * (Self::NOMINAL_CEIL_DB - self.ceil_db);
+            return ([0.0; ERB_BAND_COUNT], true);
+        }
+
+        let (release_tau, min_span, max_span) = match mode {
+            AgcMode::Normal => (2.2_f32, 26.0_f32, 44.0_f32),
+            AgcMode::Vivid => (1.2_f32, 20.0_f32, 32.0_f32),
+            AgcMode::Lazy => (5.0_f32, 32.0_f32, 48.0_f32),
+            AgcMode::Off => unreachable!("AgcMode::Off returned early above"),
+        };
+
+        let target_ceil = (frame_hi + 2.0).clamp(-35.0, 0.0);
+        let ceil_tau = if target_ceil >= self.ceil_db {
+            Self::CEIL_ATTACK_TAU_SECS
+        } else {
+            release_tau
+        };
+        let ceil_alpha = smoothing_coeff(dt, ceil_tau);
+        self.ceil_db += ceil_alpha * (target_ceil - self.ceil_db);
+
+        let target_floor = (frame_lo - 4.0).max(gate);
+        let floor_alpha = smoothing_coeff(dt, Self::FLOOR_TAU_SECS);
+        self.floor_db += floor_alpha * (target_floor - self.floor_db);
+
+        let span = (self.ceil_db - self.floor_db).clamp(min_span, max_span);
+        let effective_floor = (self.ceil_db - span).max(gate);
+        let effective_span = (self.ceil_db - effective_floor).max(6.0);
+
+        let mut out = [0.0_f32; ERB_BAND_COUNT];
+        for (dst, &db) in out.iter_mut().zip(bands_db.iter()) {
+            if !db.is_finite() {
+                continue;
+            }
+            let raw = ((db - effective_floor) / effective_span).clamp(0.0, 1.25);
+            let soft = if raw <= Self::SOFT_KNEE {
+                raw
+            } else {
+                let headroom = 1.0 - Self::SOFT_KNEE;
+                Self::SOFT_KNEE + headroom * ((raw - Self::SOFT_KNEE) / headroom).tanh()
+            };
+            *dst = soft.clamp(0.0, 1.0).powf(Self::CONTRAST_GAMMA);
+        }
+
+        (out, false)
+    }
+}
+
+/// Output snapshot produced by [`OrganicBallistics::step`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrganicStepOutput {
+    /// Spatially smoothed primary band heights (`0.0..=1.0`).
+    pub bars: [f32; ERB_BAND_COUNT],
+    /// Slower-decaying echo ribbon heights (`0.0..=1.0`).
+    pub echo_bars: [f32; ERB_BAND_COUNT],
+    /// Peak-hold cap/ember positions (`0.0..=1.0`).
+    pub peaks: [f32; ERB_BAND_COUNT],
+    /// Low-mid percussive onset pulse (`0.0..=1.0`).
+    pub beat_pulse: f32,
+    /// Smooth idle-breathing mix factor (`0.0..=1.0`).
+    pub idle_mix: f32,
+}
+
+/// Frequency-dependent parabolic-gravity ballistics, echo trail, spatial smoothing,
+/// low-mid log-spectral-flux beat detector, and idle-breathing envelope.
+#[derive(Debug, Clone)]
+pub struct OrganicBallistics {
+    bars: [f32; ERB_BAND_COUNT],
+    fall_vel: [f32; ERB_BAND_COUNT],
+    echo_bars: [f32; ERB_BAND_COUNT],
+    peaks: [f32; ERB_BAND_COUNT],
+    peak_hold_remaining: [Duration; ERB_BAND_COUNT],
+    prev_targets: [f32; ERB_BAND_COUNT],
+    flux_ema: f32,
+    beat_pulse: f32,
+    idle_mix: f32,
+}
+
+impl Default for OrganicBallistics {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OrganicBallistics {
+    const GRAVITY_DRAG: f32 = 1.2;
+    const ECHO_DECAY_TAU_SECS: f32 = 0.42;
+    const FLUX_EMA_TAU_SECS: f32 = 1.2;
+    const BEAT_DECAY_TAU_SECS: f32 = 0.14;
+    const IDLE_MIX_TAU_SECS: f32 = 1.0;
+
+    /// Creates a zero-initialized organic ballistics processor.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            bars: [0.0; ERB_BAND_COUNT],
+            fall_vel: [0.0; ERB_BAND_COUNT],
+            echo_bars: [0.0; ERB_BAND_COUNT],
+            peaks: [0.0; ERB_BAND_COUNT],
+            peak_hold_remaining: [Duration::ZERO; ERB_BAND_COUNT],
+            prev_targets: [0.0; ERB_BAND_COUNT],
+            flux_ema: 0.02,
+            beat_pulse: 0.0,
+            idle_mix: 0.0,
+        }
+    }
+
+    /// Resets all bars, velocities, echo trails, peaks, and envelopes to zero.
+    pub fn reset(&mut self) {
+        self.bars = [0.0; ERB_BAND_COUNT];
+        self.fall_vel = [0.0; ERB_BAND_COUNT];
+        self.echo_bars = [0.0; ERB_BAND_COUNT];
+        self.peaks = [0.0; ERB_BAND_COUNT];
+        self.peak_hold_remaining = [Duration::ZERO; ERB_BAND_COUNT];
+        self.prev_targets = [0.0; ERB_BAND_COUNT];
+        self.flux_ema = 0.02;
+        self.beat_pulse = 0.0;
+        self.idle_mix = 0.0;
+    }
+
+    /// Advances organic physics by `dt` toward `targets`.
+    pub fn step(
+        &mut self,
+        targets: &[f32; ERB_BAND_COUNT],
+        dt: Duration,
+        style: RadialStyle,
+        cfg: &RadialVizConfig,
+        is_silent: bool,
+    ) -> OrganicStepOutput {
+        let dt_secs = dt.as_secs_f32().clamp(0.0, 0.1);
+        let react = cfg.reactivity();
+        let smoothness = cfg.smoothness();
+        // Reactivity scales attack speed (0.65×..1.45×) and gravity (0.55×..1.55×).
+        let attack_scale = 1.45 - 0.80 * react;
+        let gravity_scale = 0.55 + 1.00 * react;
+
+        let echo_decay_alpha = smoothing_coeff(dt, Self::ECHO_DECAY_TAU_SECS * attack_scale);
+
+        // Low-mid (b = 0..=5, 30–521 Hz) half-wave-rectified positive spectral flux.
+        let mut flux_sum = 0.0_f32;
+        for (i, &raw_target) in targets.iter().enumerate().take(6) {
+            let t = if raw_target.is_finite() {
+                raw_target.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            flux_sum += (t - self.prev_targets[i]).max(0.0);
+        }
+        let flux = flux_sum / 6.0;
+        let flux_alpha = smoothing_coeff(dt, Self::FLUX_EMA_TAU_SECS);
+        self.flux_ema = (self.flux_ema + flux_alpha * (flux - self.flux_ema)).max(0.008);
+
+        let beat_decay = (-dt_secs / Self::BEAT_DECAY_TAU_SECS).exp();
+        self.beat_pulse *= beat_decay;
+        if !is_silent && flux > self.flux_ema * 1.35 {
+            let excess = ((flux / self.flux_ema) - 1.35) * 0.65;
+            self.beat_pulse = self.beat_pulse.max(excess.clamp(0.0, 1.0));
+        }
+
+        let idle_target = if is_silent && cfg.idle_breath {
+            1.0
+        } else {
+            0.0
+        };
+        let idle_alpha = smoothing_coeff(dt, Self::IDLE_MIX_TAU_SECS);
+        self.idle_mix =
+            (self.idle_mix + idle_alpha * (idle_target - self.idle_mix)).clamp(0.0, 1.0);
+
+        for (i, &raw_target) in targets.iter().enumerate().take(ERB_BAND_COUNT) {
+            let target = if raw_target.is_finite() {
+                raw_target.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            self.prev_targets[i] = target;
+
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "i is in 0..24 which is exact in f32"
+            )]
+            let band_frac = i as f32 / (ERB_BAND_COUNT - 1) as f32;
+            // Frequency-dependent attack: 14 ms bass -> 8 ms treble.
+            let attack_tau = (0.014 - 0.006 * band_frac) * attack_scale;
+            // Parabolic gravity: 3.0 / s^2 bass -> 7.0 / s^2 treble.
+            let gravity = (3.0 + 4.0 * band_frac) * gravity_scale;
+
+            let current = self.bars[i];
+            let next_bar = if target >= current {
+                let alpha = smoothing_coeff(dt, attack_tau);
+                self.fall_vel[i] = 0.0;
+                (current + alpha * (target - current)).clamp(0.0, 1.0)
+            } else {
+                let next_vel = (self.fall_vel[i] + gravity * dt_secs)
+                    * (1.0 - (Self::GRAVITY_DRAG * dt_secs).min(0.5));
+                self.fall_vel[i] = next_vel;
+                (current - next_vel * dt_secs).max(target).clamp(0.0, 1.0)
+            };
+            self.bars[i] = next_bar;
+
+            // Slower echo trail follows rising edge quickly and decays ~2.2x slower.
+            self.echo_bars[i] = if next_bar >= self.echo_bars[i] {
+                let echo_attack = smoothing_coeff(dt, attack_tau * 2.0);
+                (self.echo_bars[i] + echo_attack * (next_bar - self.echo_bars[i])).clamp(0.0, 1.0)
+            } else {
+                (self.echo_bars[i] + echo_decay_alpha * (next_bar - self.echo_bars[i]))
+                    .clamp(0.0, 1.0)
+            };
+        }
+
+        let smoothed_bars = apply_spatial_smoothing(&self.bars, style, smoothness);
+        let smoothed_echo =
+            apply_spatial_smoothing(&self.echo_bars, style, (smoothness + 0.2).min(1.0));
+
+        // Track peak-hold caps/embers against the rendered (smoothed) bars so Monstercat
+        // neighbor lifting never buries a peak marker inside its own bar.
+        for (i, &bar_val) in smoothed_bars.iter().enumerate() {
+            if bar_val >= self.peaks[i] {
+                self.peaks[i] = bar_val;
+                self.peak_hold_remaining[i] = PEAK_HOLD_DURATION;
+            } else if let Some(rem) = self.peak_hold_remaining[i].checked_sub(dt)
+                && !rem.is_zero()
+            {
+                self.peak_hold_remaining[i] = rem;
+            } else {
+                let excess_dt = dt.saturating_sub(self.peak_hold_remaining[i]);
+                self.peak_hold_remaining[i] = Duration::ZERO;
+                let peak_drop = PEAK_DECAY_PER_SEC * excess_dt.as_secs_f32().max(0.0);
+                self.peaks[i] = (self.peaks[i] - peak_drop).max(bar_val);
+            }
+        }
+
+        OrganicStepOutput {
+            bars: smoothed_bars,
+            echo_bars: smoothed_echo,
+            peaks: self.peaks,
+            beat_pulse: self.beat_pulse,
+            idle_mix: self.idle_mix,
+        }
+    }
+}
+
+/// Applies 5-tap Gaussian smoothing (Wave/Aura) or Monstercat envelope smoothing (Petals/Bars).
+#[must_use]
+pub fn apply_spatial_smoothing(
+    raw: &[f32; ERB_BAND_COUNT],
+    style: RadialStyle,
+    smoothness: f32,
+) -> [f32; ERB_BAND_COUNT] {
+    let s = smoothness.clamp(0.0, 1.0);
+    if s <= 1e-4 {
+        return *raw;
+    }
+
+    let mut filtered = [0.0_f32; ERB_BAND_COUNT];
+    match style {
+        RadialStyle::Wave | RadialStyle::Aura => {
+            const KERNEL: [f32; 5] = [0.06, 0.24, 0.40, 0.24, 0.06];
+            for (i, dst) in filtered.iter_mut().enumerate() {
+                let mut acc = 0.0_f32;
+                for (k_idx, &w) in KERNEL.iter().enumerate() {
+                    let offset = k_idx.cast_signed() - 2;
+                    let idx = (i.cast_signed() + offset)
+                        .clamp(0, (ERB_BAND_COUNT - 1).cast_signed())
+                        .cast_unsigned();
+                    acc += raw[idx] * w;
+                }
+                *dst = acc;
+            }
+        }
+        RadialStyle::Petals | RadialStyle::Bars => {
+            // Monstercat envelope: max_j(bar[j] / 1.5^|i-j|) retains 100% peak height.
+            const INV_POW: [f32; 5] = [1.0, 1.0 / 1.5, 1.0 / 2.25, 1.0 / 3.375, 1.0 / 5.0625];
+            for (i, dst) in filtered.iter_mut().enumerate() {
+                let mut best = raw[i];
+                for (dist, &decay) in INV_POW.iter().enumerate().skip(1) {
+                    if i >= dist {
+                        best = best.max(raw[i - dist] * decay);
+                    }
+                    if i + dist < ERB_BAND_COUNT {
+                        best = best.max(raw[i + dist] * decay);
+                    }
+                }
+                *dst = best;
+            }
+        }
+    }
+
+    let mut out = [0.0_f32; ERB_BAND_COUNT];
+    for i in 0..ERB_BAND_COUNT {
+        out[i] = (raw[i] + s * (filtered[i] - raw[i])).clamp(0.0, 1.0);
+    }
+    out
 }

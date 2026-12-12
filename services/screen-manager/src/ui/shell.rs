@@ -213,6 +213,11 @@ struct SettingsModels {
     cover_art_providers: Rc<VecModel<SettingRowItem>>,
     cover_art_advanced: Rc<VecModel<SettingRowItem>>,
     visualizer: Rc<VecModel<SettingRowItem>>,
+    viz_liquid_halo: Rc<VecModel<SettingRowItem>>,
+    viz_nebula_ring: Rc<VecModel<SettingRowItem>>,
+    viz_petal_bloom: Rc<VecModel<SettingRowItem>>,
+    viz_circular_bars: Rc<VecModel<SettingRowItem>>,
+    viz_spectrum_bars: Rc<VecModel<SettingRowItem>>,
     advanced: Rc<VecModel<SettingRowItem>>,
 }
 
@@ -331,6 +336,7 @@ pub struct AppShell {
     active_cover_seed: Rc<Cell<Option<u32>>>,
     last_theme_colors: Rc<Cell<Option<AppliedThemeColors>>>,
     cover_art_settings: Arc<Mutex<crate::config::CoverArtSettings>>,
+    visualizer_settings: Arc<Mutex<crate::config::VisualizerSettings>>,
     cover_art_live_config: Rc<RefCell<Option<speaker_cover_art::SharedCoverArtConfig>>>,
 }
 
@@ -397,42 +403,7 @@ impl AppShell {
     #[must_use]
     pub fn new(window: MainWindow) -> Self {
         let default_cfg = CoreConfig::default();
-        let settings_models = SettingsModels {
-            basic: Rc::new(VecModel::from(Self::build_setting_rows(
-                &default_cfg,
-                SettingTier::Basic,
-            ))),
-            cover_art: Rc::new(VecModel::from(Self::build_setting_rows(
-                &default_cfg,
-                SettingTier::CoverArt,
-            ))),
-            cover_art_providers: Rc::new(VecModel::from(Self::build_setting_rows(
-                &default_cfg,
-                SettingTier::CoverArtProviders,
-            ))),
-            cover_art_advanced: Rc::new(VecModel::from(Self::build_setting_rows(
-                &default_cfg,
-                SettingTier::CoverArtAdvanced,
-            ))),
-            visualizer: Rc::new(VecModel::from(Self::build_setting_rows(
-                &default_cfg,
-                SettingTier::Visualizer,
-            ))),
-            advanced: Rc::new(VecModel::from(Self::build_setting_rows(
-                &default_cfg,
-                SettingTier::Advanced,
-            ))),
-        };
-        window.set_basic_settings(ModelRc::from(Rc::clone(&settings_models.basic)));
-        window.set_cover_art_settings(ModelRc::from(Rc::clone(&settings_models.cover_art)));
-        window.set_cover_art_provider_settings(ModelRc::from(Rc::clone(
-            &settings_models.cover_art_providers,
-        )));
-        window.set_cover_art_advanced_settings(ModelRc::from(Rc::clone(
-            &settings_models.cover_art_advanced,
-        )));
-        window.set_visualizer_settings(ModelRc::from(Rc::clone(&settings_models.visualizer)));
-        window.set_advanced_settings(ModelRc::from(Rc::clone(&settings_models.advanced)));
+        let settings_models = Self::build_and_bind_settings_models(&window, &default_cfg);
 
         let visualizer = Rc::new(VisualizerUiState::new());
         visualizer.bind_to_window(&window);
@@ -478,6 +449,7 @@ impl AppShell {
             active_cover_seed: Rc::new(Cell::new(None)),
             last_theme_colors: Rc::new(Cell::new(None)),
             cover_art_settings: Arc::new(Mutex::new(crate::config::CoverArtSettings::default())),
+            visualizer_settings: Arc::new(Mutex::new(crate::config::VisualizerSettings::default())),
             cover_art_live_config: Rc::new(RefCell::new(None)),
         };
 
@@ -511,11 +483,17 @@ impl AppShell {
             &self.cover_art_live_config,
             &config.cover_art,
         );
+        Self::sync_visualizer_settings_state(
+            &self.visualizer_settings,
+            &self.visualizer_ctrl,
+            &config.visualizer,
+        );
         Self::apply_config_to_window(&self.window, config);
         Self::sync_settings_models_for(
             &self.window,
             &self.settings_models,
             &self.cover_art_settings,
+            &self.visualizer_settings,
         );
         self.set_font_scale(config.font_scale.value());
         let preset = config.theme.unwrap_or_else(|| self.current_theme());
@@ -563,6 +541,72 @@ impl AppShell {
         if !window.get_visualizer_active() {
             window.set_visualizer_mode(default_mode_idx);
         }
+    }
+
+    fn build_and_bind_settings_models(
+        window: &MainWindow,
+        default_cfg: &CoreConfig,
+    ) -> SettingsModels {
+        let models = SettingsModels {
+            basic: Rc::new(VecModel::from(Self::build_setting_rows(
+                default_cfg,
+                SettingTier::Basic,
+            ))),
+            cover_art: Rc::new(VecModel::from(Self::build_setting_rows(
+                default_cfg,
+                SettingTier::CoverArt,
+            ))),
+            cover_art_providers: Rc::new(VecModel::from(Self::build_setting_rows(
+                default_cfg,
+                SettingTier::CoverArtProviders,
+            ))),
+            cover_art_advanced: Rc::new(VecModel::from(Self::build_setting_rows(
+                default_cfg,
+                SettingTier::CoverArtAdvanced,
+            ))),
+            visualizer: Rc::new(VecModel::from(Self::build_setting_rows(
+                default_cfg,
+                SettingTier::Visualizer,
+            ))),
+            viz_liquid_halo: Rc::new(VecModel::from(Self::build_setting_rows(
+                default_cfg,
+                SettingTier::VizLiquidHalo,
+            ))),
+            viz_nebula_ring: Rc::new(VecModel::from(Self::build_setting_rows(
+                default_cfg,
+                SettingTier::VizNebulaRing,
+            ))),
+            viz_petal_bloom: Rc::new(VecModel::from(Self::build_setting_rows(
+                default_cfg,
+                SettingTier::VizPetalBloom,
+            ))),
+            viz_circular_bars: Rc::new(VecModel::from(Self::build_setting_rows(
+                default_cfg,
+                SettingTier::VizCircularBars,
+            ))),
+            viz_spectrum_bars: Rc::new(VecModel::from(Self::build_setting_rows(
+                default_cfg,
+                SettingTier::VizSpectrumBars,
+            ))),
+            advanced: Rc::new(VecModel::from(Self::build_setting_rows(
+                default_cfg,
+                SettingTier::Advanced,
+            ))),
+        };
+        window.set_basic_settings(ModelRc::from(Rc::clone(&models.basic)));
+        window.set_cover_art_settings(ModelRc::from(Rc::clone(&models.cover_art)));
+        window
+            .set_cover_art_provider_settings(ModelRc::from(Rc::clone(&models.cover_art_providers)));
+        window
+            .set_cover_art_advanced_settings(ModelRc::from(Rc::clone(&models.cover_art_advanced)));
+        window.set_visualizer_settings(ModelRc::from(Rc::clone(&models.visualizer)));
+        window.set_viz_liquid_halo_settings(ModelRc::from(Rc::clone(&models.viz_liquid_halo)));
+        window.set_viz_nebula_ring_settings(ModelRc::from(Rc::clone(&models.viz_nebula_ring)));
+        window.set_viz_petal_bloom_settings(ModelRc::from(Rc::clone(&models.viz_petal_bloom)));
+        window.set_viz_circular_bars_settings(ModelRc::from(Rc::clone(&models.viz_circular_bars)));
+        window.set_viz_spectrum_bars_settings(ModelRc::from(Rc::clone(&models.viz_spectrum_bars)));
+        window.set_advanced_settings(ModelRc::from(Rc::clone(&models.advanced)));
+        models
     }
 
     fn build_setting_rows(config: &CoreConfig, tier: SettingTier) -> Vec<SettingRowItem> {
@@ -624,11 +668,25 @@ impl AppShell {
         }
     }
 
+    fn sync_visualizer_settings_state(
+        viz_settings: &Arc<Mutex<crate::config::VisualizerSettings>>,
+        viz_ctrl: &Rc<RefCell<Option<VisualizerController>>>,
+        next: &crate::config::VisualizerSettings,
+    ) {
+        *viz_settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = next.clone();
+        if let Some(ctrl) = viz_ctrl.borrow_mut().as_mut() {
+            ctrl.set_visualizer_settings(next.clone());
+        }
+    }
+
     fn sync_settings_model(&self) {
         Self::sync_settings_models_for(
             &self.window,
             &self.settings_models,
             &self.cover_art_settings,
+            &self.visualizer_settings,
         );
     }
 
@@ -636,9 +694,14 @@ impl AppShell {
         window: &MainWindow,
         models: &SettingsModels,
         cover_art: &Arc<Mutex<crate::config::CoverArtSettings>>,
+        viz_settings: &Arc<Mutex<crate::config::VisualizerSettings>>,
     ) {
         let mut config = Self::config_from_window(window);
         config.cover_art = cover_art
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        config.visualizer = viz_settings
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
@@ -648,6 +711,11 @@ impl AppShell {
             (SettingTier::CoverArtProviders, &models.cover_art_providers),
             (SettingTier::CoverArtAdvanced, &models.cover_art_advanced),
             (SettingTier::Visualizer, &models.visualizer),
+            (SettingTier::VizLiquidHalo, &models.viz_liquid_halo),
+            (SettingTier::VizNebulaRing, &models.viz_nebula_ring),
+            (SettingTier::VizPetalBloom, &models.viz_petal_bloom),
+            (SettingTier::VizCircularBars, &models.viz_circular_bars),
+            (SettingTier::VizSpectrumBars, &models.viz_spectrum_bars),
             (SettingTier::Advanced, &models.advanced),
         ] {
             for (idx, row) in Self::build_setting_rows(&config, tier)
@@ -891,6 +959,7 @@ impl AppShell {
         let (tx, rx) = std::sync::mpsc::channel::<CoreConfig>();
         let worker_path = path.clone();
         let cover_art_ref = Arc::clone(&self.cover_art_settings);
+        let viz_settings_ref = Arc::clone(&self.visualizer_settings);
         let spawned = std::thread::Builder::new()
             .name("screen-settings-persist".into())
             .spawn(move || {
@@ -901,6 +970,10 @@ impl AppShell {
                 let save = |config: &CoreConfig| {
                     let mut to_save = config.clone();
                     to_save.cover_art = cover_art_ref
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    to_save.visualizer = viz_settings_ref
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .clone();
@@ -953,6 +1026,11 @@ impl AppShell {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        cfg.visualizer = self
+            .visualizer_settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         cfg
     }
 
@@ -993,6 +1071,7 @@ impl AppShell {
             visualizer_auto_start: window.get_viz_auto_start(),
             visualizer_auto_start_secs: Self::visualizer_auto_start_secs_from_window(window),
             default_visualizer: VisualizerMode::from_index(window.get_default_visualizer_mode()),
+            visualizer: crate::config::VisualizerSettings::default(),
             cover_art: crate::config::CoverArtSettings::default(),
         }
     }
@@ -1552,7 +1631,13 @@ impl AppShell {
     /// Wires the `CamillaDSP` visualizer worker controller and starts/stops its 33 Hz
     /// render timer in lockstep with `visualizer_active`.
     pub fn wire_visualizer(&self, dsp: speaker_dsp::DspDevice) {
-        let ctrl = VisualizerController::new(dsp);
+        let mut ctrl = VisualizerController::new(dsp);
+        let viz_cfg = self
+            .visualizer_settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        ctrl.set_visualizer_settings(viz_cfg);
         *self.visualizer_ctrl.borrow_mut() = Some(ctrl);
         if self.window.get_visualizer_active() {
             self.open_visualizer();
@@ -1580,6 +1665,7 @@ impl AppShell {
             &self.window,
             &self.visualizer,
             &self.visualizer_ctrl,
+            &self.visualizer_settings,
             &self.visualizer_timer,
             &self.visualizer_autostart_timer,
         );
@@ -1603,6 +1689,7 @@ impl AppShell {
         window: &MainWindow,
         visualizer: &Rc<VisualizerUiState>,
         visualizer_ctrl: &Rc<RefCell<Option<VisualizerController>>>,
+        visualizer_settings: &Arc<Mutex<crate::config::VisualizerSettings>>,
         visualizer_timer: &Rc<slint::Timer>,
         autostart_timer: &slint::Timer,
     ) {
@@ -1616,10 +1703,13 @@ impl AppShell {
             ctrl.set_active_mode(Some(mode), force_60);
         }
 
+        // Respect VisualizerFps (30 Hz / 30 ms vs 60 Hz / 16 ms) so the setting is honored
+        // and LinearSpectrum stays at 33 Hz by default.
         let interval_ms = if force_60 { 16 } else { 30 };
         let win_weak = window.as_weak();
         let viz_state = Rc::clone(visualizer);
         let viz_ctrl = Rc::clone(visualizer_ctrl);
+        let viz_cfg_ref = Arc::clone(visualizer_settings);
         let timer_ref = Rc::clone(visualizer_timer);
         visualizer_timer.start(
             slint::TimerMode::Repeated,
@@ -1643,7 +1733,11 @@ impl AppShell {
                 } else {
                     return;
                 };
-                viz_state.apply_for_mode(&w, m, &out);
+                let viz_cfg = viz_cfg_ref
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                viz_state.apply_for_mode(&w, m, &viz_cfg, &out);
             },
         );
     }
@@ -1829,6 +1923,7 @@ impl AppShell {
                 let win_weak = self.window.as_weak();
                 let viz_state = Rc::clone(&self.visualizer);
                 let viz_ctrl = Rc::clone(&self.visualizer_ctrl);
+                let viz_cfg_ref = Arc::clone(&self.visualizer_settings);
                 let viz_timer = Rc::clone(&self.visualizer_timer);
                 let autostart_ref = Rc::clone(&self.visualizer_autostart_timer);
                 self.visualizer_autostart_timer.start(
@@ -1843,6 +1938,7 @@ impl AppShell {
                                 &w,
                                 &viz_state,
                                 &viz_ctrl,
+                                &viz_cfg_ref,
                                 &viz_timer,
                                 &autostart_ref,
                             );
@@ -2308,11 +2404,19 @@ impl AppShell {
         let win = self.window.as_weak();
         let viz_state = Rc::clone(&self.visualizer);
         let viz_ctrl = Rc::clone(&self.visualizer_ctrl);
+        let viz_cfg_ref = Arc::clone(&self.visualizer_settings);
         let viz_timer = Rc::clone(&self.visualizer_timer);
         let viz_autostart = Rc::clone(&self.visualizer_autostart_timer);
         self.window.on_open_visualizer(move || {
             if let Some(w) = win.upgrade() {
-                Self::activate_visualizer_on(&w, &viz_state, &viz_ctrl, &viz_timer, &viz_autostart);
+                Self::activate_visualizer_on(
+                    &w,
+                    &viz_state,
+                    &viz_ctrl,
+                    &viz_cfg_ref,
+                    &viz_timer,
+                    &viz_autostart,
+                );
             }
         });
 
@@ -2438,6 +2542,8 @@ impl AppShell {
         let last_colors = Rc::clone(&self.last_theme_colors);
         let cover_art_ref = Arc::clone(&self.cover_art_settings);
         let cover_live_ref = Rc::clone(&self.cover_art_live_config);
+        let viz_settings_ref = Arc::clone(&self.visualizer_settings);
+        let viz_ctrl_ref = Rc::clone(&self.visualizer_ctrl);
         self.window.on_setting_step(move |id, dir| {
             let Some(setting_id) = SettingId::from_key(id.as_str()) else {
                 tracing::warn!(setting_id = %id, "ignoring unknown setting_step id");
@@ -2449,8 +2555,17 @@ impl AppShell {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
+                config.visualizer = viz_settings_ref
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
                 if apply_step(&mut config, setting_id, dir) {
                     Self::sync_cover_art_state(&cover_art_ref, &cover_live_ref, &config.cover_art);
+                    Self::sync_visualizer_settings_state(
+                        &viz_settings_ref,
+                        &viz_ctrl_ref,
+                        &config.visualizer,
+                    );
                     Self::apply_config_to_window(&w, &config);
                     if setting_id == SettingId::CoverThemeMode {
                         let preset =
@@ -2463,12 +2578,17 @@ impl AppShell {
                             &last_colors,
                         );
                     }
-                    Self::sync_settings_models_for(&w, &models, &cover_art_ref);
+                    Self::sync_settings_models_for(&w, &models, &cover_art_ref, &viz_settings_ref);
                     Self::persist_window_state(&w, &persist_tx, &cover_art_ref);
                 }
             }
         });
 
+        self.setup_setting_toggle_callback();
+        self.setup_visualizer_reset_callback();
+    }
+
+    fn setup_setting_toggle_callback(&self) {
         let win = self.window.as_weak();
         let models = self.settings_models.clone();
         let persist_tx = Rc::clone(&self.persist_tx);
@@ -2476,6 +2596,8 @@ impl AppShell {
         let setting_brightness_settle = Rc::clone(&self.last_brightness_command);
         let cover_art_ref = Arc::clone(&self.cover_art_settings);
         let cover_live_ref = Rc::clone(&self.cover_art_live_config);
+        let viz_settings_ref = Arc::clone(&self.visualizer_settings);
+        let viz_ctrl_ref = Rc::clone(&self.visualizer_ctrl);
         self.window.on_setting_toggle(move |id, right_selected| {
             let Some(setting_id) = SettingId::from_key(id.as_str()) else {
                 tracing::warn!(setting_id = %id, "ignoring unknown setting_toggle id");
@@ -2487,10 +2609,19 @@ impl AppShell {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
+                config.visualizer = viz_settings_ref
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
                 if apply_toggle(&mut config, setting_id, right_selected) {
                     Self::sync_cover_art_state(&cover_art_ref, &cover_live_ref, &config.cover_art);
+                    Self::sync_visualizer_settings_state(
+                        &viz_settings_ref,
+                        &viz_ctrl_ref,
+                        &config.visualizer,
+                    );
                     Self::apply_config_to_window(&w, &config);
-                    Self::sync_settings_models_for(&w, &models, &cover_art_ref);
+                    Self::sync_settings_models_for(&w, &models, &cover_art_ref, &viz_settings_ref);
                     Self::persist_window_state(&w, &persist_tx, &cover_art_ref);
                     if setting_id == SettingId::AutoBrightness {
                         Self::push_brightness_command(
@@ -2511,6 +2642,43 @@ impl AppShell {
                     }
                 }
             }
+        });
+    }
+
+    fn setup_visualizer_reset_callback(&self) {
+        let win = self.window.as_weak();
+        let models = self.settings_models.clone();
+        let persist_tx = Rc::clone(&self.persist_tx);
+        let cover_art_ref = Arc::clone(&self.cover_art_settings);
+        let viz_settings_ref = Arc::clone(&self.visualizer_settings);
+        let viz_ctrl_ref = Rc::clone(&self.visualizer_ctrl);
+        self.window.on_reset_visualizer_settings(move |mode_idx| {
+            let Some(w) = win.upgrade() else {
+                return;
+            };
+            let mode = VisualizerMode::from_index(mode_idx);
+            let mut config = Self::config_from_window(&w);
+            config.cover_art = cover_art_ref
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            config.visualizer = viz_settings_ref
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if mode.is_radial() {
+                config.visualizer.reset_radial_mode(mode);
+            } else {
+                config.spectrum_led_mask = true;
+            }
+            Self::sync_visualizer_settings_state(
+                &viz_settings_ref,
+                &viz_ctrl_ref,
+                &config.visualizer,
+            );
+            Self::apply_config_to_window(&w, &config);
+            Self::sync_settings_models_for(&w, &models, &cover_art_ref, &viz_settings_ref);
+            Self::persist_window_state(&w, &persist_tx, &cover_art_ref);
         });
     }
 

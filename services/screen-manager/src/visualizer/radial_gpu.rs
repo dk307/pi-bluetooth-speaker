@@ -1,4 +1,5 @@
-//! OpenGL ES 3.1 (`#version 310 es`) GPU shader renderer for the 48-spoke Radial FFT visualizer.
+//! OpenGL ES 3.1 (`#version 310 es`) single-pass GPU shader renderer for all 4 radial
+//! visualizer styles (`Wave`, `Aura`, `Petals`, `Bars`) on Raspberry Pi 4 `VideoCore` VI.
 //!
 //! Renders at native `456×456` directly into ping-pong `GL_RGBA8` FBO textures inside Slint's
 //! [`slint::RenderingState::BeforeRendering`] callback and exposes the textures zero-copy via
@@ -16,11 +17,14 @@ use slint::{
     RenderingState,
 };
 
-use super::dsp_math::ERB_BAND_COUNT;
-use super::radial_render::RadialPalette;
+use crate::config::SymmetryMode;
 use crate::ui::MainWindow;
 
-/// Native pixel width and height of the GPU-rendered Radial FFT FBO texture (`456×456`).
+use super::dsp_math::ERB_BAND_COUNT;
+use super::palette::{GPU_GRADIENT_STOPS, GradientLut, RadialPalette};
+use super::radial_render::{RadialFrameParams, spoke_band_index_for};
+
+/// Native pixel width and height of the GPU-rendered Radial FBO texture (`456×456`).
 pub const RADIAL_GPU_SIZE: u32 = 456;
 
 const RADIAL_GPU_SIZE_I32: i32 = 456;
@@ -40,10 +44,17 @@ const FRAGMENT_SHADER_SRC: &str = r"#version 310 es
 precision highp float;
 
 uniform float u_bars[24];
-uniform vec3 u_base;
-uniform vec3 u_mid;
-uniform vec3 u_high;
-uniform vec3 u_tip;
+uniform float u_echo[24];
+uniform float u_peaks[24];
+uniform vec3 u_grad[16];
+uniform float u_beat;
+uniform float u_time;
+uniform float u_rot;
+uniform float u_idle_mix;
+uniform float u_glow;
+uniform int u_style;
+uniform int u_symmetry;
+uniform int u_show_peaks;
 
 out vec4 frag_color;
 
@@ -52,104 +63,314 @@ const float R_INNER = 122.0;
 const float MAX_BAR_LEN = 102.0;
 const float R_OUTER = R_INNER + MAX_BAR_LEN;
 const float MIN_BAR_LEN = 3.0;
-const float SPOKE_HALF_WIDTH = 4.25;
 const float PI = 3.14159265358979323846;
 const float TWO_PI = 6.28318530717958647692;
 const float SPOKE_STEP = PI / 24.0;
 
+int wrap48(int k) {
+    // GLSL ES 3.x leaves `%` undefined for negative operands, so shift into [0, 48) first.
+    int r = k;
+    if (r < 0) {
+        r += 48;
+    }
+    return r % 48;
+}
+
 int spoke_to_band(int k) {
-    if (k < 12) {
-        return 2 * k;
-    } else if (k < 24) {
-        return 2 * (23 - k) + 1;
-    } else if (k < 36) {
-        return 2 * (k - 24);
+    int m = wrap48(k);
+    if (u_symmetry == 0) {
+        // Mirror2: full 24-band bilateral mirror (bass at 6 o'clock, treble at 12 o'clock).
+        return (m < 24) ? (23 - m) : (m - 24);
+    } else if (u_symmetry == 1) {
+        // Radial360: continuous sweep around the ring.
+        return m / 2;
+    } else if (u_symmetry == 2) {
+        // Lotus3: 3-fold mirrored lotus every 120 deg.
+        int lm = m % 16;
+        int local = (lm < 8) ? lm : (15 - lm);
+        return (local * 23) / 7;
     } else {
-        return 2 * (47 - k) + 1;
+        // Quad4: legacy 4-quadrant even/odd butterfly.
+        if (m < 12) {
+            return 2 * m;
+        } else if (m < 24) {
+            return 2 * (23 - m) + 1;
+        } else if (m < 36) {
+            return 2 * (m - 24);
+        } else {
+            return 2 * (47 - m) + 1;
+        }
     }
 }
 
-vec3 sample_gradient(float t) {
-    float tc = clamp(t, 0.0, 1.0);
-    if (tc <= 0.25) {
-        return mix(u_tip, u_high, tc / 0.25);
-    } else if (tc <= 0.80) {
-        return mix(u_high, u_mid, (tc - 0.25) / 0.55);
-    } else {
-        return mix(u_mid, u_base, (tc - 0.80) / 0.20);
-    }
+vec3 sample_lut(float t) {
+    float x = clamp(t, 0.0, 1.0) * 15.0;
+    int i0 = clamp(int(floor(x)), 0, 14);
+    float f = x - float(i0);
+    return mix(u_grad[i0], u_grad[i0 + 1], f);
+}
+
+float sample_bars_48(int k) {
+    return clamp(u_bars[spoke_to_band(k)], 0.0, 1.0);
+}
+
+float sample_echo_48(int k) {
+    return clamp(u_echo[spoke_to_band(k)], 0.0, 1.0);
+}
+
+float catmull_rom_bars(float u) {
+    float fu = floor(u);
+    int i = int(fu);
+    float t = u - fu;
+    float p0 = sample_bars_48(i - 1);
+    float p1 = sample_bars_48(i);
+    float p2 = sample_bars_48(i + 1);
+    float p3 = sample_bars_48(i + 2);
+    float t2 = t * t;
+    float t3 = t2 * t;
+    return clamp(
+        0.5 * ((2.0 * p1)
+            + (-p0 + p2) * t
+            + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+            + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3),
+        0.0,
+        1.0
+    );
+}
+
+float catmull_rom_echo(float u) {
+    float fu = floor(u);
+    int i = int(fu);
+    float t = u - fu;
+    float p0 = sample_echo_48(i - 1);
+    float p1 = sample_echo_48(i);
+    float p2 = sample_echo_48(i + 1);
+    float p3 = sample_echo_48(i + 2);
+    float t2 = t * t;
+    float t3 = t2 * t;
+    return clamp(
+        0.5 * ((2.0 * p1)
+            + (-p0 + p2) * t
+            + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+            + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3),
+        0.0,
+        1.0
+    );
+}
+
+// Inigo Quilez polynomial smooth-minimum for organic meniscus hub fillets.
+float smin(float a, float b, float k) {
+    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+
+// 2D capsule SDF along spoke axis from R_INNER to bar_end with semicircle cap radius cap_r.
+float sd_spoke_capsule(vec2 d, int k, float cap_r, out float out_bar_len, out float out_peak_r) {
+    int km = wrap48(k);
+    float ang = (float(km) + 0.5) * SPOKE_STEP;
+    vec2 u = vec2(sin(ang), -cos(ang));
+    vec2 p = vec2(cos(ang), sin(ang));
+    int band = spoke_to_band(km);
+    float bar_len = max(MAX_BAR_LEN * clamp(u_bars[band], 0.0, 1.0), MIN_BAR_LEN);
+    out_bar_len = bar_len;
+    out_peak_r = R_INNER + max(MAX_BAR_LEN * clamp(u_peaks[band], 0.0, 1.0), MIN_BAR_LEN);
+
+    float radial = dot(d, u);
+    float perp = abs(dot(d, p));
+    float seg_end = max(R_INNER + cap_r, R_INNER + bar_len - cap_r);
+    float clamped_r = clamp(radial, R_INNER, seg_end);
+    return length(vec2(radial - clamped_r, perp)) - cap_r;
 }
 
 void main() {
-    vec2 d = gl_FragCoord.xy - vec2(CENTER);
-    float r2 = dot(d, d);
-    if (r2 < (R_INNER - 2.0) * (R_INNER - 2.0) || r2 > (R_OUTER + 2.0) * (R_OUTER + 2.0)) {
+    vec2 p_raw = gl_FragCoord.xy - vec2(CENTER);
+    float r2 = dot(p_raw, p_raw);
+    if (r2 < (R_INNER - 4.0) * (R_INNER - 4.0) || r2 > (CENTER) * (CENTER)) {
         frag_color = vec4(0.0);
         return;
     }
 
-    // Clockwise angle from 12 o'clock (dx=0, dy<0) in [0, 2*PI).
+    // Apply ring rotation around the hub center.
+    float cr = cos(u_rot);
+    float sr = sin(u_rot);
+    vec2 d = vec2(cr * p_raw.x + sr * p_raw.y, -sr * p_raw.x + cr * p_raw.y);
+    float r = sqrt(r2);
+
+    // Clockwise angle from 12 o'clock in [0, 2*PI).
     float theta = atan(d.x, -d.y);
     if (theta < 0.0) {
         theta += TWO_PI;
     }
 
-    int k = clamp(int(floor(theta / SPOKE_STEP)), 0, 47);
-    float ang = (float(k) + 0.5) * SPOKE_STEP;
-    vec2 u = vec2(sin(ang), -cos(ang));
-    vec2 p = vec2(cos(ang), sin(ang));
+    float glow_gain = clamp(u_glow, 0.0, 1.0) * (0.65 + 0.35 * u_beat);
+    float breath_mod = 0.5 + 0.5 * sin(TWO_PI * 0.25 * u_time);
+    float idle_px = u_idle_mix
+        * (2.5 + 1.8 * sin(3.0 * theta + 0.6 * u_time) + 1.2 * sin(5.0 * theta - 0.4 * u_time))
+        * (0.65 + 0.35 * breath_mod);
 
-    float radial = dot(d, u);
-    float perp = abs(dot(d, p));
-    if (radial < R_INNER || perp >= SPOKE_HALF_WIDTH) {
+    // Subtle angular color wash (+-15% gradient shift) for visual depth.
+    float ang_wash = 0.15 * cos(theta);
+
+    vec3 core_col = vec3(0.0);
+    vec3 glow_col = vec3(0.0);
+    float core_alpha = 0.0;
+    float glow_alpha = 0.0;
+
+    if (u_style == 0) {
+        // Style 0: Wave — Liquid Halo (dual-layer periodic Catmull-Rom ribbon + silk crest + bloom)
+        float u = (theta / TWO_PI) * 48.0;
+        float vf = catmull_rom_bars(u);
+        float ve = catmull_rom_echo(u + 0.5);
+
+        float r_front = R_INNER + max(MAX_BAR_LEN * vf, MIN_BAR_LEN) + idle_px;
+        float r_echo = R_INNER + max(MAX_BAR_LEN * ve, MIN_BAR_LEN) + idle_px;
+        float bar_len = max(r_front - R_INNER, MIN_BAR_LEN);
+
+        float rel_t = clamp((r - R_INNER) / bar_len, 0.0, 1.0);
+        float abs_t = clamp((r - R_INNER) / MAX_BAR_LEN, 0.0, 1.0);
+        float grad_t = clamp(mix(abs_t, rel_t, 0.60) + ang_wash, 0.0, 1.0);
+
+        float d_front = r - r_front;
+        float d_echo = r - r_echo;
+        float inner_mask = smoothstep(R_INNER - 1.0, R_INNER + 0.6, r);
+
+        float front_edge = smoothstep(0.6, -0.6, d_front) * inner_mask;
+        float silk_crest = smoothstep(2.5, 0.0, abs(d_front)) * inner_mask;
+        float front_a = front_edge * clamp(0.26 + 0.52 * rel_t + 0.48 * silk_crest, 0.0, 1.0);
+
+        float echo_edge = smoothstep(0.8, -0.8, d_echo) * inner_mask;
+        float echo_a = echo_edge * 0.36;
+
+        core_alpha = max(front_a, echo_a);
+        core_col = sample_lut(grad_t);
+        // Brighten silk crest highlight slightly toward luminous white-tinted tip.
+        core_col = mix(core_col, mix(sample_lut(1.0), vec3(1.0), 0.35), silk_crest * 0.65);
+
+        float outer_bloom = exp(-max(d_front, 0.0) / 11.0) * glow_gain * 0.78 * inner_mask;
+        float echo_bloom = exp(-max(d_echo, 0.0) / 14.0) * glow_gain * 0.42 * inner_mask;
+        float hub_aura = smoothstep(5.0 + 4.5 * u_beat, 0.0, abs(r - R_INNER)) * (0.30 + 0.45 * u_beat);
+        glow_alpha = clamp(max(outer_bloom, echo_bloom) + hub_aura, 0.0, 1.0);
+        glow_col = sample_lut(clamp(grad_t + 0.15, 0.0, 1.0));
+    } else if (u_style == 1) {
+        // Style 1: Aura — Nebula Ring (soft radial corona density + harmonic ripple)
+        float u = (theta / TWO_PI) * 48.0;
+        float ripple = 0.04 * sin(3.0 * theta + 0.8 * u_time);
+        float vf = clamp(catmull_rom_bars(u) + ripple, 0.0, 1.0);
+        float ve = clamp(catmull_rom_echo(u + 0.5) - ripple * 0.5, 0.0, 1.0);
+
+        float reach = 14.0 + 78.0 * max(vf, ve * 0.85) + 12.0 * u_beat + idle_px * 1.5;
+        float dr = max(r - R_INNER, 0.0);
+        float density = exp(-pow(dr / max(reach, 1.0), 1.85));
+        float inner_ring = smoothstep(4.5, 0.0, abs(r - R_INNER)) * (0.45 + 0.35 * u_beat);
+        float grad_t = clamp((dr / MAX_BAR_LEN) * 0.85 + vf * 0.25 + ang_wash, 0.0, 1.0);
+
+        core_alpha = inner_ring * 0.65;
+        core_col = sample_lut(clamp(grad_t + 0.2, 0.0, 1.0));
+        glow_alpha = clamp(density * (0.55 + 0.45 * glow_gain) + inner_ring * 0.5, 0.0, 1.0);
+        glow_col = sample_lut(grad_t);
+    } else if (u_style == 2) {
+        // Style 2: Petals — 2D Capsule SDF + smin hub meniscus fillets + floating peak embers
+        int k0 = clamp(int(floor(theta / SPOKE_STEP)), 0, 47);
+        float best_d = 1e6;
+        float best_len = MIN_BAR_LEN;
+        float best_peak_d = 1e6;
+
+        for (int dk = -1; dk <= 1; dk++) {
+            int k = k0 + dk;
+            float bl = 0.0;
+            float pr = 0.0;
+            float d_cap = sd_spoke_capsule(d, k, 3.8, bl, pr);
+            if (d_cap < best_d) {
+                best_d = d_cap;
+                best_len = bl;
+            }
+            if (u_show_peaks != 0 && pr > R_INNER + MIN_BAR_LEN + 4.0) {
+                int km = wrap48(k);
+                float ang = (float(km) + 0.5) * SPOKE_STEP;
+                vec2 pk_pos = vec2(sin(ang), -cos(ang)) * (pr + 4.0);
+                float d_pk = length(d - pk_pos) - 2.2;
+                best_peak_d = min(best_peak_d, d_pk);
+            }
+        }
+
+        // Smooth meniscus blend into the hub base ring (k = 6.0 px).
+        float d_ring = r - (R_INNER + 2.0);
+        float d_org = smin(d_ring, best_d, 6.0);
+        float inner_mask = smoothstep(R_INNER - 1.0, R_INNER + 0.5, r);
+
+        float rel_t = clamp((r - R_INNER) / max(best_len, MIN_BAR_LEN), 0.0, 1.0);
+        float abs_t = clamp((r - R_INNER) / MAX_BAR_LEN, 0.0, 1.0);
+        float grad_t = clamp(mix(abs_t, rel_t, 0.60) + ang_wash * 0.7, 0.0, 1.0);
+
+        float petal_a = smoothstep(0.6, -0.6, d_org) * inner_mask;
+        float ember_a = (u_show_peaks != 0) ? smoothstep(0.6, -0.6, best_peak_d) : 0.0;
+        core_alpha = max(petal_a, ember_a);
+        core_col = mix(sample_lut(grad_t), mix(sample_lut(1.0), vec3(1.0), 0.45), ember_a);
+
+        float petal_glow = exp(-max(d_org, 0.0) / 8.0) * glow_gain * 0.70 * inner_mask;
+        float ember_glow = (u_show_peaks != 0)
+            ? exp(-max(best_peak_d, 0.0) / 5.0) * (0.45 + 0.40 * glow_gain)
+            : 0.0;
+        glow_alpha = clamp(max(petal_glow, ember_glow), 0.0, 1.0);
+        glow_col = mix(sample_lut(clamp(grad_t + 0.1, 0.0, 1.0)), sample_lut(1.0), ember_glow);
+    } else {
+        // Style 3: Bars — Modernized 48-spoke rounded-cap bars + floating peak caps + subtle glow
+        int k0 = clamp(int(floor(theta / SPOKE_STEP)), 0, 47);
+        float bl = 0.0;
+        float pr = 0.0;
+        float d_cap = sd_spoke_capsule(d, k0, 3.5, bl, pr);
+        float inner_mask = smoothstep(R_INNER - 0.8, R_INNER + 0.5, r);
+
+        float rel_t = clamp((r - R_INNER) / max(bl, MIN_BAR_LEN), 0.0, 1.0);
+        float abs_t = clamp((r - R_INNER) / MAX_BAR_LEN, 0.0, 1.0);
+        float grad_t = clamp(mix(abs_t, rel_t, 0.60), 0.0, 1.0);
+
+        float bar_a = smoothstep(0.6, -0.6, d_cap) * inner_mask;
+
+        float peak_a = 0.0;
+        if (u_show_peaks != 0 && pr > R_INNER + MIN_BAR_LEN + 3.0) {
+            float ang = (float(k0) + 0.5) * SPOKE_STEP;
+            vec2 u_vec = vec2(sin(ang), -cos(ang));
+            vec2 p_vec = vec2(cos(ang), sin(ang));
+            float radial = dot(d, u_vec);
+            float perp = abs(dot(d, p_vec));
+            float d_pk_r = abs(radial - (pr + 2.5)) - 1.5;
+            float d_pk_p = perp - 3.5;
+            float d_pk = max(d_pk_r, d_pk_p);
+            peak_a = smoothstep(0.6, -0.6, d_pk);
+        }
+
+        core_alpha = max(bar_a, peak_a);
+        core_col = mix(sample_lut(grad_t), mix(sample_lut(1.0), vec3(1.0), 0.35), peak_a);
+        glow_alpha = exp(-max(d_cap, 0.0) / 5.0) * glow_gain * 0.50 * inner_mask;
+        glow_col = sample_lut(clamp(grad_t + 0.1, 0.0, 1.0));
+    }
+
+    // Straight-alpha safe compositing (avoids dark fringes regardless of Slint renderer backend).
+    float out_a = clamp(max(core_alpha, glow_alpha), 0.0, 1.0);
+    if (out_a <= 0.002) {
         frag_color = vec4(0.0);
         return;
     }
-
-    int band = spoke_to_band(k);
-    float bar_len = max(MAX_BAR_LEN * clamp(u_bars[band], 0.0, 1.0), MIN_BAR_LEN);
-    float bar_end = R_INNER + bar_len;
-    if (radial > bar_end) {
-        frag_color = vec4(0.0);
-        return;
-    }
-
-    float edge_alpha = clamp(SPOKE_HALF_WIDTH - perp, 0.0, 1.0);
-    float tip_alpha = clamp(bar_end - radial + 0.5, 0.0, 1.0);
-    float alpha = edge_alpha * tip_alpha;
-    if (alpha <= 0.0) {
-        frag_color = vec4(0.0);
-        return;
-    }
-
-    float grad_t = clamp((R_OUTER - radial) / MAX_BAR_LEN, 0.0, 1.0);
-    vec3 rgb = sample_gradient(grad_t);
-    frag_color = vec4(rgb, alpha);
+    vec3 out_rgb = mix(glow_col, core_col, core_alpha);
+    frag_color = vec4(out_rgb, out_a);
 }
 ";
 
-/// Maps a 0..47 spoke index (clockwise from 12 o'clock) to its 0..23 ERB band index.
-///
-/// Mirrors the 4-quadrant butterfly symmetry used by [`super::RadialFftRenderer`].
+/// Maps a 0..47 spoke index (clockwise from 12 o'clock) to its 0..23 ERB band index
+/// under legacy 4-quadrant butterfly symmetry.
 #[must_use]
 pub const fn spoke_band_index(spoke: u32) -> usize {
-    let k = spoke % 48;
-    if k < 12 {
-        (2 * k) as usize
-    } else if k < 24 {
-        (2 * (23 - k) + 1) as usize
-    } else if k < 36 {
-        (2 * (k - 24)) as usize
-    } else {
-        (2 * (47 - k) + 1) as usize
-    }
+    spoke_band_index_for(spoke, SymmetryMode::Quad4)
 }
 
-/// Shared CPU↔GPU state for the ping-pong FBO Radial FFT renderer.
+/// Shared CPU↔GPU state for the ping-pong FBO Radial visualizer renderer.
 #[derive(Debug)]
 pub struct RadialGpuShared {
-    bars: [f32; ERB_BAND_COUNT],
-    palette: RadialPalette,
+    frame: RadialFrameParams,
+    cached_palette: RadialPalette,
+    cached_vibrancy: f32,
+    grad_lut: GradientLut,
     target_slot: usize,
     slot_images: Option<[slint::Image; 2]>,
     dirty: bool,
@@ -166,9 +387,13 @@ impl RadialGpuShared {
     /// Creates an uninitialized GPU state (ready to bind when OpenGL setup runs).
     #[must_use]
     pub fn new() -> Self {
+        let palette = RadialPalette::default();
+        let vibrancy = 1.05;
         Self {
-            bars: [0.0; ERB_BAND_COUNT],
-            palette: RadialPalette::default(),
+            frame: RadialFrameParams::default(),
+            cached_palette: palette,
+            cached_vibrancy: vibrancy,
+            grad_lut: GradientLut::from_palette(palette, vibrancy),
             target_slot: 0,
             slot_images: None,
             dirty: false,
@@ -182,19 +407,31 @@ impl RadialGpuShared {
         self.slot_images.is_some() && !self.failed
     }
 
-    /// Queues a new frame in the inactive ping-pong FBO slot and returns its borrowed [`slint::Image`].
+    /// Convenience wrapper queuing simple bars + palette (used by legacy tests).
     pub fn queue_frame(
         &mut self,
         bars: &[f32; ERB_BAND_COUNT],
         palette: RadialPalette,
     ) -> Option<slint::Image> {
+        let params = RadialFrameParams::from_bars(*bars, palette);
+        self.queue_frame_params(&params)
+    }
+
+    /// Queues a full [`RadialFrameParams`] frame in the inactive ping-pong FBO slot and returns
+    /// its borrowed [`slint::Image`].
+    pub fn queue_frame_params(&mut self, params: &RadialFrameParams) -> Option<slint::Image> {
         if self.failed {
             return None;
         }
         let images = self.slot_images.as_ref()?;
+        let v = params.vibrancy.clamp(0.0, 1.5);
+        if self.cached_palette != params.palette || (self.cached_vibrancy - v).abs() > 1e-3 {
+            self.cached_palette = params.palette;
+            self.cached_vibrancy = v;
+            self.grad_lut = GradientLut::from_palette(params.palette, v);
+        }
         self.target_slot = 1 - self.target_slot;
-        self.bars = *bars;
-        self.palette = palette;
+        self.frame = params.clone();
         self.dirty = true;
         Some(images[self.target_slot].clone())
     }
@@ -211,8 +448,45 @@ impl RadialGpuShared {
     pub fn take_dirty_for_test(&mut self) -> Option<(usize, [f32; ERB_BAND_COUNT], RadialPalette)> {
         self.dirty.then(|| {
             self.dirty = false;
-            (self.target_slot, self.bars, self.palette)
+            (self.target_slot, self.frame.bars, self.frame.palette)
         })
+    }
+}
+
+struct GlRadialUniforms {
+    bars: Option<glow::UniformLocation>,
+    echo: Option<glow::UniformLocation>,
+    peaks: Option<glow::UniformLocation>,
+    grad: Option<glow::UniformLocation>,
+    beat: Option<glow::UniformLocation>,
+    time: Option<glow::UniformLocation>,
+    rot: Option<glow::UniformLocation>,
+    idle_mix: Option<glow::UniformLocation>,
+    glow: Option<glow::UniformLocation>,
+    style: Option<glow::UniformLocation>,
+    symmetry: Option<glow::UniformLocation>,
+    show_peaks: Option<glow::UniformLocation>,
+}
+
+impl GlRadialUniforms {
+    unsafe fn query(gl: &glow::Context, program: glow::Program) -> Self {
+        // SAFETY: Caller guarantees active GL context and linked program.
+        unsafe {
+            Self {
+                bars: gl.get_uniform_location(program, "u_bars"),
+                echo: gl.get_uniform_location(program, "u_echo"),
+                peaks: gl.get_uniform_location(program, "u_peaks"),
+                grad: gl.get_uniform_location(program, "u_grad"),
+                beat: gl.get_uniform_location(program, "u_beat"),
+                time: gl.get_uniform_location(program, "u_time"),
+                rot: gl.get_uniform_location(program, "u_rot"),
+                idle_mix: gl.get_uniform_location(program, "u_idle_mix"),
+                glow: gl.get_uniform_location(program, "u_glow"),
+                style: gl.get_uniform_location(program, "u_style"),
+                symmetry: gl.get_uniform_location(program, "u_symmetry"),
+                show_peaks: gl.get_uniform_location(program, "u_show_peaks"),
+            }
+        }
     }
 }
 
@@ -222,11 +496,7 @@ struct GlRadialResources {
     vao: glow::VertexArray,
     fbos: [glow::Framebuffer; 2],
     textures: [glow::Texture; 2],
-    u_bars: Option<glow::UniformLocation>,
-    u_base: Option<glow::UniformLocation>,
-    u_mid: Option<glow::UniformLocation>,
-    u_high: Option<glow::UniformLocation>,
-    u_tip: Option<glow::UniformLocation>,
+    uniforms: GlRadialUniforms,
 }
 
 impl GlRadialResources {
@@ -306,11 +576,7 @@ impl GlRadialResources {
             let vao = vao.expect("vao initialized");
             let fbos = [fbos[0], fbos[1]];
             let textures = [textures[0], textures[1]];
-            let u_bars = gl.get_uniform_location(program, "u_bars");
-            let u_base = gl.get_uniform_location(program, "u_base");
-            let u_mid = gl.get_uniform_location(program, "u_mid");
-            let u_high = gl.get_uniform_location(program, "u_high");
-            let u_tip = gl.get_uniform_location(program, "u_tip");
+            let uniforms = GlRadialUniforms::query(&gl, program);
 
             Ok((
                 Self {
@@ -319,18 +585,19 @@ impl GlRadialResources {
                     vao,
                     fbos,
                     textures,
-                    u_bars,
-                    u_base,
-                    u_mid,
-                    u_high,
-                    u_tip,
+                    uniforms,
                 },
                 images,
             ))
         }
     }
 
-    fn render_slot(&self, slot: usize, bars: &[f32; ERB_BAND_COUNT], palette: &RadialPalette) {
+    fn render_slot(
+        &self,
+        slot: usize,
+        frame: &RadialFrameParams,
+        grad_rgb: &[[f32; 3]; GPU_GRADIENT_STOPS],
+    ) {
         // SAFETY: Called inside Slint's BeforeRendering with a current OpenGL ES context;
         // all mutated GL state is captured before drawing and restored before returning.
         unsafe {
@@ -357,13 +624,49 @@ impl GlRadialResources {
 
             gl.use_program(Some(self.program));
             gl.bind_vertex_array(Some(self.vao));
-            if let Some(loc) = self.u_bars.as_ref() {
-                gl.uniform_1_f32_slice(Some(loc), bars);
+            let u = &self.uniforms;
+            if let Some(loc) = u.bars.as_ref() {
+                gl.uniform_1_f32_slice(Some(loc), &frame.bars);
             }
-            set_rgb_uniform(gl, self.u_base.as_ref(), palette.base);
-            set_rgb_uniform(gl, self.u_mid.as_ref(), palette.mid);
-            set_rgb_uniform(gl, self.u_high.as_ref(), palette.high);
-            set_rgb_uniform(gl, self.u_tip.as_ref(), palette.tip);
+            if let Some(loc) = u.echo.as_ref() {
+                gl.uniform_1_f32_slice(Some(loc), &frame.echo_bars);
+            }
+            if let Some(loc) = u.peaks.as_ref() {
+                gl.uniform_1_f32_slice(Some(loc), &frame.peaks);
+            }
+            if let Some(loc) = u.grad.as_ref() {
+                let mut flat = [0.0_f32; GPU_GRADIENT_STOPS * 3];
+                for (i, rgb) in grad_rgb.iter().enumerate() {
+                    flat[i * 3] = rgb[0];
+                    flat[i * 3 + 1] = rgb[1];
+                    flat[i * 3 + 2] = rgb[2];
+                }
+                gl.uniform_3_f32_slice(Some(loc), &flat);
+            }
+            if let Some(loc) = u.beat.as_ref() {
+                gl.uniform_1_f32(Some(loc), frame.beat_pulse);
+            }
+            if let Some(loc) = u.time.as_ref() {
+                gl.uniform_1_f32(Some(loc), frame.elapsed_secs);
+            }
+            if let Some(loc) = u.rot.as_ref() {
+                gl.uniform_1_f32(Some(loc), frame.rotation_rad);
+            }
+            if let Some(loc) = u.idle_mix.as_ref() {
+                gl.uniform_1_f32(Some(loc), frame.idle_mix);
+            }
+            if let Some(loc) = u.glow.as_ref() {
+                gl.uniform_1_f32(Some(loc), frame.glow);
+            }
+            if let Some(loc) = u.style.as_ref() {
+                gl.uniform_1_i32(Some(loc), frame.style.as_index());
+            }
+            if let Some(loc) = u.symmetry.as_ref() {
+                gl.uniform_1_i32(Some(loc), frame.symmetry.as_index());
+            }
+            if let Some(loc) = u.show_peaks.as_ref() {
+                gl.uniform_1_i32(Some(loc), i32::from(frame.show_peaks));
+            }
 
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
 
@@ -424,25 +727,25 @@ fn handle_notifier_event(
             let gl = unsafe { glow::Context::from_loader_function_cstr(get_proc_address) };
             match GlRadialResources::init(gl) {
                 Ok((resources, images)) => {
-                    let (bars, palette, slot) = {
+                    let (frame, grad_rgb, slot) = {
                         let mut st = shared_ref.borrow_mut();
                         st.slot_images = Some(images);
                         st.dirty = false;
                         st.failed = false;
-                        (st.bars, st.palette, st.target_slot)
+                        (st.frame.clone(), st.grad_lut.gpu_rgb, st.target_slot)
                     };
-                    resources.render_slot(slot, &bars, &palette);
+                    resources.render_slot(slot, &frame, &grad_rgb);
                     *gpu_res = Some(resources);
                     tracing::info!(
                         size = RADIAL_GPU_SIZE,
-                        "Radial FFT GLES 3.1 FBO renderer initialized"
+                        "Radial multi-style GLES 3.1 FBO renderer initialized"
                     );
                 }
                 Err(err) => {
                     shared_ref.borrow_mut().failed = true;
                     tracing::warn!(
                         error = %err,
-                        "Radial FFT GPU shader init failed; using CPU fallback"
+                        "Radial GPU shader init failed; using 1D-polar CPU fallback"
                     );
                 }
             }
@@ -455,11 +758,11 @@ fn handle_notifier_event(
                 let mut st = shared_ref.borrow_mut();
                 st.dirty.then(|| {
                     st.dirty = false;
-                    (st.target_slot, st.bars, st.palette)
+                    (st.target_slot, st.frame.clone(), st.grad_lut.gpu_rgb)
                 })
             };
-            if let Some((slot, bars, palette)) = pending {
-                resources.render_slot(slot, &bars, &palette);
+            if let Some((slot, frame, grad_rgb)) = pending {
+                resources.render_slot(slot, &frame, &grad_rgb);
             }
         }
         RenderingState::RenderingTeardown => {
@@ -498,9 +801,6 @@ pub fn exercise_gpu_notifier_with_proc_addr(
 }
 
 /// Attaches the GLES 3.1 rendering notifier to `window`.
-///
-/// On non-OpenGL backends (e.g. test software renderer), `set_rendering_notifier` returns
-/// an error and `shared` remains uninitialized so CPU rendering stays active.
 pub fn attach_radial_gpu_notifier(window: &MainWindow, shared: &Rc<RefCell<RadialGpuShared>>) {
     let shared_ref = Rc::clone(shared);
     let mut gpu_res: Option<GlRadialResources> = None;
@@ -514,7 +814,7 @@ pub fn attach_radial_gpu_notifier(window: &MainWindow, shared: &Rc<RefCell<Radia
     if let Err(err) = res {
         tracing::debug!(
             error = ?err,
-            "OpenGL rendering notifier unavailable; Radial FFT will use CPU fallback"
+            "OpenGL rendering notifier unavailable; Radial visualizer will use CPU fallback"
         );
     }
 }
@@ -645,22 +945,6 @@ unsafe fn create_fbo_for_texture(
             return Err(format!("incomplete framebuffer status: 0x{status:x}"));
         }
         Ok(fbo)
-    }
-}
-
-/// # Safety
-/// Caller must have an active OpenGL ES context and valid `program` bound.
-unsafe fn set_rgb_uniform(gl: &glow::Context, loc: Option<&glow::UniformLocation>, rgb: [u8; 3]) {
-    if let Some(l) = loc {
-        // SAFETY: Caller guarantees active GL context and bound program.
-        unsafe {
-            gl.uniform_3_f32(
-                Some(l),
-                f32::from(rgb[0]) / 255.0,
-                f32::from(rgb[1]) / 255.0,
-                f32::from(rgb[2]) / 255.0,
-            );
-        }
     }
 }
 

@@ -10,12 +10,14 @@
 
 use crate::config::{
     BtUpgradeThresholdPx, BtUpgradeTimeoutMs, CODEC_HUD_TIMEOUT_STEP_MS, CodecHudTimeoutMs,
-    CoreConfig, MAX_CODEC_HUD_TIMEOUT_MS, MAX_VISUALIZER_AUTO_START_SECS, MAX_VOLUME_HUD_FADE_MS,
-    MAX_VOLUME_HUD_TIMEOUT_MS, MAX_VOLUME_STEP_PERCENT, MIN_CODEC_HUD_TIMEOUT_MS,
-    MIN_VISUALIZER_AUTO_START_SECS, MIN_VOLUME_HUD_FADE_MS, MIN_VOLUME_HUD_TIMEOUT_MS,
-    MIN_VOLUME_STEP_PERCENT, MarqueeFps, NegativeCacheTtlMins, TitleDisplayMode,
-    VISUALIZER_AUTO_START_STEP_SECS, VOLUME_HUD_FADE_STEP_MS, VisualizerAutoStartSecs,
-    VolumeHudFadeMs, VolumeHudTimeoutMs, VolumeStepPercent,
+    CoreConfig, MAX_CODEC_HUD_TIMEOUT_MS, MAX_VISUALIZER_AUTO_START_SECS, MAX_VIZ_SILENCE_GATE_DB,
+    MAX_VIZ_TILT_QUARTER_DB, MAX_VOLUME_HUD_FADE_MS, MAX_VOLUME_HUD_TIMEOUT_MS,
+    MAX_VOLUME_STEP_PERCENT, MIN_CODEC_HUD_TIMEOUT_MS, MIN_VISUALIZER_AUTO_START_SECS,
+    MIN_VIZ_SILENCE_GATE_DB, MIN_VIZ_TILT_QUARTER_DB, MIN_VOLUME_HUD_FADE_MS,
+    MIN_VOLUME_HUD_TIMEOUT_MS, MIN_VOLUME_STEP_PERCENT, MarqueeFps, NegativeCacheTtlMins,
+    TitleDisplayMode, VISUALIZER_AUTO_START_STEP_SECS, VOLUME_HUD_FADE_STEP_MS,
+    VisualizerAutoStartSecs, VisualizerMode, VolumeHudFadeMs, VolumeHudTimeoutMs,
+    VolumeStepPercent,
 };
 
 /// Visibility tier for a setting on the Screen Settings UI.
@@ -29,8 +31,18 @@ pub enum SettingTier {
     CoverArtProviders,
     /// Shown in the dedicated Cover Art Advanced sub-screen.
     CoverArtAdvanced,
-    /// Shown in the dedicated Visualizer Settings sub-screen.
+    /// Shown in the main Music Visualizer Settings screen.
     Visualizer,
+    /// Dedicated settings sub-screen for Liquid Halo.
+    VizLiquidHalo,
+    /// Dedicated settings sub-screen for Nebula Ring.
+    VizNebulaRing,
+    /// Dedicated settings sub-screen for Petal Bloom.
+    VizPetalBloom,
+    /// Dedicated settings sub-screen for Circular Bars.
+    VizCircularBars,
+    /// Dedicated settings sub-screen for Spectrum Bars.
+    VizSpectrumBars,
     /// Hidden by default; revealed only after entering the Advanced sub-screen.
     Advanced,
 }
@@ -41,6 +53,43 @@ impl SettingTier {
     pub const fn is_advanced(self) -> bool {
         matches!(self, Self::Advanced | Self::CoverArtAdvanced)
     }
+
+    /// Returns the dedicated settings tier for `mode`.
+    #[must_use]
+    pub const fn for_visualizer(mode: VisualizerMode) -> Self {
+        match mode {
+            VisualizerMode::LiquidHalo => Self::VizLiquidHalo,
+            VisualizerMode::NebulaRing => Self::VizNebulaRing,
+            VisualizerMode::PetalBloom => Self::VizPetalBloom,
+            VisualizerMode::CircularBars => Self::VizCircularBars,
+            VisualizerMode::LinearSpectrum => Self::VizSpectrumBars,
+        }
+    }
+}
+
+/// Customizable parameter for a per-visualizer radial settings screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RadialParam {
+    /// Angular symmetry layout (`Bilateral`, `360° Flow`, `3-Fold Lotus`, `4-Quadrant`).
+    Symmetry,
+    /// Adaptive Gain Control envelope mode (`Normal`, `Vivid`, `Lazy`, `Off`).
+    AgcMode,
+    /// Attack/decay/gravity reactivity (`0..=100 %`).
+    Reactivity,
+    /// Inter-band spatial smoothing (`0..=100 %`).
+    Smoothness,
+    /// OKLCH chroma vibrancy (`0..=150 %`).
+    Vibrancy,
+    /// Single-pass analytical outer glow (`0..=100 %`).
+    Glow,
+    /// Log-spectral-flux beat accent strength (`0..=100 %`).
+    BeatAccent,
+    /// Continuous ring rotation speed (`-30..=+30 °/s`).
+    Rotation,
+    /// Calm `0.25 Hz` idle breathing below the silence gate (`Off` vs `On`).
+    IdleBreath,
+    /// Floating peak embers/caps (`Off` vs `On`, Petal Bloom & Circular Bars).
+    ShowPeaks,
 }
 
 /// Strongly typed identifier for every catalog-driven setting row.
@@ -70,6 +119,12 @@ pub enum SettingId {
     DefaultVisualizer,
     /// Force 60 FPS on music visualizations (`30` = ~33 Hz vs `60` = 60 Hz).
     VisualizerFps,
+    /// Shared radial spectral tilt (`0.0..=6.0 dB/oct` in `0.25` steps).
+    VisualizerTilt,
+    /// Shared radial silence gate (`-80..=-45 dBFS`).
+    VisualizerSilenceGate,
+    /// Per-visualizer radial setting for `(mode, param)`.
+    Radial(VisualizerMode, RadialParam),
     /// Dynamic Material 3 cover-art theming mode (`Off`, `Harmonize`, `Subtle Tint`, `Auto Cover`).
     CoverThemeMode,
     /// Enable external track artwork lookup for MPD radio streams.
@@ -100,7 +155,7 @@ pub enum SettingId {
 
 impl SettingId {
     /// All variants of [`SettingId`], used to prove catalog completeness at compile time.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 65] = [
         Self::CoverThemeMode,
         Self::TitleDisplayMode,
         Self::MarqueeFps,
@@ -113,6 +168,8 @@ impl SettingId {
         Self::VisualizerAutoStart,
         Self::VisualizerAutoStartSecs,
         Self::DefaultVisualizer,
+        Self::VisualizerTilt,
+        Self::VisualizerSilenceGate,
         Self::VisualizerFps,
         Self::MpdTrackArtLookup,
         Self::MpdStationArtLookup,
@@ -126,6 +183,48 @@ impl SettingId {
         Self::BtUpgradeThresholdPx,
         Self::BtUpgradeTimeoutMs,
         Self::NegativeCacheTtlMins,
+        // Liquid Halo (9)
+        Self::Radial(VisualizerMode::LiquidHalo, RadialParam::Symmetry),
+        Self::Radial(VisualizerMode::LiquidHalo, RadialParam::AgcMode),
+        Self::Radial(VisualizerMode::LiquidHalo, RadialParam::Reactivity),
+        Self::Radial(VisualizerMode::LiquidHalo, RadialParam::Smoothness),
+        Self::Radial(VisualizerMode::LiquidHalo, RadialParam::Vibrancy),
+        Self::Radial(VisualizerMode::LiquidHalo, RadialParam::Glow),
+        Self::Radial(VisualizerMode::LiquidHalo, RadialParam::BeatAccent),
+        Self::Radial(VisualizerMode::LiquidHalo, RadialParam::Rotation),
+        Self::Radial(VisualizerMode::LiquidHalo, RadialParam::IdleBreath),
+        // Nebula Ring (9)
+        Self::Radial(VisualizerMode::NebulaRing, RadialParam::Symmetry),
+        Self::Radial(VisualizerMode::NebulaRing, RadialParam::AgcMode),
+        Self::Radial(VisualizerMode::NebulaRing, RadialParam::Reactivity),
+        Self::Radial(VisualizerMode::NebulaRing, RadialParam::Smoothness),
+        Self::Radial(VisualizerMode::NebulaRing, RadialParam::Vibrancy),
+        Self::Radial(VisualizerMode::NebulaRing, RadialParam::Glow),
+        Self::Radial(VisualizerMode::NebulaRing, RadialParam::BeatAccent),
+        Self::Radial(VisualizerMode::NebulaRing, RadialParam::Rotation),
+        Self::Radial(VisualizerMode::NebulaRing, RadialParam::IdleBreath),
+        // Petal Bloom (10)
+        Self::Radial(VisualizerMode::PetalBloom, RadialParam::Symmetry),
+        Self::Radial(VisualizerMode::PetalBloom, RadialParam::AgcMode),
+        Self::Radial(VisualizerMode::PetalBloom, RadialParam::Reactivity),
+        Self::Radial(VisualizerMode::PetalBloom, RadialParam::Smoothness),
+        Self::Radial(VisualizerMode::PetalBloom, RadialParam::Vibrancy),
+        Self::Radial(VisualizerMode::PetalBloom, RadialParam::Glow),
+        Self::Radial(VisualizerMode::PetalBloom, RadialParam::BeatAccent),
+        Self::Radial(VisualizerMode::PetalBloom, RadialParam::Rotation),
+        Self::Radial(VisualizerMode::PetalBloom, RadialParam::IdleBreath),
+        Self::Radial(VisualizerMode::PetalBloom, RadialParam::ShowPeaks),
+        // Circular Bars (10)
+        Self::Radial(VisualizerMode::CircularBars, RadialParam::Symmetry),
+        Self::Radial(VisualizerMode::CircularBars, RadialParam::AgcMode),
+        Self::Radial(VisualizerMode::CircularBars, RadialParam::Reactivity),
+        Self::Radial(VisualizerMode::CircularBars, RadialParam::Smoothness),
+        Self::Radial(VisualizerMode::CircularBars, RadialParam::Vibrancy),
+        Self::Radial(VisualizerMode::CircularBars, RadialParam::Glow),
+        Self::Radial(VisualizerMode::CircularBars, RadialParam::BeatAccent),
+        Self::Radial(VisualizerMode::CircularBars, RadialParam::Rotation),
+        Self::Radial(VisualizerMode::CircularBars, RadialParam::IdleBreath),
+        Self::Radial(VisualizerMode::CircularBars, RadialParam::ShowPeaks),
     ];
 
     /// Stable slug key used to identify this setting across the Rust/Slint boundary.
@@ -144,6 +243,8 @@ impl SettingId {
             Self::VisualizerAutoStart => "visualizer_auto_start",
             Self::VisualizerAutoStartSecs => "visualizer_auto_start_secs",
             Self::DefaultVisualizer => "default_visualizer",
+            Self::VisualizerTilt => "visualizer_tilt",
+            Self::VisualizerSilenceGate => "visualizer_silence_gate",
             Self::VisualizerFps => "visualizer_fps",
             Self::MpdTrackArtLookup => "mpd_track_art_lookup",
             Self::MpdStationArtLookup => "mpd_station_art_lookup",
@@ -157,6 +258,7 @@ impl SettingId {
             Self::BtUpgradeThresholdPx => "bt_upgrade_threshold_px",
             Self::BtUpgradeTimeoutMs => "bt_upgrade_timeout_ms",
             Self::NegativeCacheTtlMins => "negative_cache_ttl_mins",
+            Self::Radial(mode, param) => radial_setting_key(mode, param),
         }
     }
 
@@ -323,14 +425,31 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
     },
     SettingDescriptor {
         id: SettingId::DefaultVisualizer,
-        label: "Visualizer Style",
+        label: "Default Visualizer",
         tier: SettingTier::Visualizer,
         control: SettingControl::Selector,
     },
     SettingDescriptor {
+        id: SettingId::VisualizerTilt,
+        label: "Spectral Tilt",
+        tier: SettingTier::Visualizer,
+        control: SettingControl::Selector,
+    },
+    SettingDescriptor {
+        id: SettingId::VisualizerSilenceGate,
+        label: "Silence Gate",
+        tier: SettingTier::Visualizer,
+        control: SettingControl::Stepper {
+            min: MIN_VIZ_SILENCE_GATE_DB,
+            max: MAX_VIZ_SILENCE_GATE_DB,
+            step: 1,
+            unit: "dBFS",
+        },
+    },
+    SettingDescriptor {
         id: SettingId::SpectrumLedMask,
         label: "Segmented LED Bars",
-        tier: SettingTier::Visualizer,
+        tier: SettingTier::VizSpectrumBars,
         control: SettingControl::TwoOption {
             left_label: "Off",
             right_label: "On",
@@ -456,7 +575,193 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
             unit: "min",
         },
     },
+    // Per-visualizer sub-screen descriptors: Liquid Halo
+    radial_descriptor(VisualizerMode::LiquidHalo, RadialParam::Symmetry),
+    radial_descriptor(VisualizerMode::LiquidHalo, RadialParam::AgcMode),
+    radial_descriptor(VisualizerMode::LiquidHalo, RadialParam::Reactivity),
+    radial_descriptor(VisualizerMode::LiquidHalo, RadialParam::Smoothness),
+    radial_descriptor(VisualizerMode::LiquidHalo, RadialParam::Vibrancy),
+    radial_descriptor(VisualizerMode::LiquidHalo, RadialParam::Glow),
+    radial_descriptor(VisualizerMode::LiquidHalo, RadialParam::BeatAccent),
+    radial_descriptor(VisualizerMode::LiquidHalo, RadialParam::Rotation),
+    radial_descriptor(VisualizerMode::LiquidHalo, RadialParam::IdleBreath),
+    // Nebula Ring
+    radial_descriptor(VisualizerMode::NebulaRing, RadialParam::Symmetry),
+    radial_descriptor(VisualizerMode::NebulaRing, RadialParam::AgcMode),
+    radial_descriptor(VisualizerMode::NebulaRing, RadialParam::Reactivity),
+    radial_descriptor(VisualizerMode::NebulaRing, RadialParam::Smoothness),
+    radial_descriptor(VisualizerMode::NebulaRing, RadialParam::Vibrancy),
+    radial_descriptor(VisualizerMode::NebulaRing, RadialParam::Glow),
+    radial_descriptor(VisualizerMode::NebulaRing, RadialParam::BeatAccent),
+    radial_descriptor(VisualizerMode::NebulaRing, RadialParam::Rotation),
+    radial_descriptor(VisualizerMode::NebulaRing, RadialParam::IdleBreath),
+    // Petal Bloom
+    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::Symmetry),
+    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::AgcMode),
+    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::Reactivity),
+    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::Smoothness),
+    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::Vibrancy),
+    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::Glow),
+    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::BeatAccent),
+    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::Rotation),
+    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::IdleBreath),
+    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::ShowPeaks),
+    // Circular Bars
+    radial_descriptor(VisualizerMode::CircularBars, RadialParam::Symmetry),
+    radial_descriptor(VisualizerMode::CircularBars, RadialParam::AgcMode),
+    radial_descriptor(VisualizerMode::CircularBars, RadialParam::Reactivity),
+    radial_descriptor(VisualizerMode::CircularBars, RadialParam::Smoothness),
+    radial_descriptor(VisualizerMode::CircularBars, RadialParam::Vibrancy),
+    radial_descriptor(VisualizerMode::CircularBars, RadialParam::Glow),
+    radial_descriptor(VisualizerMode::CircularBars, RadialParam::BeatAccent),
+    radial_descriptor(VisualizerMode::CircularBars, RadialParam::Rotation),
+    radial_descriptor(VisualizerMode::CircularBars, RadialParam::IdleBreath),
+    radial_descriptor(VisualizerMode::CircularBars, RadialParam::ShowPeaks),
 ];
+
+const fn radial_descriptor(mode: VisualizerMode, param: RadialParam) -> SettingDescriptor {
+    let tier = SettingTier::for_visualizer(mode);
+    let (label, control) = match param {
+        RadialParam::Symmetry => ("Symmetry", SettingControl::Selector),
+        RadialParam::AgcMode => ("AGC Mode", SettingControl::Selector),
+        RadialParam::Reactivity => (
+            "Reactivity",
+            SettingControl::Stepper {
+                min: 0,
+                max: 100,
+                step: 5,
+                unit: "%",
+            },
+        ),
+        RadialParam::Smoothness => (
+            "Smoothness",
+            SettingControl::Stepper {
+                min: 0,
+                max: 100,
+                step: 5,
+                unit: "%",
+            },
+        ),
+        RadialParam::Vibrancy => (
+            "Vibrancy",
+            SettingControl::Stepper {
+                min: 0,
+                max: 150,
+                step: 5,
+                unit: "%",
+            },
+        ),
+        RadialParam::Glow => (
+            "Glow",
+            SettingControl::Stepper {
+                min: 0,
+                max: 100,
+                step: 5,
+                unit: "%",
+            },
+        ),
+        RadialParam::BeatAccent => (
+            "Beat Accent",
+            SettingControl::Stepper {
+                min: 0,
+                max: 100,
+                step: 5,
+                unit: "%",
+            },
+        ),
+        RadialParam::Rotation => (
+            "Rotation",
+            SettingControl::Stepper {
+                min: -30,
+                max: 30,
+                step: 1,
+                unit: "°/s",
+            },
+        ),
+        RadialParam::IdleBreath => (
+            "Idle Breath",
+            SettingControl::TwoOption {
+                left_label: "Off",
+                right_label: "On",
+            },
+        ),
+        RadialParam::ShowPeaks => (
+            "Peak Indicators",
+            SettingControl::TwoOption {
+                left_label: "Off",
+                right_label: "On",
+            },
+        ),
+    };
+    SettingDescriptor {
+        id: SettingId::Radial(mode, param),
+        label,
+        tier,
+        control,
+    }
+}
+
+const fn radial_setting_key(mode: VisualizerMode, param: RadialParam) -> &'static str {
+    match (mode, param) {
+        (VisualizerMode::LiquidHalo, RadialParam::Symmetry) => "viz_liquid_halo_symmetry",
+        (VisualizerMode::LiquidHalo, RadialParam::AgcMode) => "viz_liquid_halo_agc_mode",
+        (VisualizerMode::LiquidHalo, RadialParam::Reactivity) => "viz_liquid_halo_reactivity",
+        (VisualizerMode::LiquidHalo, RadialParam::Smoothness) => "viz_liquid_halo_smoothness",
+        (VisualizerMode::LiquidHalo, RadialParam::Vibrancy) => "viz_liquid_halo_vibrancy",
+        (VisualizerMode::LiquidHalo, RadialParam::Glow) => "viz_liquid_halo_glow",
+        (VisualizerMode::LiquidHalo, RadialParam::BeatAccent) => "viz_liquid_halo_beat_accent",
+        (VisualizerMode::LiquidHalo, RadialParam::Rotation) => "viz_liquid_halo_rotation",
+        (VisualizerMode::LiquidHalo, RadialParam::IdleBreath) => "viz_liquid_halo_idle_breath",
+        (VisualizerMode::LiquidHalo, RadialParam::ShowPeaks) => "viz_liquid_halo_show_peaks",
+        (VisualizerMode::NebulaRing, RadialParam::Symmetry) => "viz_nebula_ring_symmetry",
+        (VisualizerMode::NebulaRing, RadialParam::AgcMode) => "viz_nebula_ring_agc_mode",
+        (VisualizerMode::NebulaRing, RadialParam::Reactivity) => "viz_nebula_ring_reactivity",
+        (VisualizerMode::NebulaRing, RadialParam::Smoothness) => "viz_nebula_ring_smoothness",
+        (VisualizerMode::NebulaRing, RadialParam::Vibrancy) => "viz_nebula_ring_vibrancy",
+        (VisualizerMode::NebulaRing, RadialParam::Glow) => "viz_nebula_ring_glow",
+        (VisualizerMode::NebulaRing, RadialParam::BeatAccent) => "viz_nebula_ring_beat_accent",
+        (VisualizerMode::NebulaRing, RadialParam::Rotation) => "viz_nebula_ring_rotation",
+        (VisualizerMode::NebulaRing, RadialParam::IdleBreath) => "viz_nebula_ring_idle_breath",
+        (VisualizerMode::NebulaRing, RadialParam::ShowPeaks) => "viz_nebula_ring_show_peaks",
+        (VisualizerMode::PetalBloom, RadialParam::Symmetry) => "viz_petal_bloom_symmetry",
+        (VisualizerMode::PetalBloom, RadialParam::AgcMode) => "viz_petal_bloom_agc_mode",
+        (VisualizerMode::PetalBloom, RadialParam::Reactivity) => "viz_petal_bloom_reactivity",
+        (VisualizerMode::PetalBloom, RadialParam::Smoothness) => "viz_petal_bloom_smoothness",
+        (VisualizerMode::PetalBloom, RadialParam::Vibrancy) => "viz_petal_bloom_vibrancy",
+        (VisualizerMode::PetalBloom, RadialParam::Glow) => "viz_petal_bloom_glow",
+        (VisualizerMode::PetalBloom, RadialParam::BeatAccent) => "viz_petal_bloom_beat_accent",
+        (VisualizerMode::PetalBloom, RadialParam::Rotation) => "viz_petal_bloom_rotation",
+        (VisualizerMode::PetalBloom, RadialParam::IdleBreath) => "viz_petal_bloom_idle_breath",
+        (VisualizerMode::PetalBloom, RadialParam::ShowPeaks) => "viz_petal_bloom_show_peaks",
+        (VisualizerMode::CircularBars, RadialParam::Symmetry) => "viz_circular_bars_symmetry",
+        (VisualizerMode::CircularBars, RadialParam::AgcMode) => "viz_circular_bars_agc_mode",
+        (VisualizerMode::CircularBars, RadialParam::Reactivity) => "viz_circular_bars_reactivity",
+        (VisualizerMode::CircularBars, RadialParam::Smoothness) => "viz_circular_bars_smoothness",
+        (VisualizerMode::CircularBars, RadialParam::Vibrancy) => "viz_circular_bars_vibrancy",
+        (VisualizerMode::CircularBars, RadialParam::Glow) => "viz_circular_bars_glow",
+        (VisualizerMode::CircularBars, RadialParam::BeatAccent) => "viz_circular_bars_beat_accent",
+        (VisualizerMode::CircularBars, RadialParam::Rotation) => "viz_circular_bars_rotation",
+        (VisualizerMode::CircularBars, RadialParam::IdleBreath) => "viz_circular_bars_idle_breath",
+        (VisualizerMode::CircularBars, RadialParam::ShowPeaks) => "viz_circular_bars_show_peaks",
+        (VisualizerMode::LinearSpectrum, _) => "viz_linear_unused",
+    }
+}
+
+const fn const_str_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < ab.len() {
+        if ab[i] != bb[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
 
 const _: () = {
     assert!(SETTINGS_CATALOG.len() == SettingId::ALL.len());
@@ -474,11 +779,11 @@ const _: () = {
     // Prove every SettingId variant appears exactly once in SETTINGS_CATALOG.
     let mut v = 0;
     while v < SettingId::ALL.len() {
-        let target = SettingId::ALL[v];
+        let target = SettingId::ALL[v].key();
         let mut count = 0usize;
         let mut j = 0;
         while j < SETTINGS_CATALOG.len() {
-            if SETTINGS_CATALOG[j].id as u8 == target as u8 {
+            if const_str_eq(SETTINGS_CATALOG[j].id.key(), target) {
                 count += 1;
             }
             j += 1;
@@ -543,12 +848,22 @@ pub fn row_state(config: &CoreConfig, desc: &SettingDescriptor) -> SettingRowSta
             can_increase: false,
             right_selected: two_option_is_right(config, desc.id),
         },
-        SettingControl::Selector => SettingRowState {
-            value_text: selector_value_text(config, desc.id),
-            can_decrease: true,
-            can_increase: true,
-            right_selected: false,
-        },
+        SettingControl::Selector => {
+            let (can_decrease, can_increase) = if desc.id == SettingId::VisualizerTilt {
+                (
+                    config.visualizer.tilt_quarter_db > MIN_VIZ_TILT_QUARTER_DB,
+                    config.visualizer.tilt_quarter_db < MAX_VIZ_TILT_QUARTER_DB,
+                )
+            } else {
+                (true, true)
+            };
+            SettingRowState {
+                value_text: selector_value_text(config, desc.id),
+                can_decrease,
+                can_increase,
+                right_selected: false,
+            }
+        }
     }
 }
 
@@ -640,29 +955,59 @@ pub fn apply_toggle(config: &mut CoreConfig, id: SettingId, right_selected: bool
             config.cover_art.homepage_icon_fallback = right_selected;
             true
         }
+        SettingId::Radial(mode, RadialParam::IdleBreath) => {
+            if let Some(cfg) = config.visualizer.radial_config_mut(mode) {
+                cfg.idle_breath = right_selected;
+                true
+            } else {
+                false
+            }
+        }
+        SettingId::Radial(mode, RadialParam::ShowPeaks) => {
+            if let Some(cfg) = config.visualizer.radial_config_mut(mode) {
+                cfg.show_peaks = right_selected;
+                true
+            } else {
+                false
+            }
+        }
         SettingId::VolumeStepPercent
         | SettingId::VolumeHudTimeoutMs
         | SettingId::VolumeHudFadeMs
         | SettingId::CodecHudTimeoutMs
         | SettingId::VisualizerAutoStartSecs
         | SettingId::DefaultVisualizer
+        | SettingId::VisualizerTilt
+        | SettingId::VisualizerSilenceGate
         | SettingId::CoverThemeMode
         | SettingId::CoverMatchStrictness
         | SettingId::BtUpgradeThresholdPx
         | SettingId::BtUpgradeTimeoutMs
-        | SettingId::NegativeCacheTtlMins => false,
+        | SettingId::NegativeCacheTtlMins
+        | SettingId::Radial(_, _) => false,
     }
 }
 
 fn selector_value_text(config: &CoreConfig, id: SettingId) -> String {
     match id {
         SettingId::DefaultVisualizer => config.default_visualizer.display_name().to_string(),
+        SettingId::VisualizerTilt => {
+            format!("+{:.2} dB/oct", config.visualizer.tilt_db_per_oct())
+        }
         SettingId::CoverThemeMode => config.cover_theme_mode.display_name().to_string(),
         SettingId::CoverMatchStrictness => config
             .cover_art
             .cover_match_strictness
             .display_name()
             .to_string(),
+        SettingId::Radial(mode, RadialParam::Symmetry) => config
+            .visualizer
+            .radial_config(mode)
+            .map_or_else(String::new, |c| c.symmetry.display_name().to_string()),
+        SettingId::Radial(mode, RadialParam::AgcMode) => config
+            .visualizer
+            .radial_config(mode)
+            .map_or_else(String::new, |c| c.agc_mode.display_name().to_string()),
         _ => String::new(),
     }
 }
@@ -677,6 +1022,12 @@ fn apply_selector_step(config: &mut CoreConfig, id: SettingId, dir: i32) -> bool
             };
             true
         }
+        SettingId::VisualizerTilt => {
+            let next = (config.visualizer.tilt_quarter_db + dir.signum())
+                .clamp(MIN_VIZ_TILT_QUARTER_DB, MAX_VIZ_TILT_QUARTER_DB);
+            config.visualizer.tilt_quarter_db = next;
+            true
+        }
         SettingId::CoverThemeMode => {
             config.cover_theme_mode = config.cover_theme_mode.step(dir);
             true
@@ -685,6 +1036,30 @@ fn apply_selector_step(config: &mut CoreConfig, id: SettingId, dir: i32) -> bool
             config.cover_art.cover_match_strictness =
                 config.cover_art.cover_match_strictness.step(dir);
             true
+        }
+        SettingId::Radial(mode, RadialParam::Symmetry) => {
+            if let Some(cfg) = config.visualizer.radial_config_mut(mode) {
+                cfg.symmetry = if dir < 0 {
+                    cfg.symmetry.prev()
+                } else {
+                    cfg.symmetry.next()
+                };
+                true
+            } else {
+                false
+            }
+        }
+        SettingId::Radial(mode, RadialParam::AgcMode) => {
+            if let Some(cfg) = config.visualizer.radial_config_mut(mode) {
+                cfg.agc_mode = if dir < 0 {
+                    cfg.agc_mode.prev()
+                } else {
+                    cfg.agc_mode.next()
+                };
+                true
+            } else {
+                false
+            }
         }
         _ => false,
     }
@@ -703,6 +1078,7 @@ fn stepper_value(config: &CoreConfig, id: SettingId) -> i32 {
             i32::try_from(config.visualizer_auto_start_secs.value())
                 .expect("validated visualizer_auto_start_secs fits in i32")
         }
+        SettingId::VisualizerSilenceGate => config.visualizer.silence_gate_db,
         SettingId::BtUpgradeThresholdPx => {
             i32::try_from(config.cover_art.bt_upgrade_threshold_px.value())
                 .expect("validated bt_upgrade_threshold_px fits in i32")
@@ -715,6 +1091,20 @@ fn stepper_value(config: &CoreConfig, id: SettingId) -> i32 {
             i32::try_from(config.cover_art.negative_cache_ttl_mins.value())
                 .expect("validated negative_cache_ttl_mins fits in i32")
         }
+        SettingId::Radial(mode, param) => {
+            let Some(cfg) = config.visualizer.radial_config(mode) else {
+                return 0;
+            };
+            match param {
+                RadialParam::Reactivity => i32::from(cfg.reactivity_pct),
+                RadialParam::Smoothness => i32::from(cfg.smoothness_pct),
+                RadialParam::Vibrancy => i32::from(cfg.vibrancy_pct),
+                RadialParam::Glow => i32::from(cfg.glow_pct),
+                RadialParam::BeatAccent => i32::from(cfg.beat_accent_pct),
+                RadialParam::Rotation => i32::from(cfg.rotation_deg_per_sec),
+                _ => 0,
+            }
+        }
         SettingId::CoverThemeMode
         | SettingId::TitleDisplayMode
         | SettingId::MarqueeFps
@@ -722,6 +1112,7 @@ fn stepper_value(config: &CoreConfig, id: SettingId) -> i32 {
         | SettingId::SpectrumLedMask
         | SettingId::VisualizerAutoStart
         | SettingId::DefaultVisualizer
+        | SettingId::VisualizerTilt
         | SettingId::VisualizerFps
         | SettingId::MpdTrackArtLookup
         | SettingId::MpdStationArtLookup
@@ -778,6 +1169,11 @@ fn set_stepper_value(config: &mut CoreConfig, id: SettingId, value: i32) -> bool
             config.visualizer_auto_start_secs = VisualizerAutoStartSecs::new(clamped);
             true
         }
+        SettingId::VisualizerSilenceGate => {
+            config.visualizer.silence_gate_db =
+                value.clamp(MIN_VIZ_SILENCE_GATE_DB, MAX_VIZ_SILENCE_GATE_DB);
+            true
+        }
         SettingId::BtUpgradeThresholdPx => {
             let clamped = value
                 .max(0)
@@ -805,6 +1201,7 @@ fn set_stepper_value(config: &mut CoreConfig, id: SettingId, value: i32) -> bool
                 NegativeCacheTtlMins::try_from(clamped).expect("clamped ttl is in range");
             true
         }
+        SettingId::Radial(mode, param) => set_radial_stepper_value(config, mode, param, value),
         SettingId::CoverThemeMode
         | SettingId::TitleDisplayMode
         | SettingId::MarqueeFps
@@ -812,6 +1209,7 @@ fn set_stepper_value(config: &mut CoreConfig, id: SettingId, value: i32) -> bool
         | SettingId::SpectrumLedMask
         | SettingId::VisualizerAutoStart
         | SettingId::DefaultVisualizer
+        | SettingId::VisualizerTilt
         | SettingId::VisualizerFps
         | SettingId::MpdTrackArtLookup
         | SettingId::MpdStationArtLookup
@@ -822,6 +1220,44 @@ fn set_stepper_value(config: &mut CoreConfig, id: SettingId, value: i32) -> bool
         | SettingId::ProviderItunes
         | SettingId::ProviderMusicbrainz
         | SettingId::HomepageIconFallback => false,
+    }
+}
+
+fn set_radial_stepper_value(
+    config: &mut CoreConfig,
+    mode: VisualizerMode,
+    param: RadialParam,
+    value: i32,
+) -> bool {
+    let Some(cfg) = config.visualizer.radial_config_mut(mode) else {
+        return false;
+    };
+    match param {
+        RadialParam::Reactivity => {
+            cfg.reactivity_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+            true
+        }
+        RadialParam::Smoothness => {
+            cfg.smoothness_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+            true
+        }
+        RadialParam::Vibrancy => {
+            cfg.vibrancy_pct = u8::try_from(value.clamp(0, 150)).expect("0..=150 in u8");
+            true
+        }
+        RadialParam::Glow => {
+            cfg.glow_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+            true
+        }
+        RadialParam::BeatAccent => {
+            cfg.beat_accent_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+            true
+        }
+        RadialParam::Rotation => {
+            cfg.rotation_deg_per_sec = i8::try_from(value.clamp(-30, 30)).expect("-30..=30 in i8");
+            true
+        }
+        _ => false,
     }
 }
 
@@ -841,6 +1277,14 @@ fn two_option_is_right(config: &CoreConfig, id: SettingId) -> bool {
         SettingId::ProviderItunes => config.cover_art.provider_itunes,
         SettingId::ProviderMusicbrainz => config.cover_art.provider_musicbrainz,
         SettingId::HomepageIconFallback => config.cover_art.homepage_icon_fallback,
+        SettingId::Radial(mode, RadialParam::IdleBreath) => config
+            .visualizer
+            .radial_config(mode)
+            .is_some_and(|c| c.idle_breath),
+        SettingId::Radial(mode, RadialParam::ShowPeaks) => config
+            .visualizer
+            .radial_config(mode)
+            .is_some_and(|c| c.show_peaks),
         SettingId::CoverThemeMode
         | SettingId::VolumeStepPercent
         | SettingId::VolumeHudTimeoutMs
@@ -848,9 +1292,12 @@ fn two_option_is_right(config: &CoreConfig, id: SettingId) -> bool {
         | SettingId::CodecHudTimeoutMs
         | SettingId::VisualizerAutoStartSecs
         | SettingId::DefaultVisualizer
+        | SettingId::VisualizerTilt
+        | SettingId::VisualizerSilenceGate
         | SettingId::CoverMatchStrictness
         | SettingId::BtUpgradeThresholdPx
         | SettingId::BtUpgradeTimeoutMs
-        | SettingId::NegativeCacheTtlMins => false,
+        | SettingId::NegativeCacheTtlMins
+        | SettingId::Radial(_, _) => false,
     }
 }
