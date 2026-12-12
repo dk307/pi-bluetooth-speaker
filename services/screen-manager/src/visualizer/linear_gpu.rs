@@ -133,6 +133,16 @@ float smin_poly(float a, float b, float k) {
     return mix(b, a, h) - k * h * (1.0 - h);
 }
 
+float sd_round_box(vec2 p, vec2 half_size, float r) {
+    vec2 q = abs(p) - (half_size - vec2(r));
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+vec3 sample_tinted_lut(float t, float freq_t) {
+    vec3 base = sample_lut(t);
+    return mix(base, u_grad[15], 0.15 * clamp(freq_t, 0.0, 1.0));
+}
+
 void main() {
     // gl_FragCoord.y = 0 at bottom in OpenGL; convert to top-down pixel y.
     float px = gl_FragCoord.x;
@@ -164,10 +174,11 @@ void main() {
     float amp = below ? down_amp : up_amp;
     float reflex_att = 1.0;
     if (below && u_horizon == 0) {
-        reflex_att = 0.28 * pow(1.0 - clamp(elev / max(down_amp, 1.0), 0.0, 1.0), 1.4);
+        reflex_att = 0.22 * pow(1.0 - clamp(elev / max(down_amp, 1.0), 0.0, 1.0), 1.4);
     }
 
     int slot_count = (u_layout == 0) ? 48 : 24;
+    float freq_t = (u_layout == 0) ? abs(u - 0.5) * 2.0 : u;
     float s = u * float(slot_count - 1);
     float breath = 0.0;
     if (u_idle_mix > 0.002) {
@@ -200,7 +211,7 @@ void main() {
             float fill = (0.35 + 0.45 * (elev / h_front)) * reflex_att;
             float ridge = (1.0 - smoothstep(0.0, 2.5 * scale, abs(elev - h_front))) * reflex_att;
             float fa = max(fill, ridge);
-            vec3 fc = sample_lut(hybrid_grad_t(elev, h_front, amp));
+            vec3 fc = sample_tinted_lut(hybrid_grad_t(elev, h_front, amp), freq_t);
             col = col * (1.0 - fa) + fc * fa + vec3(0.18) * ridge;
             alpha = max(alpha, fa);
         } else if (u_glow > 0.01 && (!below || u_horizon == 1)) {
@@ -246,7 +257,7 @@ void main() {
 
         if (dist <= 0.8 * scale) {
             float cov = (1.0 - smoothstep(-0.6 * scale, 0.8 * scale, dist)) * reflex_att;
-            vec3 pc = sample_lut(hybrid_grad_t(elev, bar_h, amp));
+            vec3 pc = sample_tinted_lut(hybrid_grad_t(elev, bar_h, amp), freq_t);
             col = pc * cov;
             alpha = cov;
         } else if (u_glow > 0.01 && (!below || u_horizon == 1)) {
@@ -303,14 +314,14 @@ void main() {
 
         float reach = max((0.18 + 0.65 * front_v + 0.15 * u_beat) * amp, 4.0 * scale);
         float y_norm = max(elev / reach, 0.0);
-        float curtain = exp(-pow(y_norm, 1.6))
+        float curtain = exp(-pow(y_norm, 1.8))
             * (0.45 + 0.25 * c1 * (0.4 + low_e) + 0.20 * c2 * (0.4 + mid_e) + 0.15 * c3 * (0.4 + high_e))
             * (0.65 + 0.35 * u_glow)
             * reflex_att;
         alpha = clamp(curtain, 0.0, 1.0);
-        col = sample_lut(clamp(y_norm * 0.7 + 0.3 * c2, 0.0, 1.0)) * alpha;
+        col = sample_tinted_lut(clamp(y_norm * 0.7 + 0.3 * c2, 0.0, 1.0), freq_t) * alpha;
     } else {
-        // LedMatrix: integer-aligned procedural LED bricks + ghost cells
+        // LedMatrix: symmetrically centered integer-aligned rounded LED bricks + ghost cells
         float slot_w = u_res.x / float(slot_count);
         float gap = (slot_count == 48) ? (3.5 * scale) : (6.0 * scale);
         float half_w = max((slot_w - gap) * 0.5, 2.0 * scale);
@@ -319,29 +330,39 @@ void main() {
         int band = slot_to_band(slot_i);
         float dx = abs(px - (slot_f + 0.5) * slot_w);
 
-        if (dx <= half_w) {
+        if (dx <= half_w + 1.0 * scale) {
             float pitch = u_led_pitch_px * scale;
             float lit_h = u_led_lit_px * scale;
-            float cell_idx = floor(elev / pitch);
-            float in_cell = elev - cell_idx * pitch;
-            if (in_cell <= lit_h) {
-                float max_cells = max(floor(amp / pitch), 1.0);
-                float front_v = clamp(u_bars[band] + breath, 0.0, 1.0);
-                float lit_cells = floor(front_v * max_cells + 0.5);
-                float peak_cell = min(floor(u_peaks[band] * (u_led_n_seg * (amp / u_res.y))), max_cells - 1.0);
-                bool is_peak = !below && (u_peak_style != 3) && (u_peak_alphas[band] > 0.01) && (abs(cell_idx - peak_cell) < 0.5);
+            float cell_gap = max(pitch - lit_h, 0.0);
+            float max_cells = max(floor((amp + cell_gap) / pitch), 1.0);
+            float total_h = max_cells * pitch - cell_gap;
+            float margin = max((amp - total_h) * 0.5, 0.0);
+            float local_y = elev - margin;
+            if (local_y >= 0.0 && local_y < total_h) {
+                float cell_idx = floor(local_y / pitch);
+                float in_cell = local_y - cell_idx * pitch;
+                float r_brick = min(1.5 * scale, min(half_w, lit_h * 0.5));
+                float d_brick = sd_round_box(vec2(dx, in_cell - lit_h * 0.5), vec2(half_w, lit_h * 0.5), r_brick);
+                float cov = 1.0 - smoothstep(-0.5 * scale, 0.6 * scale, d_brick);
+                if (cov > 0.01) {
+                    float front_v = clamp(u_bars[band] + breath, 0.0, 1.0);
+                    float lit_cells = floor(front_v * max_cells + 0.5);
+                    float peak_cell = min(floor(u_peaks[band] * (u_led_n_seg * (amp / u_res.y))), max_cells - 1.0);
+                    bool is_peak = !below && (u_peak_style != 3) && (u_peak_alphas[band] > 0.01) && (abs(cell_idx - peak_cell) < 0.5);
 
-                if (is_peak) {
-                    float pa = u_peak_alphas[band];
-                    col = sample_lut(u_peaks[band]) * pa;
-                    alpha = pa;
-                } else if (cell_idx < lit_cells) {
-                    float ct = hybrid_grad_t((cell_idx + 0.5) * pitch, lit_cells * pitch, amp);
-                    col = min(sample_lut(ct) * (1.0 + 0.15 * u_glow), vec3(1.0)) * reflex_att;
-                    alpha = reflex_att;
-                } else if (!below) {
-                    alpha = 0.35;
-                    col = u_ghost_rgb * alpha;
+                    if (is_peak) {
+                        float pa = u_peak_alphas[band] * cov;
+                        col = sample_tinted_lut(u_peaks[band], freq_t) * pa;
+                        alpha = pa;
+                    } else if (cell_idx < lit_cells) {
+                        float ct = hybrid_grad_t((cell_idx + 0.5) * pitch, lit_cells * pitch, amp);
+                        float la = reflex_att * cov;
+                        col = min(sample_tinted_lut(ct, freq_t) * (1.0 + 0.15 * u_glow), vec3(1.0)) * la;
+                        alpha = la;
+                    } else if (!below) {
+                        alpha = 0.35 * cov;
+                        col = u_ghost_rgb * alpha;
+                    }
                 }
             }
         }

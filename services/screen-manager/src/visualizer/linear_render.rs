@@ -341,19 +341,27 @@ fn shade_pixel(
     let echo_v = cols.echo[x];
     let peak_v = cols.peak[x];
     let peak_a = cols.peak_alpha[x];
+    let u = px / width_f;
+    let freq_t = if ctx.slot_w_px < 10.0 {
+        (u - 0.5).abs() * 2.0
+    } else {
+        u
+    };
 
     match style {
-        LinearStyle::SilkWave => render_silk_wave_px(ctx, py, front_v, echo_v, peak_v, peak_a),
+        LinearStyle::SilkWave => {
+            render_silk_wave_px(ctx, py, freq_t, front_v, echo_v, peak_v, peak_a)
+        }
         LinearStyle::Pillars => {
             let slot_f = (px / ctx.slot_w_px).floor();
             let dx = (px - (slot_f + 0.5) * ctx.slot_w_px).abs();
-            render_pillar_px(ctx, py, dx, front_v, peak_v, peak_a)
+            render_pillar_px(ctx, py, dx, freq_t, front_v, peak_v, peak_a)
         }
-        LinearStyle::Aurora => render_aurora_px(ctx, px / width_f, py, front_v),
+        LinearStyle::Aurora => render_aurora_px(ctx, u, py, freq_t, front_v),
         LinearStyle::LedMatrix => {
             let slot_f = (px / ctx.slot_w_px).floor();
             let dx = (px - (slot_f + 0.5) * ctx.slot_w_px).abs();
-            render_led_px(ctx, py, dx, front_v, peak_v, peak_a)
+            render_led_px(ctx, py, dx, freq_t, front_v, peak_v, peak_a)
         }
     }
 }
@@ -486,18 +494,19 @@ fn vertical_region(
 fn render_silk_wave_px(
     ctx: &FrameCtx<'_>,
     py: f32,
+    freq_t: f32,
     front_v: f32,
     echo_v: f32,
     peak_v: f32,
     peak_a: f32,
 ) -> (f32, f32, f32, f32) {
-    let Some((below, elev, amp, reflex_att)) = vertical_region(ctx, py, 1.4, 0.28) else {
+    let Some((below, elev, amp, reflex_att)) = vertical_region(ctx, py, 1.4, 0.22) else {
         return (0.0, 0.0, 0.0, 0.0);
     };
 
     let h_front = (front_v * amp).max(1.0);
     let h_echo = (echo_v * amp).max(1.0);
-    let rgb = ctx.lut.sample_u8(hybrid_grad_t(elev, h_front, amp));
+    let rgb = sample_tinted_u8(ctx.lut, hybrid_grad_t(elev, h_front, amp), freq_t);
 
     let mut alpha = 0.0_f32;
     let mut red = 0.0_f32;
@@ -568,11 +577,12 @@ fn render_pillar_px(
     ctx: &FrameCtx<'_>,
     py: f32,
     dx: f32,
+    freq_t: f32,
     front_v: f32,
     peak_v: f32,
     peak_a: f32,
 ) -> (f32, f32, f32, f32) {
-    let Some((below, elev, amp, reflex_att)) = vertical_region(ctx, py, 1.5, 0.25) else {
+    let Some((below, elev, amp, reflex_att)) = vertical_region(ctx, py, 1.4, 0.22) else {
         return (0.0, 0.0, 0.0, 0.0);
     };
 
@@ -580,7 +590,9 @@ fn render_pillar_px(
     let r_cap = ctx.half_bar_w.min(bar_h * 0.5);
     let seg_top = (bar_h - r_cap).max(0.0);
     let clamped_y = elev.clamp(0.0, seg_top);
-    let dist = dx.hypot(elev - clamped_y) - r_cap;
+    let d_cap = dx.hypot(elev - clamped_y) - r_cap;
+    let d_base = (py - ctx.baseline_y).abs() - 0.5;
+    let dist = smin_poly(d_cap, d_base, 3.5);
 
     let mut red = 0.0_f32;
     let mut green = 0.0_f32;
@@ -589,7 +601,7 @@ fn render_pillar_px(
 
     if dist <= 0.8 {
         let cov = smoothstep(0.8, -0.6, dist) * reflex_att;
-        let rgb = ctx.lut.sample_u8(hybrid_grad_t(elev, bar_h, amp));
+        let rgb = sample_tinted_u8(ctx.lut, hybrid_grad_t(elev, bar_h, amp), freq_t);
         red = f32::from(rgb[0]) * cov;
         green = f32::from(rgb[1]) * cov;
         blue = f32::from(rgb[2]) * cov;
@@ -643,8 +655,14 @@ fn render_pillar_px(
     (red, green, blue, alpha.clamp(0.0, 1.0))
 }
 
-fn render_aurora_px(ctx: &FrameCtx<'_>, u: f32, py: f32, front_v: f32) -> (f32, f32, f32, f32) {
-    let Some((_, elev, amp, reflex_att)) = vertical_region(ctx, py, 1.4, 0.28) else {
+fn render_aurora_px(
+    ctx: &FrameCtx<'_>,
+    u: f32,
+    py: f32,
+    freq_t: f32,
+    front_v: f32,
+) -> (f32, f32, f32, f32) {
+    let Some((_, elev, amp, reflex_att)) = vertical_region(ctx, py, 1.4, 0.22) else {
         return (0.0, 0.0, 0.0, 0.0);
     };
 
@@ -654,7 +672,7 @@ fn render_aurora_px(ctx: &FrameCtx<'_>, u: f32, py: f32, front_v: f32) -> (f32, 
 
     let reach = (0.18 + 0.65 * front_v + 0.15 * ctx.beat) * amp;
     let y_norm = (elev / reach.max(4.0)).max(0.0);
-    let curtain = (-(y_norm.powf(1.6))).exp()
+    let curtain = (-(y_norm.powf(1.8))).exp()
         * (0.45
             + 0.25 * c1 * (0.4 + ctx.low_e)
             + 0.20 * c2 * (0.4 + ctx.mid_e)
@@ -663,7 +681,7 @@ fn render_aurora_px(ctx: &FrameCtx<'_>, u: f32, py: f32, front_v: f32) -> (f32, 
         * reflex_att;
 
     let color_t = (y_norm * 0.7 + 0.3 * c2).clamp(0.0, 1.0);
-    let rgb = ctx.lut.sample_u8(color_t);
+    let rgb = sample_tinted_u8(ctx.lut, color_t, freq_t);
     let alpha = curtain.clamp(0.0, 1.0);
     (
         f32::from(rgb[0]) * alpha,
@@ -677,24 +695,42 @@ fn render_led_px(
     ctx: &FrameCtx<'_>,
     py: f32,
     dx: f32,
+    freq_t: f32,
     front_v: f32,
     peak_v: f32,
     peak_a: f32,
 ) -> (f32, f32, f32, f32) {
-    if dx > ctx.half_bar_w {
+    if dx > ctx.half_bar_w + 0.5 {
         return (0.0, 0.0, 0.0, 0.0);
     }
-    let Some((below, elev, amp, reflex_att)) = vertical_region(ctx, py, 1.4, 0.25) else {
+    let Some((below, elev, amp, reflex_att)) = vertical_region(ctx, py, 1.4, 0.22) else {
         return (0.0, 0.0, 0.0, 0.0);
     };
 
-    let cell_idx = (elev / ctx.led_pitch_px).floor();
-    let in_cell = elev - cell_idx * ctx.led_pitch_px;
-    if in_cell > ctx.led_lit_px {
+    let cell_gap = (ctx.led_pitch_px - ctx.led_lit_px).max(0.0);
+    let max_cells = ((amp + cell_gap) / ctx.led_pitch_px).floor().max(1.0);
+    let total_h = max_cells * ctx.led_pitch_px - cell_gap;
+    let margin = ((amp - total_h) * 0.5).max(0.0);
+    let local_y = elev - margin;
+    if local_y < 0.0 || local_y >= total_h {
         return (0.0, 0.0, 0.0, 0.0);
     }
 
-    let max_cells = (amp / ctx.led_pitch_px).floor().max(1.0);
+    let cell_idx = (local_y / ctx.led_pitch_px).floor();
+    let in_cell = local_y - cell_idx * ctx.led_pitch_px;
+    let r_brick = 0.75_f32.min(ctx.half_bar_w.min(ctx.led_lit_px * 0.5));
+    let d_brick = sd_round_box(
+        dx,
+        (in_cell - ctx.led_lit_px * 0.5).abs(),
+        ctx.half_bar_w,
+        ctx.led_lit_px * 0.5,
+        r_brick,
+    );
+    let cov = smoothstep(0.5, -0.4, d_brick);
+    if cov <= 0.01 {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+
     let lit_cells = (front_v * max_cells).round();
     #[expect(clippy::cast_precision_loss, reason = "BUF_H=212 is exact in f32")]
     let peak_cell = (peak_v * (ctx.n_seg * (amp / BUF_H as f32)))
@@ -707,12 +743,13 @@ fn render_led_px(
         && (cell_idx - peak_cell).abs() < 0.5;
 
     if is_peak_cell {
-        let pc = ctx.lut.sample_u8(peak_v);
+        let pc = sample_tinted_u8(ctx.lut, peak_v, freq_t);
+        let pa = peak_a * cov;
         return (
-            f32::from(pc[0]) * peak_a,
-            f32::from(pc[1]) * peak_a,
-            f32::from(pc[2]) * peak_a,
-            peak_a,
+            f32::from(pc[0]) * pa,
+            f32::from(pc[1]) * pa,
+            f32::from(pc[2]) * pa,
+            pa,
         );
     }
 
@@ -722,18 +759,19 @@ fn render_led_px(
             lit_cells * ctx.led_pitch_px,
             amp,
         );
-        let rgb = ctx.lut.sample_u8(cell_t);
-        let boost = (1.0 + 0.15 * ctx.glow_k) * reflex_att;
+        let rgb = sample_tinted_u8(ctx.lut, cell_t, freq_t);
+        let la = reflex_att * cov;
+        let boost = (1.0 + 0.15 * ctx.glow_k) * la;
         return (
             (f32::from(rgb[0]) * boost).min(255.0),
             (f32::from(rgb[1]) * boost).min(255.0),
             (f32::from(rgb[2]) * boost).min(255.0),
-            reflex_att,
+            la,
         );
     }
 
     if !below {
-        let ga = 0.35;
+        let ga = 0.35 * cov;
         return (
             f32::from(ctx.ghost_rgb[0]) * ga,
             f32::from(ctx.ghost_rgb[1]) * ga,
@@ -743,6 +781,24 @@ fn render_led_px(
     }
 
     (0.0, 0.0, 0.0, 0.0)
+}
+
+#[inline]
+fn smin_poly(a: f32, b: f32, k: f32) -> f32 {
+    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+    b + (a - b) * h - k * h * (1.0 - h)
+}
+
+#[inline]
+fn sd_round_box(px: f32, py: f32, half_w: f32, half_h: f32, r: f32) -> f32 {
+    let qx = px - (half_w - r);
+    let qy = py - (half_h - r);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+}
+
+#[inline]
+fn sample_tinted_u8(lut: &GradientLut, t: f32, freq_t: f32) -> [u8; 3] {
+    blend_rgb(lut.sample_u8(t), lut.sample_u8(1.0), 0.15 * freq_t)
 }
 
 #[inline]

@@ -41,6 +41,8 @@ pub struct RadialFrameParams {
     pub echo_bars: [f32; ERB_BAND_COUNT],
     /// 24-band peak-hold positions (`0.0..=1.0`).
     pub peaks: [f32; ERB_BAND_COUNT],
+    /// Per-band peak ember opacity (`0.0..=1.0`) from age + bar-proximity fade.
+    pub peak_alphas: [f32; ERB_BAND_COUNT],
     /// Theme-derived base palette before OKLCH vibrancy remapping.
     pub palette: RadialPalette,
     /// Geometry style (`Wave`, `Aura`, `Petals`, `Bars`).
@@ -69,6 +71,7 @@ impl Default for RadialFrameParams {
             bars: [0.0; ERB_BAND_COUNT],
             echo_bars: [0.0; ERB_BAND_COUNT],
             peaks: [0.0; ERB_BAND_COUNT],
+            peak_alphas: [1.0; ERB_BAND_COUNT],
             palette: RadialPalette::default(),
             style: RadialStyle::Wave,
             symmetry: SymmetryMode::Mirror2,
@@ -91,6 +94,7 @@ impl RadialFrameParams {
             bars,
             echo_bars: bars,
             peaks: bars,
+            peak_alphas: [1.0; ERB_BAND_COUNT],
             palette,
             style: RadialStyle::Bars,
             symmetry: SymmetryMode::Quad4,
@@ -161,6 +165,7 @@ pub struct RadialFftRenderer {
     r_front: [f32; PROFILE_BINS],
     r_echo: [f32; PROFILE_BINS],
     r_peak: [f32; PROFILE_BINS],
+    peak_alpha_prof: [f32; PROFILE_BINS],
     spoke_mask: [f32; PROFILE_BINS],
     buffers: [SharedPixelBuffer<Rgba8Pixel>; 2],
     next_buf: usize,
@@ -242,6 +247,7 @@ impl RadialFftRenderer {
             r_front: [R_INNER; PROFILE_BINS],
             r_echo: [R_INNER; PROFILE_BINS],
             r_peak: [R_INNER; PROFILE_BINS],
+            peak_alpha_prof: [1.0; PROFILE_BINS],
             spoke_mask: [1.0; PROFILE_BINS],
             buffers: [
                 SharedPixelBuffer::new(RADIAL_BUF_WIDTH, RADIAL_BUF_HEIGHT),
@@ -311,6 +317,7 @@ impl RadialFftRenderer {
                 self.r_front[a_idx],
                 self.r_echo[a_idx],
                 self.r_peak[a_idx],
+                self.peak_alpha_prof[a_idx],
                 self.spoke_mask[a_idx],
                 &self.exp_glow_lut,
                 glow_strength,
@@ -334,11 +341,13 @@ impl RadialFftRenderer {
         let mut h_front = [0.0_f32; 48];
         let mut h_echo = [0.0_f32; 48];
         let mut h_peak = [0.0_f32; 48];
+        let mut h_peak_a = [0.0_f32; 48];
         for k in 0..48 {
             let band = spoke_band_index_for(k as u32, frame.symmetry);
             h_front[k] = frame.bars[band].clamp(0.0, 1.0);
             h_echo[k] = frame.echo_bars[band].clamp(0.0, 1.0);
             h_peak[k] = frame.peaks[band].clamp(0.0, 1.0);
+            h_peak_a[k] = frame.peak_alphas[band].clamp(0.0, 1.0);
         }
 
         let breath_mod = 0.5 + 0.5 * (std::f32::consts::TAU * 0.25 * frame.elapsed_secs).sin();
@@ -370,6 +379,7 @@ impl RadialFftRenderer {
                     self.r_front[deg] = R_INNER + (MAX_BAR_LEN * vf).max(MIN_BAR_LEN) + idle_px;
                     self.r_echo[deg] = R_INNER + (MAX_BAR_LEN * ve).max(MIN_BAR_LEN) + idle_px;
                     self.r_peak[deg] = self.r_front[deg];
+                    self.peak_alpha_prof[deg] = 0.0;
                     self.spoke_mask[deg] = 1.0;
                 }
                 RadialStyle::Petals | RadialStyle::Bars => {
@@ -393,6 +403,7 @@ impl RadialFftRenderer {
                         R_INNER + (MAX_BAR_LEN * h_echo[k]).max(MIN_BAR_LEN) + idle_px;
                     self.r_peak[deg] =
                         R_INNER + (MAX_BAR_LEN * h_peak[k]).max(MIN_BAR_LEN) + idle_px;
+                    self.peak_alpha_prof[deg] = h_peak_a[k];
                 }
             }
         }
@@ -409,6 +420,7 @@ fn shade_pixel(
     r_f: f32,
     r_e: f32,
     r_p: f32,
+    peak_fade: f32,
     mask: f32,
     exp_glow_lut: &[f32; GLOW_LUT_SIZE],
     glow_strength: f32,
@@ -472,16 +484,17 @@ fn shade_pixel(
             } else {
                 0.0
             };
-            let peak_alpha = if frame.show_peaks && r_p > R_INNER + MIN_BAR_LEN + 1.5 {
-                let d_pk = (r - r_p).abs();
-                if d_pk <= 1.6 {
-                    mask * (1.0 - d_pk / 1.6).clamp(0.0, 1.0)
+            let peak_alpha =
+                if frame.show_peaks && peak_fade > 0.01 && r_p > R_INNER + MIN_BAR_LEN + 1.5 {
+                    let d_pk = (r - r_p).abs();
+                    if d_pk <= 1.6 {
+                        mask * (1.0 - d_pk / 1.6).clamp(0.0, 1.0) * peak_fade
+                    } else {
+                        0.0
+                    }
                 } else {
                     0.0
-                }
-            } else {
-                0.0
-            };
+                };
             let outer_glow = if d_tip > 0.0 && mask > 0.1 {
                 sample_glow_lut(exp_glow_lut, d_tip) * glow_strength * 0.65 * mask
             } else {

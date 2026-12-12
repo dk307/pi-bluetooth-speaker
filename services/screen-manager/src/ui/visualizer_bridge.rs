@@ -169,7 +169,10 @@ impl VisualizerUiState {
             let continuous_motion = cfg.rotation_deg_per_sec != 0
                 || out.idle_mix > 0.002
                 || out.beat_pulse > 0.005
-                || matches!(style, RadialStyle::Aura);
+                || matches!(style, RadialStyle::Aura)
+                || (cfg.show_peaks
+                    && style.supports_peaks()
+                    && out.peak_alphas.iter().any(|&a| a > 0.005));
             let needs_render = !self.radial_initialized.get()
                 || gpu_needs_first_bind
                 || continuous_motion
@@ -355,6 +358,7 @@ fn build_frame_params(
         bars: out.spectrum_bars,
         echo_bars: out.echo_bars,
         peaks: out.spectrum_peaks,
+        peak_alphas: out.peak_alphas,
         palette,
         style,
         symmetry: cfg.symmetry,

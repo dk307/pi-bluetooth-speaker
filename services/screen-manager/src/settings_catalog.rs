@@ -1125,29 +1125,41 @@ pub fn apply_toggle(config: &mut CoreConfig, id: SettingId, right_selected: bool
     }
 }
 
-fn apply_linear_toggle(config: &mut CoreConfig, param: LinearParam, right_selected: bool) -> bool {
+fn mutate_linear_cfg(
+    config: &mut CoreConfig,
+    mutate: impl FnOnce(&mut LinearVizConfig) -> bool,
+) -> bool {
     let cfg = &mut config.visualizer.spectrum_bars;
     let prev = *cfg;
-    match param {
-        LinearParam::Layout => {
-            cfg.layout = if right_selected {
-                crate::config::LinearLayout::ClassicLR
-            } else {
-                crate::config::LinearLayout::CenterBass
-            };
-        }
-        LinearParam::ShowGrid => {
-            cfg.show_grid = right_selected;
-        }
-        LinearParam::IdleBreath => {
-            cfg.idle_breath = right_selected;
-        }
-        _ => return false,
+    if !mutate(cfg) {
+        return false;
     }
     if *cfg != prev {
         cfg.preset = LinearPreset::Custom;
     }
     true
+}
+
+fn apply_linear_toggle(config: &mut CoreConfig, param: LinearParam, right_selected: bool) -> bool {
+    mutate_linear_cfg(config, |cfg| {
+        match param {
+            LinearParam::Layout => {
+                cfg.layout = if right_selected {
+                    crate::config::LinearLayout::ClassicLR
+                } else {
+                    crate::config::LinearLayout::CenterBass
+                };
+            }
+            LinearParam::ShowGrid => {
+                cfg.show_grid = right_selected;
+            }
+            LinearParam::IdleBreath => {
+                cfg.idle_breath = right_selected;
+            }
+            _ => return false,
+        }
+        true
+    })
 }
 
 fn selector_value_text(config: &CoreConfig, id: SettingId) -> String {
@@ -1280,48 +1292,28 @@ fn apply_selector_step(config: &mut CoreConfig, id: SettingId, dir: i32) -> bool
 }
 
 fn apply_linear_selector_step(config: &mut CoreConfig, param: LinearParam, dir: i32) -> bool {
-    match param {
-        LinearParam::Preset => {
-            let next = config.visualizer.spectrum_bars.preset.step(dir);
-            config.visualizer.spectrum_bars = LinearVizConfig::for_preset(next);
-            true
-        }
-        LinearParam::Style => {
-            let cfg = &mut config.visualizer.spectrum_bars;
-            cfg.style = cfg.style.step(dir);
-            cfg.preset = LinearPreset::Custom;
-            true
-        }
-        LinearParam::Horizon => {
-            let cfg = &mut config.visualizer.spectrum_bars;
-            cfg.horizon = cfg.horizon.step(dir);
-            cfg.preset = LinearPreset::Custom;
-            true
-        }
-        LinearParam::AgcMode => {
-            let cfg = &mut config.visualizer.spectrum_bars;
-            cfg.agc_mode = if dir < 0 {
-                cfg.agc_mode.prev()
-            } else {
-                cfg.agc_mode.next()
-            };
-            cfg.preset = LinearPreset::Custom;
-            true
-        }
-        LinearParam::PeakStyle => {
-            let cfg = &mut config.visualizer.spectrum_bars;
-            cfg.peak_style = cfg.peak_style.step(dir);
-            cfg.preset = LinearPreset::Custom;
-            true
-        }
-        LinearParam::LedPitch => {
-            let cfg = &mut config.visualizer.spectrum_bars;
-            cfg.led_pitch = cfg.led_pitch.step(dir);
-            cfg.preset = LinearPreset::Custom;
-            true
-        }
-        _ => false,
+    if matches!(param, LinearParam::Preset) {
+        let next = config.visualizer.spectrum_bars.preset.step(dir);
+        config.visualizer.spectrum_bars = LinearVizConfig::for_preset(next);
+        return true;
     }
+    mutate_linear_cfg(config, |cfg| {
+        match param {
+            LinearParam::Style => cfg.style = cfg.style.step(dir),
+            LinearParam::Horizon => cfg.horizon = cfg.horizon.step(dir),
+            LinearParam::AgcMode => {
+                cfg.agc_mode = if dir < 0 {
+                    cfg.agc_mode.prev()
+                } else {
+                    cfg.agc_mode.next()
+                };
+            }
+            LinearParam::PeakStyle => cfg.peak_style = cfg.peak_style.step(dir),
+            LinearParam::LedPitch => cfg.led_pitch = cfg.led_pitch.step(dir),
+            _ => return false,
+        }
+        true
+    })
 }
 
 fn stepper_value(config: &CoreConfig, id: SettingId) -> i32 {
@@ -1494,33 +1486,30 @@ fn set_stepper_value(config: &mut CoreConfig, id: SettingId, value: i32) -> bool
 }
 
 fn set_linear_stepper_value(config: &mut CoreConfig, param: LinearParam, value: i32) -> bool {
-    let cfg = &mut config.visualizer.spectrum_bars;
-    let prev = *cfg;
-    match param {
-        LinearParam::Reactivity => {
-            cfg.reactivity_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+    mutate_linear_cfg(config, |cfg| {
+        match param {
+            LinearParam::Reactivity => {
+                cfg.reactivity_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+            }
+            LinearParam::Smoothness => {
+                cfg.smoothness_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+            }
+            LinearParam::Vibrancy => {
+                cfg.vibrancy_pct = u8::try_from(value.clamp(0, 150)).expect("0..=150 in u8");
+            }
+            LinearParam::Glow => {
+                cfg.glow_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+            }
+            LinearParam::BeatAccent => {
+                cfg.beat_accent_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+            }
+            LinearParam::ReflexRatio => {
+                cfg.reflex_ratio_pct = u8::try_from(value.clamp(0, 45)).expect("0..=45 in u8");
+            }
+            _ => return false,
         }
-        LinearParam::Smoothness => {
-            cfg.smoothness_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
-        }
-        LinearParam::Vibrancy => {
-            cfg.vibrancy_pct = u8::try_from(value.clamp(0, 150)).expect("0..=150 in u8");
-        }
-        LinearParam::Glow => {
-            cfg.glow_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
-        }
-        LinearParam::BeatAccent => {
-            cfg.beat_accent_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
-        }
-        LinearParam::ReflexRatio => {
-            cfg.reflex_ratio_pct = u8::try_from(value.clamp(0, 45)).expect("0..=45 in u8");
-        }
-        _ => return false,
-    }
-    if *cfg != prev {
-        cfg.preset = LinearPreset::Custom;
-    }
-    true
+        true
+    })
 }
 
 fn set_radial_stepper_value(

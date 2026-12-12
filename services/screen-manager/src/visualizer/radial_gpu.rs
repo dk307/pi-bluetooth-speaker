@@ -50,6 +50,7 @@ precision highp float;
 uniform float u_bars[24];
 uniform float u_echo[24];
 uniform float u_peaks[24];
+uniform float u_peak_alphas[24];
 uniform vec3 u_grad[16];
 uniform float u_beat;
 uniform float u_time;
@@ -283,6 +284,7 @@ void main() {
         float best_d = 1e6;
         float best_len = MIN_BAR_LEN;
         float best_peak_d = 1e6;
+        float best_peak_alpha = 0.0;
 
         for (int dk = -1; dk <= 1; dk++) {
             int k = k0 + dk;
@@ -295,10 +297,16 @@ void main() {
             }
             if (u_show_peaks != 0 && pr > R_INNER + MIN_BAR_LEN + 4.0) {
                 int km = wrap48(k);
-                float ang = (float(km) + 0.5) * SPOKE_STEP;
-                vec2 pk_pos = vec2(sin(ang), -cos(ang)) * (pr + 4.0);
-                float d_pk = length(d - pk_pos) - 2.2;
-                best_peak_d = min(best_peak_d, d_pk);
+                float pa = clamp(u_peak_alphas[spoke_to_band(km)], 0.0, 1.0);
+                if (pa > 0.01) {
+                    float ang = (float(km) + 0.5) * SPOKE_STEP;
+                    vec2 pk_pos = vec2(sin(ang), -cos(ang)) * (pr + 4.0);
+                    float d_pk = length(d - pk_pos) - 2.2;
+                    if (d_pk < best_peak_d) {
+                        best_peak_d = d_pk;
+                        best_peak_alpha = pa;
+                    }
+                }
             }
         }
 
@@ -312,13 +320,13 @@ void main() {
         float grad_t = clamp(mix(abs_t, rel_t, 0.60) + ang_wash * 0.7, 0.0, 1.0);
 
         float petal_a = fade_out(-0.6, 0.6, d_org) * inner_mask;
-        float ember_a = (u_show_peaks != 0) ? fade_out(-0.6, 0.6, best_peak_d) : 0.0;
+        float ember_a = (u_show_peaks != 0) ? fade_out(-0.6, 0.6, best_peak_d) * best_peak_alpha : 0.0;
         core_alpha = max(petal_a, ember_a);
         core_col = mix(sample_lut(grad_t), mix(sample_lut(1.0), vec3(1.0), 0.45), ember_a);
 
         float petal_glow = exp(-max(d_org, 0.0) / 8.0) * glow_gain * 0.70 * inner_mask;
         float ember_glow = (u_show_peaks != 0)
-            ? exp(-max(best_peak_d, 0.0) / 5.0) * (0.45 + 0.40 * glow_gain)
+            ? exp(-max(best_peak_d, 0.0) / 5.0) * (0.45 + 0.40 * glow_gain) * best_peak_alpha
             : 0.0;
         glow_alpha = clamp(max(petal_glow, ember_glow), 0.0, 1.0);
         glow_col = mix(sample_lut(clamp(grad_t + 0.1, 0.0, 1.0)), sample_lut(1.0), ember_glow);
@@ -337,7 +345,8 @@ void main() {
         float bar_a = fade_out(-0.6, 0.6, d_cap) * inner_mask;
 
         float peak_a = 0.0;
-        if (u_show_peaks != 0 && pr > R_INNER + MIN_BAR_LEN + 3.0) {
+        float pa = clamp(u_peak_alphas[spoke_to_band(k0)], 0.0, 1.0);
+        if (u_show_peaks != 0 && pa > 0.01 && pr > R_INNER + MIN_BAR_LEN + 3.0) {
             float ang = (float(k0) + 0.5) * SPOKE_STEP;
             vec2 u_vec = vec2(sin(ang), -cos(ang));
             vec2 p_vec = vec2(cos(ang), sin(ang));
@@ -346,7 +355,7 @@ void main() {
             float d_pk_r = abs(radial - (pr + 2.5)) - 1.5;
             float d_pk_p = perp - 3.5;
             float d_pk = max(d_pk_r, d_pk_p);
-            peak_a = fade_out(-0.6, 0.6, d_pk);
+            peak_a = fade_out(-0.6, 0.6, d_pk) * pa;
         }
 
         core_alpha = max(bar_a, peak_a);
@@ -466,6 +475,7 @@ struct GlRadialUniforms {
     bars: Option<glow::UniformLocation>,
     echo: Option<glow::UniformLocation>,
     peaks: Option<glow::UniformLocation>,
+    peak_alphas: Option<glow::UniformLocation>,
     grad: Option<glow::UniformLocation>,
     beat: Option<glow::UniformLocation>,
     time: Option<glow::UniformLocation>,
@@ -485,6 +495,7 @@ impl GlRadialUniforms {
                 bars: gl.get_uniform_location(program, "u_bars"),
                 echo: gl.get_uniform_location(program, "u_echo"),
                 peaks: gl.get_uniform_location(program, "u_peaks"),
+                peak_alphas: gl.get_uniform_location(program, "u_peak_alphas"),
                 grad: gl.get_uniform_location(program, "u_grad"),
                 beat: gl.get_uniform_location(program, "u_beat"),
                 time: gl.get_uniform_location(program, "u_time"),
@@ -642,6 +653,9 @@ impl GlRadialResources {
             }
             if let Some(loc) = u.peaks.as_ref() {
                 gl.uniform_1_f32_slice(Some(loc), &frame.peaks);
+            }
+            if let Some(loc) = u.peak_alphas.as_ref() {
+                gl.uniform_1_f32_slice(Some(loc), &frame.peak_alphas);
             }
             if let Some(loc) = u.grad.as_ref() {
                 let mut flat = [0.0_f32; GPU_GRADIENT_STOPS * 3];

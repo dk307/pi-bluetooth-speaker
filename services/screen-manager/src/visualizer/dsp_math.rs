@@ -528,9 +528,13 @@ impl OrganicBallistics {
     const FLUX_EMA_TAU_SECS: f32 = 1.2;
     const BEAT_DECAY_TAU_SECS: f32 = 0.14;
     const IDLE_MIX_TAU_SECS: f32 = 1.0;
+    /// Peak-hold latch duration (`350 ms`) before parabolic gravity drop begins.
     const PEAK_HOLD_SECS: f32 = 0.350;
+    /// Parabolic downward peak acceleration (`2.6 s^-2` in normalized `0..1` height).
     const PEAK_GRAVITY: f32 = 2.6;
+    /// Age fade-out window (`750 ms` after hold expiry, matching audioMotion `peakFadeTime`).
     const PEAK_FADE_TIME_SECS: f32 = 0.750;
+    /// Normalized bar-proximity range (`0.03` = ~12.7 px on 424 px) over which resting caps fade out.
     const PEAK_PROXIMITY_FADE_RANGE: f32 = 0.03;
 
     /// Creates a zero-initialized organic ballistics processor.
