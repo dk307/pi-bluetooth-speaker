@@ -141,7 +141,10 @@ fn catalog_toggle_helpers_apply_every_two_option_arm() {
     type BoolToggle = (SettingId, fn(&CoreConfig) -> bool);
     let bool_toggles: &[BoolToggle] = &[
         (SettingId::AutoBrightness, |c| c.auto_brightness_enabled),
-        (SettingId::SpectrumLedMask, |c| c.spectrum_led_mask),
+        (
+            SettingId::Linear(screen_manager::settings_catalog::LinearParam::ShowGrid),
+            |c| c.visualizer.spectrum_bars.show_grid,
+        ),
         (SettingId::VisualizerAutoStart, |c| c.visualizer_auto_start),
         (SettingId::VisualizerFps, |c| c.visualizer_force_60fps),
         (SettingId::MpdTrackArtLookup, |c| {

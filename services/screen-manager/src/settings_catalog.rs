@@ -10,14 +10,14 @@
 
 use crate::config::{
     BtUpgradeThresholdPx, BtUpgradeTimeoutMs, CODEC_HUD_TIMEOUT_STEP_MS, CodecHudTimeoutMs,
-    CoreConfig, MAX_CODEC_HUD_TIMEOUT_MS, MAX_VISUALIZER_AUTO_START_SECS, MAX_VIZ_SILENCE_GATE_DB,
-    MAX_VIZ_TILT_QUARTER_DB, MAX_VOLUME_HUD_FADE_MS, MAX_VOLUME_HUD_TIMEOUT_MS,
-    MAX_VOLUME_STEP_PERCENT, MIN_CODEC_HUD_TIMEOUT_MS, MIN_VISUALIZER_AUTO_START_SECS,
-    MIN_VIZ_SILENCE_GATE_DB, MIN_VIZ_TILT_QUARTER_DB, MIN_VOLUME_HUD_FADE_MS,
-    MIN_VOLUME_HUD_TIMEOUT_MS, MIN_VOLUME_STEP_PERCENT, MarqueeFps, NegativeCacheTtlMins,
-    TitleDisplayMode, VISUALIZER_AUTO_START_STEP_SECS, VOLUME_HUD_FADE_STEP_MS,
-    VisualizerAutoStartSecs, VisualizerMode, VolumeHudFadeMs, VolumeHudTimeoutMs,
-    VolumeStepPercent,
+    CoreConfig, LinearPreset, LinearVizConfig, MAX_CODEC_HUD_TIMEOUT_MS,
+    MAX_VISUALIZER_AUTO_START_SECS, MAX_VIZ_SILENCE_GATE_DB, MAX_VIZ_TILT_QUARTER_DB,
+    MAX_VOLUME_HUD_FADE_MS, MAX_VOLUME_HUD_TIMEOUT_MS, MAX_VOLUME_STEP_PERCENT,
+    MIN_CODEC_HUD_TIMEOUT_MS, MIN_VISUALIZER_AUTO_START_SECS, MIN_VIZ_SILENCE_GATE_DB,
+    MIN_VIZ_TILT_QUARTER_DB, MIN_VOLUME_HUD_FADE_MS, MIN_VOLUME_HUD_TIMEOUT_MS,
+    MIN_VOLUME_STEP_PERCENT, MarqueeFps, NegativeCacheTtlMins, TitleDisplayMode,
+    VISUALIZER_AUTO_START_STEP_SECS, VOLUME_HUD_FADE_STEP_MS, VisualizerAutoStartSecs,
+    VisualizerMode, VolumeHudFadeMs, VolumeHudTimeoutMs, VolumeStepPercent,
 };
 
 /// Visibility tier for a setting on the Screen Settings UI.
@@ -91,6 +91,41 @@ pub enum RadialParam {
     ShowPeaks,
 }
 
+/// Customizable parameter for the [`VisualizerMode::LinearSpectrum`] settings screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinearParam {
+    /// Curated one-tap preset (`Liquid Horizon`, `Northern Aurora`, `Luminous Pillars`, `Center Pulse`, `Studio LED`, `Custom`).
+    Preset,
+    /// Visual rendering style (`Silk Wave`, `Pillars`, `Aurora`, `LED Matrix`).
+    Style,
+    /// Horizontal frequency layout (`Center Bass` vs `Classic L-R`).
+    Layout,
+    /// Vertical baseline topology (`Reflex`, `Symmetric`, `Grounded`).
+    Horizon,
+    /// Adaptive Gain Control envelope mode (`Normal`, `Vivid`, `Lazy`, `Off`).
+    AgcMode,
+    /// Attack/decay/gravity reactivity (`0..=100 %`).
+    Reactivity,
+    /// Inter-band spatial smoothing (`0..=100 %`).
+    Smoothness,
+    /// OKLCH chroma vibrancy (`0..=150 %`).
+    Vibrancy,
+    /// Single-pass analytical outer glow (`0..=100 %`).
+    Glow,
+    /// Log-spectral-flux beat accent strength (`0..=100 %`).
+    BeatAccent,
+    /// Downward horizon reflection ratio (`0..=45 %`).
+    ReflexRatio,
+    /// Peak-hold indicator style (`Gravity Ember`, `Fade Cap`, `Peak Line`, `Off`).
+    PeakStyle,
+    /// Procedural LED cell pitch (`8 px`, `10 px`, `12 px`).
+    LedPitch,
+    /// Subtle horizontal reference grid (`Off` vs `On`).
+    ShowGrid,
+    /// Calm `0.25 Hz` idle breathing below the silence gate (`Off` vs `On`).
+    IdleBreath,
+}
+
 /// Strongly typed identifier for every catalog-driven setting row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingId {
@@ -108,13 +143,11 @@ pub enum SettingId {
     CodecHudTimeoutMs,
     /// Automatic ambient-light brightness control (`Manual` vs `Auto`).
     AutoBrightness,
-    /// Retro segmented LED slit mask over the 24-band spectrum (`Smooth` vs `LED`).
-    SpectrumLedMask,
     /// Automatically open the visualizer after playback starts (`Off` vs `On`).
     VisualizerAutoStart,
     /// Delay in seconds before auto-starting the visualizer (`1..=60` s).
     VisualizerAutoStartSecs,
-    /// Default visualization mode (`Radial` vs `Spectrum`).
+    /// Default visualization mode (`Liquid Halo`, `Nebula Ring`, `Circular Bars`, `Spectrum Bars`).
     DefaultVisualizer,
     /// Force 60 FPS on music visualizations (`30` = ~33 Hz vs `60` = 60 Hz).
     VisualizerFps,
@@ -124,6 +157,8 @@ pub enum SettingId {
     VisualizerSilenceGate,
     /// Per-visualizer radial setting for `(mode, param)`.
     Radial(VisualizerMode, RadialParam),
+    /// Per-visualizer linear spectrum setting (`LinearSpectrum`).
+    Linear(LinearParam),
     /// Dynamic Material 3 cover-art theming mode (`Off`, `Harmonize`, `Subtle Tint`, `Auto Cover`).
     CoverThemeMode,
     /// Enable external track artwork lookup for MPD radio streams.
@@ -154,7 +189,7 @@ pub enum SettingId {
 
 impl SettingId {
     /// All variants of [`SettingId`], used to prove catalog completeness at compile time.
-    pub const ALL: [Self; 56] = [
+    pub const ALL: [Self; 70] = [
         Self::CoverThemeMode,
         Self::TitleDisplayMode,
         Self::MarqueeFps,
@@ -163,7 +198,6 @@ impl SettingId {
         Self::VolumeHudFadeMs,
         Self::CodecHudTimeoutMs,
         Self::AutoBrightness,
-        Self::SpectrumLedMask,
         Self::VisualizerAutoStart,
         Self::VisualizerAutoStartSecs,
         Self::DefaultVisualizer,
@@ -214,6 +248,22 @@ impl SettingId {
         Self::Radial(VisualizerMode::CircularBars, RadialParam::Rotation),
         Self::Radial(VisualizerMode::CircularBars, RadialParam::IdleBreath),
         Self::Radial(VisualizerMode::CircularBars, RadialParam::ShowPeaks),
+        // Spectrum Bars (15)
+        Self::Linear(LinearParam::Preset),
+        Self::Linear(LinearParam::Style),
+        Self::Linear(LinearParam::Layout),
+        Self::Linear(LinearParam::Horizon),
+        Self::Linear(LinearParam::AgcMode),
+        Self::Linear(LinearParam::Reactivity),
+        Self::Linear(LinearParam::Smoothness),
+        Self::Linear(LinearParam::Vibrancy),
+        Self::Linear(LinearParam::Glow),
+        Self::Linear(LinearParam::BeatAccent),
+        Self::Linear(LinearParam::ReflexRatio),
+        Self::Linear(LinearParam::PeakStyle),
+        Self::Linear(LinearParam::LedPitch),
+        Self::Linear(LinearParam::ShowGrid),
+        Self::Linear(LinearParam::IdleBreath),
     ];
 
     /// Stable slug key used to identify this setting across the Rust/Slint boundary.
@@ -228,7 +278,6 @@ impl SettingId {
             Self::VolumeHudFadeMs => "volume_hud_fade_ms",
             Self::CodecHudTimeoutMs => "codec_hud_timeout_ms",
             Self::AutoBrightness => "auto_brightness",
-            Self::SpectrumLedMask => "spectrum_led_mask",
             Self::VisualizerAutoStart => "visualizer_auto_start",
             Self::VisualizerAutoStartSecs => "visualizer_auto_start_secs",
             Self::DefaultVisualizer => "default_visualizer",
@@ -248,6 +297,7 @@ impl SettingId {
             Self::BtUpgradeTimeoutMs => "bt_upgrade_timeout_ms",
             Self::NegativeCacheTtlMins => "negative_cache_ttl_mins",
             Self::Radial(mode, param) => radial_setting_key(mode, param),
+            Self::Linear(param) => linear_setting_key(param),
         }
     }
 
@@ -436,15 +486,6 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
         },
     },
     SettingDescriptor {
-        id: SettingId::SpectrumLedMask,
-        label: "Segmented LED Bars",
-        tier: SettingTier::VizSpectrumBars,
-        control: SettingControl::TwoOption {
-            left_label: "Off",
-            right_label: "On",
-        },
-    },
-    SettingDescriptor {
         id: SettingId::VisualizerFps,
         label: "Visualizer Frame Rate",
         tier: SettingTier::Advanced,
@@ -596,6 +637,22 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
     radial_descriptor(VisualizerMode::CircularBars, RadialParam::Rotation),
     radial_descriptor(VisualizerMode::CircularBars, RadialParam::IdleBreath),
     radial_descriptor(VisualizerMode::CircularBars, RadialParam::ShowPeaks),
+    // Spectrum Bars
+    linear_descriptor(LinearParam::Preset),
+    linear_descriptor(LinearParam::Style),
+    linear_descriptor(LinearParam::Layout),
+    linear_descriptor(LinearParam::Horizon),
+    linear_descriptor(LinearParam::AgcMode),
+    linear_descriptor(LinearParam::Reactivity),
+    linear_descriptor(LinearParam::Smoothness),
+    linear_descriptor(LinearParam::Vibrancy),
+    linear_descriptor(LinearParam::Glow),
+    linear_descriptor(LinearParam::BeatAccent),
+    linear_descriptor(LinearParam::ReflexRatio),
+    linear_descriptor(LinearParam::PeakStyle),
+    linear_descriptor(LinearParam::LedPitch),
+    linear_descriptor(LinearParam::ShowGrid),
+    linear_descriptor(LinearParam::IdleBreath),
 ];
 
 const fn radial_descriptor(mode: VisualizerMode, param: RadialParam) -> SettingDescriptor {
@@ -713,6 +770,118 @@ const fn radial_setting_key(mode: VisualizerMode, param: RadialParam) -> &'stati
         (VisualizerMode::CircularBars, RadialParam::IdleBreath) => "viz_circular_bars_idle_breath",
         (VisualizerMode::CircularBars, RadialParam::ShowPeaks) => "viz_circular_bars_show_peaks",
         _ => "viz_unused",
+    }
+}
+
+const fn linear_descriptor(param: LinearParam) -> SettingDescriptor {
+    let (label, control) = match param {
+        LinearParam::Preset => ("Spectrum Preset", SettingControl::Selector),
+        LinearParam::Style => ("Visual Style", SettingControl::Selector),
+        LinearParam::Layout => (
+            "Frequency Layout",
+            SettingControl::TwoOption {
+                left_label: "Center Bass",
+                right_label: "Classic L-R",
+            },
+        ),
+        LinearParam::Horizon => ("Horizon Mode", SettingControl::Selector),
+        LinearParam::AgcMode => ("Auto Gain", SettingControl::Selector),
+        LinearParam::Reactivity => (
+            "Reactivity",
+            SettingControl::Stepper {
+                min: 0,
+                max: 100,
+                step: 5,
+                unit: "%",
+            },
+        ),
+        LinearParam::Smoothness => (
+            "Smoothness",
+            SettingControl::Stepper {
+                min: 0,
+                max: 100,
+                step: 5,
+                unit: "%",
+            },
+        ),
+        LinearParam::Vibrancy => (
+            "Vibrancy",
+            SettingControl::Stepper {
+                min: 0,
+                max: 150,
+                step: 5,
+                unit: "%",
+            },
+        ),
+        LinearParam::Glow => (
+            "Glow",
+            SettingControl::Stepper {
+                min: 0,
+                max: 100,
+                step: 5,
+                unit: "%",
+            },
+        ),
+        LinearParam::BeatAccent => (
+            "Beat Accent",
+            SettingControl::Stepper {
+                min: 0,
+                max: 100,
+                step: 5,
+                unit: "%",
+            },
+        ),
+        LinearParam::ReflexRatio => (
+            "Reflection",
+            SettingControl::Stepper {
+                min: 0,
+                max: 45,
+                step: 5,
+                unit: "%",
+            },
+        ),
+        LinearParam::PeakStyle => ("Peak Style", SettingControl::Selector),
+        LinearParam::LedPitch => ("LED Pitch", SettingControl::Selector),
+        LinearParam::ShowGrid => (
+            "Reference Grid",
+            SettingControl::TwoOption {
+                left_label: "Off",
+                right_label: "On",
+            },
+        ),
+        LinearParam::IdleBreath => (
+            "Idle Breathing",
+            SettingControl::TwoOption {
+                left_label: "Off",
+                right_label: "On",
+            },
+        ),
+    };
+    SettingDescriptor {
+        id: SettingId::Linear(param),
+        label,
+        tier: SettingTier::VizSpectrumBars,
+        control,
+    }
+}
+
+const fn linear_setting_key(param: LinearParam) -> &'static str {
+    match param {
+        LinearParam::Preset => "viz_spectrum_bars_preset",
+        LinearParam::Style => "viz_spectrum_bars_style",
+        LinearParam::Layout => "viz_spectrum_bars_layout",
+        LinearParam::Horizon => "viz_spectrum_bars_horizon",
+        LinearParam::AgcMode => "viz_spectrum_bars_agc_mode",
+        LinearParam::Reactivity => "viz_spectrum_bars_reactivity",
+        LinearParam::Smoothness => "viz_spectrum_bars_smoothness",
+        LinearParam::Vibrancy => "viz_spectrum_bars_vibrancy",
+        LinearParam::Glow => "viz_spectrum_bars_glow",
+        LinearParam::BeatAccent => "viz_spectrum_bars_beat_accent",
+        LinearParam::ReflexRatio => "viz_spectrum_bars_reflex_ratio",
+        LinearParam::PeakStyle => "viz_spectrum_bars_peak_style",
+        LinearParam::LedPitch => "viz_spectrum_bars_led_pitch",
+        LinearParam::ShowGrid => "viz_spectrum_bars_show_grid",
+        LinearParam::IdleBreath => "viz_spectrum_bars_idle_breath",
     }
 }
 
@@ -882,10 +1051,6 @@ pub fn apply_toggle(config: &mut CoreConfig, id: SettingId, right_selected: bool
             config.auto_brightness_enabled = right_selected;
             true
         }
-        SettingId::SpectrumLedMask => {
-            config.spectrum_led_mask = right_selected;
-            true
-        }
         SettingId::VisualizerAutoStart => {
             config.visualizer_auto_start = right_selected;
             true
@@ -942,6 +1107,7 @@ pub fn apply_toggle(config: &mut CoreConfig, id: SettingId, right_selected: bool
                 false
             }
         }
+        SettingId::Linear(param) => apply_linear_toggle(config, param, right_selected),
         SettingId::VolumeStepPercent
         | SettingId::VolumeHudTimeoutMs
         | SettingId::VolumeHudFadeMs
@@ -957,6 +1123,28 @@ pub fn apply_toggle(config: &mut CoreConfig, id: SettingId, right_selected: bool
         | SettingId::NegativeCacheTtlMins
         | SettingId::Radial(_, _) => false,
     }
+}
+
+fn apply_linear_toggle(config: &mut CoreConfig, param: LinearParam, right_selected: bool) -> bool {
+    let cfg = &mut config.visualizer.spectrum_bars;
+    match param {
+        LinearParam::Layout => {
+            cfg.layout = if right_selected {
+                crate::config::LinearLayout::ClassicLR
+            } else {
+                crate::config::LinearLayout::CenterBass
+            };
+        }
+        LinearParam::ShowGrid => {
+            cfg.show_grid = right_selected;
+        }
+        LinearParam::IdleBreath => {
+            cfg.idle_breath = right_selected;
+        }
+        _ => return false,
+    }
+    cfg.preset = LinearPreset::Custom;
+    true
 }
 
 fn selector_value_text(config: &CoreConfig, id: SettingId) -> String {
@@ -983,6 +1171,42 @@ fn selector_value_text(config: &CoreConfig, id: SettingId) -> String {
             .visualizer
             .radial_config(mode)
             .map_or_else(String::new, |c| c.agc_mode.display_name().to_string()),
+        SettingId::Linear(LinearParam::Preset) => config
+            .visualizer
+            .spectrum_bars
+            .preset
+            .display_name()
+            .to_string(),
+        SettingId::Linear(LinearParam::Style) => config
+            .visualizer
+            .spectrum_bars
+            .style
+            .display_name()
+            .to_string(),
+        SettingId::Linear(LinearParam::Horizon) => config
+            .visualizer
+            .spectrum_bars
+            .horizon
+            .display_name()
+            .to_string(),
+        SettingId::Linear(LinearParam::AgcMode) => config
+            .visualizer
+            .spectrum_bars
+            .agc_mode
+            .display_name()
+            .to_string(),
+        SettingId::Linear(LinearParam::PeakStyle) => config
+            .visualizer
+            .spectrum_bars
+            .peak_style
+            .display_name()
+            .to_string(),
+        SettingId::Linear(LinearParam::LedPitch) => config
+            .visualizer
+            .spectrum_bars
+            .led_pitch
+            .display_name()
+            .to_string(),
         _ => String::new(),
     }
 }
@@ -1047,6 +1271,52 @@ fn apply_selector_step(config: &mut CoreConfig, id: SettingId, dir: i32) -> bool
                 false
             }
         }
+        SettingId::Linear(param) => apply_linear_selector_step(config, param, dir),
+        _ => false,
+    }
+}
+
+fn apply_linear_selector_step(config: &mut CoreConfig, param: LinearParam, dir: i32) -> bool {
+    match param {
+        LinearParam::Preset => {
+            let next = config.visualizer.spectrum_bars.preset.step(dir);
+            config.visualizer.spectrum_bars = LinearVizConfig::for_preset(next);
+            true
+        }
+        LinearParam::Style => {
+            let cfg = &mut config.visualizer.spectrum_bars;
+            cfg.style = cfg.style.step(dir);
+            cfg.preset = LinearPreset::Custom;
+            true
+        }
+        LinearParam::Horizon => {
+            let cfg = &mut config.visualizer.spectrum_bars;
+            cfg.horizon = cfg.horizon.step(dir);
+            cfg.preset = LinearPreset::Custom;
+            true
+        }
+        LinearParam::AgcMode => {
+            let cfg = &mut config.visualizer.spectrum_bars;
+            cfg.agc_mode = if dir < 0 {
+                cfg.agc_mode.prev()
+            } else {
+                cfg.agc_mode.next()
+            };
+            cfg.preset = LinearPreset::Custom;
+            true
+        }
+        LinearParam::PeakStyle => {
+            let cfg = &mut config.visualizer.spectrum_bars;
+            cfg.peak_style = cfg.peak_style.step(dir);
+            cfg.preset = LinearPreset::Custom;
+            true
+        }
+        LinearParam::LedPitch => {
+            let cfg = &mut config.visualizer.spectrum_bars;
+            cfg.led_pitch = cfg.led_pitch.step(dir);
+            cfg.preset = LinearPreset::Custom;
+            true
+        }
         _ => false,
     }
 }
@@ -1091,11 +1361,22 @@ fn stepper_value(config: &CoreConfig, id: SettingId) -> i32 {
                 _ => 0,
             }
         }
+        SettingId::Linear(param) => {
+            let cfg = config.visualizer.spectrum_bars;
+            match param {
+                LinearParam::Reactivity => i32::from(cfg.reactivity_pct),
+                LinearParam::Smoothness => i32::from(cfg.smoothness_pct),
+                LinearParam::Vibrancy => i32::from(cfg.vibrancy_pct),
+                LinearParam::Glow => i32::from(cfg.glow_pct),
+                LinearParam::BeatAccent => i32::from(cfg.beat_accent_pct),
+                LinearParam::ReflexRatio => i32::from(cfg.reflex_ratio_pct),
+                _ => 0,
+            }
+        }
         SettingId::CoverThemeMode
         | SettingId::TitleDisplayMode
         | SettingId::MarqueeFps
         | SettingId::AutoBrightness
-        | SettingId::SpectrumLedMask
         | SettingId::VisualizerAutoStart
         | SettingId::DefaultVisualizer
         | SettingId::VisualizerTilt
@@ -1188,11 +1469,11 @@ fn set_stepper_value(config: &mut CoreConfig, id: SettingId, value: i32) -> bool
             true
         }
         SettingId::Radial(mode, param) => set_radial_stepper_value(config, mode, param, value),
+        SettingId::Linear(param) => set_linear_stepper_value(config, param, value),
         SettingId::CoverThemeMode
         | SettingId::TitleDisplayMode
         | SettingId::MarqueeFps
         | SettingId::AutoBrightness
-        | SettingId::SpectrumLedMask
         | SettingId::VisualizerAutoStart
         | SettingId::DefaultVisualizer
         | SettingId::VisualizerTilt
@@ -1207,6 +1488,33 @@ fn set_stepper_value(config: &mut CoreConfig, id: SettingId, value: i32) -> bool
         | SettingId::ProviderMusicbrainz
         | SettingId::HomepageIconFallback => false,
     }
+}
+
+fn set_linear_stepper_value(config: &mut CoreConfig, param: LinearParam, value: i32) -> bool {
+    let cfg = &mut config.visualizer.spectrum_bars;
+    match param {
+        LinearParam::Reactivity => {
+            cfg.reactivity_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+        }
+        LinearParam::Smoothness => {
+            cfg.smoothness_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+        }
+        LinearParam::Vibrancy => {
+            cfg.vibrancy_pct = u8::try_from(value.clamp(0, 150)).expect("0..=150 in u8");
+        }
+        LinearParam::Glow => {
+            cfg.glow_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+        }
+        LinearParam::BeatAccent => {
+            cfg.beat_accent_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+        }
+        LinearParam::ReflexRatio => {
+            cfg.reflex_ratio_pct = u8::try_from(value.clamp(0, 45)).expect("0..=45 in u8");
+        }
+        _ => return false,
+    }
+    cfg.preset = LinearPreset::Custom;
+    true
 }
 
 fn set_radial_stepper_value(
@@ -1252,7 +1560,6 @@ fn two_option_is_right(config: &CoreConfig, id: SettingId) -> bool {
         SettingId::TitleDisplayMode => config.title_display_mode.is_split(),
         SettingId::MarqueeFps => config.marquee_fps == MarqueeFps::FPS_60,
         SettingId::AutoBrightness => config.auto_brightness_enabled,
-        SettingId::SpectrumLedMask => config.spectrum_led_mask,
         SettingId::VisualizerAutoStart => config.visualizer_auto_start,
         SettingId::VisualizerFps => config.visualizer_force_60fps,
         SettingId::MpdTrackArtLookup => config.cover_art.mpd_track_art_lookup,
@@ -1271,6 +1578,11 @@ fn two_option_is_right(config: &CoreConfig, id: SettingId) -> bool {
             .visualizer
             .radial_config(mode)
             .is_some_and(|c| c.show_peaks),
+        SettingId::Linear(LinearParam::Layout) => {
+            config.visualizer.spectrum_bars.layout == crate::config::LinearLayout::ClassicLR
+        }
+        SettingId::Linear(LinearParam::ShowGrid) => config.visualizer.spectrum_bars.show_grid,
+        SettingId::Linear(LinearParam::IdleBreath) => config.visualizer.spectrum_bars.idle_breath,
         SettingId::CoverThemeMode
         | SettingId::VolumeStepPercent
         | SettingId::VolumeHudTimeoutMs
@@ -1284,6 +1596,7 @@ fn two_option_is_right(config: &CoreConfig, id: SettingId) -> bool {
         | SettingId::BtUpgradeThresholdPx
         | SettingId::BtUpgradeTimeoutMs
         | SettingId::NegativeCacheTtlMins
-        | SettingId::Radial(_, _) => false,
+        | SettingId::Radial(_, _)
+        | SettingId::Linear(_) => false,
     }
 }

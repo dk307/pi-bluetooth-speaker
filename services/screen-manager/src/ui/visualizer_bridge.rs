@@ -5,28 +5,43 @@ use std::rc::Rc;
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use crate::config::{RadialStyle, RadialVizConfig, VisualizerSettings};
+use crate::config::{
+    LinearPeakStyle, LinearStyle, LinearVizConfig, RadialStyle, RadialVizConfig, VisualizerSettings,
+};
 use crate::ui::{MainWindow, MaterialPalette, SpectrumBandItem};
 use crate::visualizer::dsp_math::ERB_BAND_COUNT;
+use crate::visualizer::linear_gpu::GlLinearResources;
+use crate::visualizer::radial_gpu::GlRadialResources;
 use crate::visualizer::{
-    RADIAL_GPU_HEIGHT, RADIAL_GPU_WIDTH, RadialFftRenderer, RadialFrameParams, RadialGpuShared,
-    RadialPalette, VisualizerMode, VisualizerOutput, attach_radial_gpu_notifier,
+    LINEAR_BUF_HEIGHT, LINEAR_BUF_WIDTH, LINEAR_GPU_HEIGHT, LINEAR_GPU_WIDTH, LinearFrameParams,
+    LinearGpuShared, LinearSpectrumRenderer, RADIAL_GPU_HEIGHT, RADIAL_GPU_WIDTH,
+    RadialFftRenderer, RadialFrameParams, RadialGpuShared, RadialPalette, VisualizerMode,
+    VisualizerOutput, linear_gpu, radial_gpu,
 };
 
 /// Minimum normalized bar/peak delta (~0.2 px radial) before pushing a radial update.
 const RADIAL_DEADBAND: f32 = 0.002;
 
-/// Minimum normalized bar/peak delta (~1.27 px linear) before pushing a `LinearSpectrum` update.
-const LINEAR_DEADBAND: f32 = 0.003;
+/// Minimum normalized bar/peak delta (~0.42 px linear) before pushing a `LinearSpectrum` update.
+const LINEAR_DEADBAND: f32 = 0.001;
 
-/// Holds the pre-allocated 24-band [`VecModel`] and GPU/CPU Radial visualizer renderers.
+/// Holds the pre-allocated 24-band [`VecModel`] and GPU/CPU Radial & Linear visualizer renderers.
 pub struct VisualizerUiState {
     spectrum_bands: Rc<VecModel<SpectrumBandItem>>,
     radial_renderer: RefCell<RadialFftRenderer>,
     radial_gpu: Rc<RefCell<RadialGpuShared>>,
     radial_gpu_bound: Cell<bool>,
+    linear_renderer: RefCell<LinearSpectrumRenderer>,
+    linear_gpu: Rc<RefCell<LinearGpuShared>>,
+    linear_gpu_bound: Cell<bool>,
     last_linear_bars: Cell<[f32; ERB_BAND_COUNT]>,
+    last_linear_echo: Cell<[f32; ERB_BAND_COUNT]>,
     last_linear_peaks: Cell<[f32; ERB_BAND_COUNT]>,
+    last_linear_peak_alphas: Cell<[f32; ERB_BAND_COUNT]>,
+    last_linear_had_motion: Cell<bool>,
+    last_linear_palette: Cell<Option<RadialPalette>>,
+    last_linear_cfg: Cell<Option<LinearVizConfig>>,
+    linear_initialized: Cell<bool>,
     last_radial_bars: Cell<[f32; ERB_BAND_COUNT]>,
     last_radial_echo: Cell<[f32; ERB_BAND_COUNT]>,
     last_radial_peaks: Cell<[f32; ERB_BAND_COUNT]>,
@@ -68,8 +83,17 @@ impl VisualizerUiState {
             radial_renderer: RefCell::new(RadialFftRenderer::new()),
             radial_gpu: Rc::new(RefCell::new(RadialGpuShared::new())),
             radial_gpu_bound: Cell::new(false),
+            linear_renderer: RefCell::new(LinearSpectrumRenderer::new()),
+            linear_gpu: Rc::new(RefCell::new(LinearGpuShared::new())),
+            linear_gpu_bound: Cell::new(false),
             last_linear_bars: Cell::new([0.0; ERB_BAND_COUNT]),
+            last_linear_echo: Cell::new([0.0; ERB_BAND_COUNT]),
             last_linear_peaks: Cell::new([0.0; ERB_BAND_COUNT]),
+            last_linear_peak_alphas: Cell::new([0.0; ERB_BAND_COUNT]),
+            last_linear_had_motion: Cell::new(false),
+            last_linear_palette: Cell::new(None),
+            last_linear_cfg: Cell::new(None),
+            linear_initialized: Cell::new(false),
             last_radial_bars: Cell::new([0.0; ERB_BAND_COUNT]),
             last_radial_echo: Cell::new([0.0; ERB_BAND_COUNT]),
             last_radial_peaks: Cell::new([0.0; ERB_BAND_COUNT]),
@@ -81,10 +105,36 @@ impl VisualizerUiState {
         }
     }
 
-    /// Binds the pre-allocated spectrum model and initial Radial image to `window`.
+    /// Binds the pre-allocated spectrum model and initial Radial/Linear images to `window`.
     pub fn bind_to_window(&self, window: &MainWindow) {
         window.set_viz_spectrum_bands(ModelRc::from(Rc::clone(&self.spectrum_bands)));
-        attach_radial_gpu_notifier(window, &self.radial_gpu);
+        let radial_ref = Rc::clone(&self.radial_gpu);
+        let linear_ref = Rc::clone(&self.linear_gpu);
+        let mut gl_radial: Option<GlRadialResources> = None;
+        let mut gl_linear: Option<GlLinearResources> = None;
+        if let Err(err) = window
+            .window()
+            .set_rendering_notifier(move |state, graphics_api| {
+                radial_gpu::handle_notifier_event(
+                    &state,
+                    graphics_api,
+                    &radial_ref,
+                    &mut gl_radial,
+                );
+                linear_gpu::handle_notifier_event(
+                    &state,
+                    graphics_api,
+                    &linear_ref,
+                    &mut gl_linear,
+                );
+            })
+        {
+            tracing::debug!(
+                error = ?err,
+                "OpenGL rendering notifier unavailable; visualizers will use CPU fallback"
+            );
+        }
+
         let zero = VisualizerOutput::default();
         let default_mode = VisualizerMode::default();
         let default_cfg = RadialVizConfig::default_for(default_mode);
@@ -95,6 +145,10 @@ impl VisualizerUiState {
             default_cfg,
         );
         self.render_radial_to_window(window, &params, default_cfg);
+
+        let default_linear = LinearVizConfig::default();
+        let linear_params = build_linear_frame_params(window, &zero, default_linear);
+        self.render_linear_to_window(window, &linear_params, default_linear);
     }
 
     /// Pushes a [`VisualizerOutput`] frame to the active mode's Slint target only.
@@ -133,7 +187,47 @@ impl VisualizerUiState {
             }
             self.last_radial_had_motion.set(continuous_motion);
         } else {
-            self.apply_output(out);
+            let cfg = settings.spectrum_bars.sanitized();
+            let palette = radial_palette(window);
+            let gpu_needs_first_bind =
+                !self.linear_gpu_bound.get() && self.linear_gpu.borrow().is_ready();
+            let has_active_peak_fade = !matches!(cfg.peak_style, LinearPeakStyle::Off)
+                && out.peak_alphas.iter().any(|&a| a > 0.005);
+            let continuous_motion = out.idle_mix > 0.002
+                || out.beat_pulse > 0.005
+                || matches!(cfg.style, LinearStyle::Aurora)
+                || has_active_peak_fade;
+            let needs_render = !self.linear_initialized.get()
+                || gpu_needs_first_bind
+                || continuous_motion
+                || self.last_linear_had_motion.get()
+                || self.last_linear_palette.get() != Some(palette)
+                || self.last_linear_cfg.get() != Some(cfg)
+                || bars_changed_with(
+                    &self.last_linear_bars.get(),
+                    &out.spectrum_bars,
+                    LINEAR_DEADBAND,
+                )
+                || bars_changed_with(
+                    &self.last_linear_echo.get(),
+                    &out.echo_bars,
+                    LINEAR_DEADBAND,
+                )
+                || (!matches!(cfg.peak_style, LinearPeakStyle::Off)
+                    && (bars_changed_with(
+                        &self.last_linear_peaks.get(),
+                        &out.spectrum_peaks,
+                        LINEAR_DEADBAND,
+                    ) || bars_changed_with(
+                        &self.last_linear_peak_alphas.get(),
+                        &out.peak_alphas,
+                        LINEAR_DEADBAND,
+                    )));
+            if needs_render {
+                let params = build_linear_frame_params(window, out, cfg);
+                self.render_linear_to_window(window, &params, cfg);
+            }
+            self.last_linear_had_motion.set(continuous_motion);
         }
     }
 
@@ -188,6 +282,65 @@ impl VisualizerUiState {
         self.last_radial_cfg.set(Some(cfg));
         self.radial_initialized.set(true);
     }
+
+    fn render_linear_to_window(
+        &self,
+        window: &MainWindow,
+        params: &LinearFrameParams,
+        cfg: LinearVizConfig,
+    ) {
+        let gpu_img = self.linear_gpu.borrow_mut().queue_frame_params(params);
+        let img = if let Some(gpu_img) = gpu_img {
+            let expected = if matches!(params.style, LinearStyle::Aurora) {
+                [LINEAR_BUF_WIDTH, LINEAR_BUF_HEIGHT]
+            } else {
+                [LINEAR_GPU_WIDTH, LINEAR_GPU_HEIGHT]
+            };
+            debug_assert_eq!(gpu_img.size(), expected.into());
+            self.linear_gpu_bound.set(true);
+            gpu_img
+        } else {
+            self.linear_gpu_bound.set(false);
+            self.linear_renderer.borrow_mut().render_frame(params)
+        };
+        window.set_viz_linear_image(img);
+        self.last_linear_bars.set(params.bars);
+        self.last_linear_echo.set(params.echo_bars);
+        self.last_linear_peaks.set(params.peaks);
+        self.last_linear_peak_alphas.set(params.peak_alphas);
+        self.last_linear_palette.set(Some(params.palette));
+        self.last_linear_cfg.set(Some(cfg));
+        self.linear_initialized.set(true);
+    }
+}
+
+fn build_linear_frame_params(
+    window: &MainWindow,
+    out: &VisualizerOutput,
+    cfg: LinearVizConfig,
+) -> LinearFrameParams {
+    let p = window.global::<MaterialPalette>();
+    LinearFrameParams {
+        bars: out.spectrum_bars,
+        echo_bars: out.echo_bars,
+        peaks: out.spectrum_peaks,
+        peak_alphas: out.peak_alphas,
+        palette: radial_palette(window),
+        background: color_rgb(p.get_background()),
+        outline: color_rgb(p.get_outline_variant()),
+        style: cfg.style,
+        layout: cfg.layout,
+        horizon: cfg.horizon,
+        vibrancy: cfg.vibrancy(),
+        glow: cfg.glow(),
+        beat_pulse: (out.beat_pulse * cfg.beat_accent()).clamp(0.0, 1.0),
+        idle_mix: out.idle_mix,
+        reflex_ratio: cfg.reflex_ratio(),
+        peak_style: cfg.peak_style,
+        led_pitch: cfg.led_pitch,
+        show_grid: cfg.show_grid,
+        elapsed_secs: out.elapsed_secs,
+    }
 }
 
 fn build_frame_params(
@@ -232,5 +385,13 @@ fn value_changed(prev: f32, next: f32, deadband: f32) -> bool {
 }
 
 fn bars_changed(prev_bars: &[f32; ERB_BAND_COUNT], next_bars: &[f32; ERB_BAND_COUNT]) -> bool {
-    (0..ERB_BAND_COUNT).any(|i| value_changed(prev_bars[i], next_bars[i], RADIAL_DEADBAND))
+    bars_changed_with(prev_bars, next_bars, RADIAL_DEADBAND)
+}
+
+fn bars_changed_with(
+    prev_bars: &[f32; ERB_BAND_COUNT],
+    next_bars: &[f32; ERB_BAND_COUNT],
+    deadband: f32,
+) -> bool {
+    (0..ERB_BAND_COUNT).any(|i| value_changed(prev_bars[i], next_bars[i], deadband))
 }

@@ -499,7 +499,7 @@ impl GlRadialUniforms {
     }
 }
 
-struct GlRadialResources {
+pub(crate) struct GlRadialResources {
     gl: glow::Context,
     program: glow::Program,
     vao: glow::VertexArray,
@@ -721,7 +721,7 @@ impl GlRadialResources {
     }
 }
 
-fn handle_notifier_event(
+pub(crate) fn handle_notifier_event(
     state: &RenderingState,
     graphics_api: &GraphicsAPI<'_>,
     shared_ref: &Rc<RefCell<RadialGpuShared>>,
