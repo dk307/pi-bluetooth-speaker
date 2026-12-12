@@ -153,7 +153,7 @@ struct AnnulusPixel {
 /// the inactive buffer in place without per-frame heap reallocation.
 #[derive(Debug)]
 pub struct RadialFftRenderer {
-    pixels: Vec<AnnulusPixel>,
+    pixels: Box<[AnnulusPixel]>,
     exp_glow_lut: [f32; GLOW_LUT_SIZE],
     cached_palette: RadialPalette,
     cached_vibrancy: f32,
@@ -234,7 +234,7 @@ impl RadialFftRenderer {
         let grad_lut = GradientLut::from_palette(palette, vibrancy);
 
         Self {
-            pixels,
+            pixels: pixels.into_boxed_slice(),
             exp_glow_lut,
             cached_palette: palette,
             cached_vibrancy: vibrancy,

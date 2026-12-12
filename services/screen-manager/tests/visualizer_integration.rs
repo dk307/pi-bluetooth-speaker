@@ -1017,3 +1017,132 @@ fn partial_json_per_mode_defaults_and_setting_id_key_roundtrip() {
         );
     }
 }
+
+#[test]
+fn apply_for_mode_covers_all_modes_and_dirty_checks() {
+    let fb = Framebuffer::new_mocked().0;
+    let _fb_window = fb.init_platform().expect("init_platform");
+    let window = MainWindow::new().expect("MainWindow builds");
+    let bridge = VisualizerUiState::new();
+    bridge.bind_to_window(&window);
+
+    let mut settings = screen_manager::config::VisualizerSettings::default();
+    settings.liquid_halo.rotation_deg_per_sec = 0;
+    let mut out = VisualizerOutput {
+        spectrum_bars: [0.5; ERB_BAND_COUNT],
+        spectrum_peaks: [0.7; ERB_BAND_COUNT],
+        echo_bars: [0.4; ERB_BAND_COUNT],
+        ..VisualizerOutput::default()
+    };
+
+    // Initial LiquidHalo render, then identical second frame (hits skip path), then incremental deltas.
+    bridge.apply_for_mode(&window, VisualizerMode::LiquidHalo, &settings, &out);
+    bridge.apply_for_mode(&window, VisualizerMode::LiquidHalo, &settings, &out);
+
+    out.echo_bars[0] = 0.9;
+    bridge.apply_for_mode(&window, VisualizerMode::LiquidHalo, &settings, &out);
+
+    out.beat_pulse = 0.4;
+    bridge.apply_for_mode(&window, VisualizerMode::LiquidHalo, &settings, &out);
+    out.beat_pulse = 0.0;
+    out.idle_mix = 0.5;
+    bridge.apply_for_mode(&window, VisualizerMode::LiquidHalo, &settings, &out);
+    out.idle_mix = 0.0;
+
+    settings.liquid_halo.glow_pct = 50;
+    bridge.apply_for_mode(&window, VisualizerMode::LiquidHalo, &settings, &out);
+
+    // NebulaRing (Aura continuous motion), CircularBars (Classic + OrganicPetals + peaks), LinearSpectrum.
+    bridge.apply_for_mode(&window, VisualizerMode::NebulaRing, &settings, &out);
+    bridge.apply_for_mode(&window, VisualizerMode::CircularBars, &settings, &out);
+    out.spectrum_peaks[3] = 0.99;
+    bridge.apply_for_mode(&window, VisualizerMode::CircularBars, &settings, &out);
+
+    settings.circular_bars.bar_shape = screen_manager::config::BarShape::OrganicPetals;
+    bridge.apply_for_mode(&window, VisualizerMode::CircularBars, &settings, &out);
+
+    bridge.apply_for_mode(&window, VisualizerMode::LinearSpectrum, &settings, &out);
+    assert!((window.get_viz_spectrum_bands().row_data(0).unwrap().value - 0.5).abs() < 1e-5);
+}
+
+#[test]
+fn settings_catalog_full_matrix_and_config_validation() {
+    use screen_manager::config::{AgcMode, BarShape, CoreConfig, RadialVizConfig, SymmetryMode};
+    use screen_manager::settings_catalog::{
+        RadialParam, SettingId, SettingTier, apply_step, apply_toggle, find_setting, row_state,
+    };
+
+    let mut cfg = CoreConfig::default();
+    for id in SettingId::ALL {
+        let desc = find_setting(id);
+        let _ = row_state(&cfg, desc);
+        let _ = apply_toggle(&mut cfg, id, true);
+        let _ = apply_toggle(&mut cfg, id, false);
+        let _ = apply_step(&mut cfg, id, 1);
+        let _ = apply_step(&mut cfg, id, -1);
+    }
+
+    // LinearSpectrum has no radial_config, so radial toggles return false cleanly.
+    for param in [RadialParam::IdleBreath, RadialParam::ShowPeaks] {
+        let lin_id = SettingId::Radial(VisualizerMode::LinearSpectrum, param);
+        assert!(!apply_toggle(&mut cfg, lin_id, true));
+    }
+    assert!(!apply_step(&mut cfg, SettingId::MarqueeFps, 1));
+    assert!(!apply_step(&mut cfg, SettingId::VolumeStepPercent, 0));
+
+    assert!(SettingTier::Advanced.is_advanced());
+    assert!(!SettingTier::Visualizer.is_advanced());
+    assert_eq!(
+        SettingTier::for_visualizer(VisualizerMode::LiquidHalo),
+        SettingTier::VizLiquidHalo
+    );
+
+    // Exercise enum cycling + display names + invalid RadialVizConfig bounds.
+    let mut bar = BarShape::Classic;
+    bar = bar.toggled();
+    assert_eq!(bar, BarShape::OrganicPetals);
+    assert_ne!(bar.display_name(), "");
+
+    let sym = SymmetryMode::Mirror2.next().prev();
+    assert_eq!(sym, SymmetryMode::Mirror2);
+    assert_ne!(sym.display_name(), "");
+
+    let agc = AgcMode::Normal.next().prev();
+    assert_eq!(agc, AgcMode::Normal);
+    assert_ne!(agc.display_name(), "");
+
+    for mut bad in [
+        RadialVizConfig {
+            reactivity_pct: 101,
+            ..RadialVizConfig::default()
+        },
+        RadialVizConfig {
+            smoothness_pct: 101,
+            ..RadialVizConfig::default()
+        },
+        RadialVizConfig {
+            vibrancy_pct: 151,
+            ..RadialVizConfig::default()
+        },
+        RadialVizConfig {
+            glow_pct: 101,
+            ..RadialVizConfig::default()
+        },
+        RadialVizConfig {
+            beat_accent_pct: 101,
+            ..RadialVizConfig::default()
+        },
+        RadialVizConfig {
+            rotation_deg_per_sec: 31,
+            ..RadialVizConfig::default()
+        },
+        RadialVizConfig {
+            rotation_deg_per_sec: -31,
+            ..RadialVizConfig::default()
+        },
+    ] {
+        let _ = bad.validate("test").unwrap_err();
+        bad = bad.sanitized();
+        bad.validate("test").expect("sanitized config is valid");
+    }
+}

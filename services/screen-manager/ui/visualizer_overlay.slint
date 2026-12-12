@@ -188,6 +188,7 @@ export component VisualizerOverlay inherits Rectangle {
     touch := TouchArea {
         property <bool> is_pressing: false;
         property <bool> long_press_fired: false;
+        property <bool> long_press_cancelled: false;
         property <length> press_x: 0px;
         property <length> press_y: 0px;
         width: 100%;
@@ -198,6 +199,7 @@ export component VisualizerOverlay inherits Rectangle {
                 self.press_x = self.mouse-x;
                 self.press_y = self.mouse-y;
                 self.long_press_fired = false;
+                self.long_press_cancelled = false;
                 self.is_pressing = true;
             } else if (event.kind == PointerEventKind.up) {
                 if (self.is_pressing) {
@@ -218,20 +220,22 @@ export component VisualizerOverlay inherits Rectangle {
             } else if (event.kind == PointerEventKind.cancel) {
                 self.is_pressing = false;
                 self.long_press_fired = false;
+                self.long_press_cancelled = false;
             }
         }
     }
 
     long_press_timer := Timer {
         interval: 550ms;
-        running: touch.is_pressing && !touch.long_press_fired;
+        running: touch.is_pressing && !touch.long_press_fired && !touch.long_press_cancelled;
         triggered => {
-            self.running = false;
             if (touch.is_pressing
                 && Math.abs(touch.mouse-x - touch.press_x) < 20px
                 && Math.abs(touch.mouse-y - touch.press_y) < 20px) {
                 touch.long_press_fired = true;
                 root.settings_requested();
+            } else {
+                touch.long_press_cancelled = true;
             }
         }
     }

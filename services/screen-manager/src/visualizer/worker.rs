@@ -33,7 +33,7 @@ pub struct VisualizerOutput {
     pub beat_pulse: f32,
     /// Calm idle-breathing envelope (`0.0..=1.0`).
     pub idle_mix: f32,
-    /// Continuous animation clock in seconds (wraps every `3600 s` to preserve `f32` precision).
+    /// Continuous per-session animation clock in seconds (reset when opening/switching visualizer).
     pub elapsed_secs: f32,
     /// Accumulated ring rotation angle in radians (`0..2π`).
     pub rotation_rad: f32,
@@ -158,6 +158,7 @@ impl VisualizerController {
         self.ballistics.reset();
         self.agc.reset();
         self.organic.reset();
+        self.elapsed_secs = 0.0;
         let _ = self.spectrum_slot.take();
         let max_rate_hz = if force_60fps { 60.0 } else { 40.0 };
         let _ = self.cmd_tx.send(WorkerCommand::SetActive {
