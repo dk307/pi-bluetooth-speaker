@@ -1894,15 +1894,6 @@ const MAX_SDP_CONTINUATION_PAGES: usize = 16;
 const MAX_SDP_ATTRIBUTE_BYTES: usize = 64 * 1024;
 const MAX_SDP_CONTINUATION_STATE_LEN: usize = 16;
 
-async fn query_avrcp_obex_l2cap_psm_on<S>(stream: &mut S) -> Result<Option<u16>, BipError>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    tokio::time::timeout(SDP_QUERY_TIMEOUT, query_avrcp_obex_l2cap_psm_inner(stream))
-        .await
-        .map_err(|e| BipError::sdp_lookup_with_source(format!("SDP exchange timed out: {e}"), e))?
-}
-
 async fn query_avrcp_obex_l2cap_psm_inner<S>(stream: &mut S) -> Result<Option<u16>, BipError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -2202,7 +2193,7 @@ fn extract_obex_l2cap_psm(mut add_lists: &[u8]) -> Result<Option<u16>, BipError>
 }
 
 #[cfg(any(test, feature = "test-util"))]
-/// Test-only seam exposing [`query_avrcp_obex_l2cap_psm_on`] to integration tests.
+/// Test-only seam exposing [`query_avrcp_obex_l2cap_psm_inner`] with the production timeout.
 ///
 /// # Errors
 /// Returns [`BipError`] when the SDP exchange fails, times out, or exceeds bounds.
@@ -2210,7 +2201,9 @@ pub async fn test_query_avrcp_obex_l2cap_psm_on<S>(stream: &mut S) -> Result<Opt
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    query_avrcp_obex_l2cap_psm_on(stream).await
+    tokio::time::timeout(SDP_QUERY_TIMEOUT, query_avrcp_obex_l2cap_psm_inner(stream))
+        .await
+        .map_err(|e| BipError::sdp_lookup_with_source(format!("SDP exchange timed out: {e}"), e))?
 }
 
 #[cfg(any(test, feature = "test-util"))]

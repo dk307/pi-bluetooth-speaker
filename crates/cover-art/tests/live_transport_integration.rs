@@ -17,7 +17,7 @@ use speaker_cover_art::{
 };
 
 fn read_request_head(stream: &mut TcpStream) -> String {
-    drop(stream.set_read_timeout(Some(Duration::from_secs(2))));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
     loop {
@@ -72,7 +72,7 @@ fn spawn_http_server(
                 recorded.lock().unwrap().push(head.clone());
                 let response = handler(&head);
                 if stream.write_all(&response).is_ok() {
-                    drop(stream.shutdown(std::net::Shutdown::Both));
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
                 }
             });
         }
