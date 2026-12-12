@@ -456,10 +456,11 @@ async fn handle_bluealsa_props_signal_forwards_only_established_active_pcm_volum
     let mut state = VolumeSyncState::new();
 
     let volume_msg = |path: &str, pct: u8| {
+        let level = percent_to_bluealsa_level(pct);
         props_signal(
             path,
             "org.bluealsa.PCM1",
-            HashMap::from([("Volume", Value::U8(percent_to_bluealsa_level(pct)))]),
+            HashMap::from([("Volume", Value::from(vec![level, level]))]),
         )
     };
     let recorded = || calls.lock().expect("fake amp lock").clone();
@@ -575,6 +576,20 @@ async fn handle_bluealsa_props_signal_forwards_only_established_active_pcm_volum
     assert_eq!(recorded(), vec![63, 80]);
     assert_eq!(state.last_pcm_vol(), Some(80));
 
+    // Scalar U8 Volume remains accepted as a compatibility representation.
+    let scalar_msg = props_signal(
+        A2DP,
+        "org.bluealsa.PCM1",
+        HashMap::from([("Volume", Value::U8(percent_to_bluealsa_level(70)))]),
+    );
+    assert!(
+        handle_bluealsa_props_signal(Some(Ok(scalar_msg)), &amp, &mut state)
+            .await
+            .is_ok()
+    );
+    assert_eq!(recorded(), vec![63, 80, 70]);
+    assert_eq!(state.last_pcm_vol(), Some(70));
+
     // SetLevel failure: the call is attempted but state is not recorded.
     fail.store(true, Ordering::SeqCst);
     assert!(
@@ -582,10 +597,10 @@ async fn handle_bluealsa_props_signal_forwards_only_established_active_pcm_volum
             .await
             .is_ok()
     );
-    assert_eq!(recorded(), vec![63, 80, 50]);
+    assert_eq!(recorded(), vec![63, 80, 70, 50]);
     assert_eq!(
         state.last_pcm_vol(),
-        Some(80),
+        Some(70),
         "failed forward must not record"
     );
     fail.store(false, Ordering::SeqCst);
@@ -607,7 +622,7 @@ async fn handle_bluealsa_props_signal_forwards_only_established_active_pcm_volum
     );
     assert_eq!(
         recorded(),
-        vec![63, 80, 50],
+        vec![63, 80, 70, 50],
         "non-active PCM must not forward"
     );
 }

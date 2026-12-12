@@ -672,12 +672,24 @@ fn mpd_local_decode_failure_is_gated_within_retry_window() {
     );
 
     // Even with valid bytes now available, the retry gate must suppress a
-    // re-decode inside the retry window.
+    // re-decode inside the retry window. Advance elapsed so we observe the
+    // monitor actually processing the new Player event before asserting
+    // `mpd_cover` remains `None`.
     mpd_mock.set_album_art("albums/bad.flac", Some(minimal_png_bytes()));
-    for _ in 0..3 {
-        mpd_mock.emit_event(MpdEvent::SubsystemChanged(MpdSubsystem::Player));
-        std::thread::sleep(Duration::from_millis(300));
-    }
+    mpd_mock.set_track(
+        Some(local_track("albums/bad.flac")),
+        Some(Duration::from_secs(6)),
+        Some(Duration::from_secs(200)),
+    );
+    mpd_mock.emit_event(MpdEvent::SubsystemChanged(MpdSubsystem::Player));
+    assert!(
+        wait_for_shared(&shared, |u| {
+            u.mpd_playback
+                .as_ref()
+                .is_some_and(|s| s.elapsed == Some(Duration::from_secs(6)))
+        }),
+        "monitor should process the player event within the retry window"
+    );
     assert!(
         shared
             .lock()

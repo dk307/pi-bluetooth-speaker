@@ -2038,6 +2038,7 @@ mod sdp_seam {
 pub(crate) use sdp_seam::SdpElement;
 
 #[cfg(feature = "test-util")]
+#[doc(inline)]
 pub use sdp_seam::SdpElement;
 
 fn read_sdp_element(input: &[u8]) -> Result<(SdpElement<'_>, &[u8]), BipError> {

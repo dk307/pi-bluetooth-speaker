@@ -41,10 +41,13 @@ struct FakeSources {
     fail_next_command: Arc<AtomicBool>,
     fail_reads: Arc<AtomicBool>,
     /// Counts property-read attempts (failing ones included), giving tests a
-    /// marker that the worker's signal-triggered refresh actually ran instead
-    /// of sleeping blindly. Only genuine worker reads are counted: the fake's
-    /// invalidating signals never invoke a getter (see the interface impl).
+    /// marker that the worker's refresh actually ran instead of sleeping
+    /// blindly. Only genuine worker reads are counted: the fake's invalidating
+    /// signals never invoke a getter (see the interface impl).
     read_attempts: Arc<AtomicUsize>,
+    /// Counts confirmed `ActiveSource` read failures returned by
+    /// `fail_read_if_armed`, distinct from `read_attempts` on other getters.
+    failed_reads: Arc<AtomicUsize>,
 }
 
 impl FakeSources {
@@ -76,6 +79,7 @@ impl FakeSources {
             fail_next_command: Arc::new(AtomicBool::new(false)),
             fail_reads: Arc::new(AtomicBool::new(false)),
             read_attempts: Arc::new(AtomicUsize::new(0)),
+            failed_reads: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -97,6 +101,7 @@ impl FakeSources {
 
     fn fail_read_if_armed(&self) -> Result<(), zbus::fdo::Error> {
         if self.fail_reads.load(Ordering::Relaxed) {
+            self.failed_reads.fetch_add(1, Ordering::Relaxed);
             Err(zbus::fdo::Error::Failed(
                 "injected property read failure".into(),
             ))
@@ -325,6 +330,7 @@ fn live_audio_sources_worker_publishes_commands_signals_and_errors() {
     let calls = Arc::clone(&fake.calls);
     let fail_reads = Arc::clone(&fake.fail_reads);
     let read_attempts = Arc::clone(&fake.read_attempts);
+    let failed_reads = Arc::clone(&fake.failed_reads);
     let _server = zbus::blocking::connection::Builder::address(address.as_str())
         .unwrap()
         .name("org.speaker.AudioManager")
@@ -358,10 +364,11 @@ fn live_audio_sources_worker_publishes_commands_signals_and_errors() {
     bad_running.store(false, Ordering::Relaxed);
     join_worker(bad_handle, "audio-sources");
 
-    // Phase 2: the real private bus. Property reads fail at first, so the
-    // initial snapshot is missed and nothing is published. Once reads recover,
-    // the periodic fallback poll (5 s interval, first tick immediate) must
-    // publish the initial snapshot without any command or signal.
+    // Phase 2: the real private bus. Initial property reads fail, so the worker
+    // rebuilds the proxy with backoff and publishes nothing; the fallback poll
+    // timer is only created after initial success. Once reads recover, the
+    // reconnect/initial-snapshot path must publish without any command or
+    // signal.
     fail_reads.store(true, Ordering::Relaxed);
     set_bus_env(&address);
     let shared = Arc::new(Mutex::new(BtSharedUpdate::default()));
@@ -369,7 +376,12 @@ fn live_audio_sources_worker_publishes_commands_signals_and_errors() {
     let commands = SourceCommandQueue::new();
     let handle = spawn_audio_sources_worker(&shared, &running, &commands, false);
 
-    std::thread::sleep(Duration::from_millis(400));
+    assert!(
+        poll_until(Duration::from_secs(3), || failed_reads
+            .load(Ordering::Relaxed)
+            >= 1),
+        "timed out waiting for initial failing ActiveSource read"
+    );
     assert!(current_snapshot(&shared).is_none());
     fail_reads.store(false, Ordering::Relaxed);
 
@@ -416,21 +428,22 @@ fn live_audio_sources_worker_publishes_commands_signals_and_errors() {
     // drops the worker cache entries so the refresh makes a genuine `Get`
     // that actually fails (see the `emits_changed_signal` note on the fake).
     fail_reads.store(true, Ordering::Relaxed);
-    let attempts_before_signal = read_attempts.load(Ordering::Relaxed);
-    // Poll on the fake's read-attempt marker instead of a fixed sleep: it
-    // fires as soon as the worker's signal-triggered refresh has attempted a
-    // genuine property read, so the stale assertion below cannot race a slow
-    // worker tick. The trigger is re-fired each probe because a signal
-    // emitted before the `PropertiesChanged` subscription is armed would
-    // otherwise be lost; re-firing is idempotent (the same active source is
-    // re-selected and re-announced) and every attempt keeps reads failing,
-    // so no publish can occur.
+    let failed_before_signal = failed_reads.load(Ordering::Relaxed);
+    // Poll on the fake's confirmed `ActiveSource` failure marker instead of a
+    // fixed sleep: it fires only after `fail_read_if_armed` actually fails an
+    // `ActiveSource` read during the signal-triggered refresh, so the stale
+    // assertion below cannot race a slow worker tick or clear the fault early.
+    // The trigger is re-fired each probe because a signal emitted before the
+    // `PropertiesChanged` subscription is armed would otherwise be lost;
+    // re-firing is idempotent (the same active source is re-selected and
+    // re-announced) and every attempt keeps reads failing, so no publish can
+    // occur.
     assert!(
         poll_until(Duration::from_secs(3), || {
             fake_proxy
                 .call::<_, _, ()>("SimulateExternalSelect", &(SOURCE_ID_MPD,))
                 .unwrap();
-            read_attempts.load(Ordering::Relaxed) > attempts_before_signal
+            failed_reads.load(Ordering::Relaxed) > failed_before_signal
         }),
         "timed out waiting for the worker to attempt the failing re-read"
     );
@@ -460,9 +473,15 @@ fn live_audio_sources_worker_publishes_commands_signals_and_errors() {
         .call::<_, _, ()>("SetFailNextCommand", &(true,))
         .unwrap();
     let calls_before_failure = calls.lock().unwrap().len();
+    let attempts_before_failure = read_attempts.load(Ordering::Relaxed);
     commands.push(SourceCommand::SelectSource(SOURCE_ID_MPD.into()));
     wait_for_call_count(&calls, calls_before_failure + 1);
-    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        poll_until(Duration::from_secs(3), || read_attempts
+            .load(Ordering::Relaxed)
+            >= attempts_before_failure + 3),
+        "timed out waiting for post-error snapshot refresh"
+    );
     let after_failure = current_snapshot(&shared).expect("snapshot remains published");
     assert_eq!(
         after_failure.active_source.as_deref(),
