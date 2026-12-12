@@ -56,6 +56,11 @@ pub use transport::{
     BodyCap, HttpFetch, HttpResponse, LiveTransport, MockTransport, STATIC_RADIO_BROWSER_MIRRORS,
     Transport, fetch_validated_image,
 };
+/// Mirror-discovery DNS seam, exposed only under `test-util` so integration
+/// tests can drive [`discover_mirrors_with_dns`] with a scripted fake.
+#[cfg(feature = "test-util")]
+#[doc(inline)]
+pub use transport::{MirrorDns, RealDns, ScriptedDns, discover_mirrors_with_dns};
 #[doc(inline)]
 pub use visual_verify::{VisualVerifyMetrics, VisualVerifyOutcome, verify_cover_match};
 

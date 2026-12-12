@@ -1,9 +1,13 @@
 //! Integration tests for `audio_manager::rate_watch` dynamic sample-rate switching.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use audio_manager::rate_watch::{
-    DspRouteRequest, LoopbackState, RateWatchController, apply_loopback_state, apply_route_request,
-    build_reconfigured_config_json, build_reconfigured_config_json_for, chunksize_for_rate,
-    reconcile_route_with_engine, reconcile_with_engine, run_with_rx,
+    DspRouteRequest, LoopbackPollOutcome, LoopbackState, LoopbackWaitOutcome, RateWatchController,
+    apply_loopback_state, apply_route_request, build_reconfigured_config_json,
+    build_reconfigured_config_json_for, chunksize_for_rate, loopback_state_from_values,
+    poll_loopback_step, reconcile_route_with_engine, reconcile_with_engine, run_with_rx,
 };
 use camilladsp_schema::config::{CaptureDevice, Configuration};
 use speaker_common::diag::ScopedTempDir;
@@ -422,4 +426,235 @@ async fn route_request_switches_capture_device_and_skips_starting_reconcile() {
     let mut bad_ctrl = RateWatchController::new();
     assert!(!apply_route_request(&mut bad_ctrl, &dsp, &bad_yaml_path, &req_rmpd, false).await);
     assert!(!apply_route_request(&mut bad_ctrl, &dsp, &bad_yaml_path, &req_rmpd, false).await);
+}
+
+type ScriptedReads = std::rc::Rc<RefCell<HashMap<u32, Option<LoopbackState>>>>;
+type SentStates = std::rc::Rc<RefCell<Vec<(u32, LoopbackState, bool)>>>;
+
+fn scripted_reads(initial: &[(u32, LoopbackState)]) -> ScriptedReads {
+    std::rc::Rc::new(RefCell::new(
+        initial
+            .iter()
+            .map(|(sub, state)| (*sub, Some(*state)))
+            .collect(),
+    ))
+}
+
+#[test]
+fn poll_loopback_step_sends_initial_and_changed_states_only() {
+    let state0 = LoopbackState {
+        active: true,
+        rate_hz: 44_100,
+    };
+    let state1 = LoopbackState {
+        active: false,
+        rate_hz: 48_000,
+    };
+    let reads = scripted_reads(&[(0, state0), (1, state1)]);
+    let sent: SentStates = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let mut prev: HashMap<u32, LoopbackState> = HashMap::new();
+    let reads_by_sub = std::rc::Rc::clone(&reads);
+    let mut read_state = move |sub: u32| reads_by_sub.borrow().get(&sub).copied().flatten();
+    let sent_by_send = std::rc::Rc::clone(&sent);
+    let mut send = move |sub: u32, state: LoopbackState, from_event: bool| {
+        sent_by_send.borrow_mut().push((sub, state, from_event));
+        true
+    };
+    let mut wait = || LoopbackWaitOutcome::Timeout;
+
+    // First poll: both subdevices are new, so both are forwarded.
+    let outcome = poll_loopback_step(
+        &[0, 1],
+        &mut prev,
+        false,
+        &mut read_state,
+        &mut send,
+        &mut wait,
+    );
+    assert_eq!(outcome, LoopbackPollOutcome::Continue(false));
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[(0, state0, false), (1, state1, false)]
+    );
+    assert_eq!(prev.get(&0), Some(&state0));
+    assert_eq!(prev.get(&1), Some(&state1));
+
+    // Unchanged states are not resent on a timeout poll.
+    sent.borrow_mut().clear();
+    let outcome = poll_loopback_step(
+        &[0, 1],
+        &mut prev,
+        false,
+        &mut read_state,
+        &mut send,
+        &mut wait,
+    );
+    assert_eq!(outcome, LoopbackPollOutcome::Continue(false));
+    assert!(sent.borrow().is_empty());
+
+    // Only the changed subdevice is resent.
+    let changed0 = LoopbackState {
+        active: true,
+        rate_hz: 48_000,
+    };
+    reads.borrow_mut().insert(0, Some(changed0));
+    let outcome = poll_loopback_step(
+        &[0, 1],
+        &mut prev,
+        false,
+        &mut read_state,
+        &mut send,
+        &mut wait,
+    );
+    assert_eq!(outcome, LoopbackPollOutcome::Continue(false));
+    assert_eq!(sent.borrow().as_slice(), &[(0, changed0, false)]);
+    assert_eq!(prev.get(&0), Some(&changed0));
+}
+
+#[test]
+fn poll_loopback_step_forces_resend_on_event_and_skips_unreadable_subdevices() {
+    let state0 = LoopbackState {
+        active: true,
+        rate_hz: 44_100,
+    };
+    let state1 = LoopbackState {
+        active: true,
+        rate_hz: 96_000,
+    };
+    let reads = scripted_reads(&[(0, state0)]);
+    reads.borrow_mut().insert(1, None);
+    let sent: SentStates = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let mut prev: HashMap<u32, LoopbackState> = HashMap::from([(0, state0), (1, state1)]);
+    let reads_by_sub = std::rc::Rc::clone(&reads);
+    let mut read_state = move |sub: u32| reads_by_sub.borrow().get(&sub).copied().flatten();
+    let sent_by_send = std::rc::Rc::clone(&sent);
+    let mut send = move |sub: u32, state: LoopbackState, from_event: bool| {
+        sent_by_send.borrow_mut().push((sub, state, from_event));
+        true
+    };
+    let mut wait = || LoopbackWaitOutcome::Event;
+
+    // from_event forces a resend of the unchanged readable subdevice, while
+    // the unreadable subdevice is skipped without touching its cached state.
+    let outcome = poll_loopback_step(
+        &[0, 1],
+        &mut prev,
+        true,
+        &mut read_state,
+        &mut send,
+        &mut wait,
+    );
+    assert_eq!(outcome, LoopbackPollOutcome::Continue(true));
+    assert_eq!(sent.borrow().as_slice(), &[(0, state0, true)]);
+    assert_eq!(prev.get(&1), Some(&state1));
+}
+
+#[test]
+fn poll_loopback_step_stops_on_send_failure_without_caching_state() {
+    let state0 = LoopbackState {
+        active: true,
+        rate_hz: 44_100,
+    };
+    let reads = scripted_reads(&[(0, state0)]);
+    let mut prev: HashMap<u32, LoopbackState> = HashMap::new();
+    let reads_by_sub = std::rc::Rc::clone(&reads);
+    let mut read_state = move |sub: u32| reads_by_sub.borrow().get(&sub).copied().flatten();
+    let mut send = |_sub: u32, _state: LoopbackState, _from_event: bool| false;
+    let mut wait_calls = 0_u32;
+    let mut wait = || {
+        wait_calls += 1;
+        LoopbackWaitOutcome::Timeout
+    };
+
+    let outcome = poll_loopback_step(
+        &[0],
+        &mut prev,
+        false,
+        &mut read_state,
+        &mut send,
+        &mut wait,
+    );
+    assert_eq!(outcome, LoopbackPollOutcome::Stop);
+    assert!(
+        prev.is_empty(),
+        "a state whose send failed must not be cached as previous"
+    );
+    assert_eq!(wait_calls, 0, "send failure stops before waiting");
+}
+
+#[test]
+fn poll_loopback_step_stops_when_wait_fails_after_sending() {
+    let state0 = LoopbackState {
+        active: false,
+        rate_hz: 48_000,
+    };
+    let reads = scripted_reads(&[(0, state0)]);
+    let sent: SentStates = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let mut prev: HashMap<u32, LoopbackState> = HashMap::new();
+    let reads_by_sub = std::rc::Rc::clone(&reads);
+    let mut read_state = move |sub: u32| reads_by_sub.borrow().get(&sub).copied().flatten();
+    let sent_by_send = std::rc::Rc::clone(&sent);
+    let mut send = move |sub: u32, state: LoopbackState, from_event: bool| {
+        sent_by_send.borrow_mut().push((sub, state, from_event));
+        true
+    };
+    let mut wait = || LoopbackWaitOutcome::Failed;
+
+    let outcome = poll_loopback_step(
+        &[0],
+        &mut prev,
+        false,
+        &mut read_state,
+        &mut send,
+        &mut wait,
+    );
+    assert_eq!(outcome, LoopbackPollOutcome::Stop);
+    assert_eq!(sent.borrow().as_slice(), &[(0, state0, false)]);
+    assert_eq!(prev.get(&0), Some(&state0));
+}
+
+#[test]
+fn loopback_state_from_values_defaults_missing_and_out_of_range_readings() {
+    assert_eq!(
+        loopback_state_from_values(Some(true), Some(44_100)),
+        LoopbackState {
+            active: true,
+            rate_hz: 44_100
+        }
+    );
+    assert_eq!(
+        loopback_state_from_values(Some(false), Some(0)),
+        LoopbackState {
+            active: false,
+            rate_hz: 0
+        }
+    );
+    assert_eq!(
+        loopback_state_from_values(None, None),
+        LoopbackState {
+            active: false,
+            rate_hz: 0
+        }
+    );
+    assert_eq!(
+        loopback_state_from_values(Some(true), Some(-44_100)),
+        LoopbackState {
+            active: true,
+            rate_hz: 0
+        }
+    );
+    assert_eq!(
+        loopback_state_from_values(Some(true), Some(i32::MAX)),
+        LoopbackState {
+            active: true,
+            rate_hz: 2_147_483_647
+        }
+    );
+    assert_eq!(
+        loopback_state_from_values(None, Some(192_000)),
+        LoopbackState {
+            active: false,
+            rate_hz: 192_000
+        }
+    );
 }

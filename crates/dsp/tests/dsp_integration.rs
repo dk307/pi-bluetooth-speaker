@@ -1,5 +1,6 @@
 //! Integration and hardware driver tests for `CamillaDSP` engine.
 
+use camilladsp_schema::protocol::StopReason as SchemaStopReason;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -119,6 +120,40 @@ fn stop_reason_predicates_and_display() {
         StopReason::parse_reason("CaptureError"),
         StopReason::CaptureError
     );
+}
+
+#[test]
+fn stop_reason_from_wire_variants() {
+    // The schema protocol enum is the wire representation; every variant must
+    // map to the domain enum without losing the vendor-specific message.
+    let cases = [
+        (SchemaStopReason::None, StopReason::None),
+        (SchemaStopReason::Done, StopReason::Done),
+        (
+            SchemaStopReason::CaptureError("capture failed".into()),
+            StopReason::CaptureError,
+        ),
+        (
+            SchemaStopReason::PlaybackError("playback failed".into()),
+            StopReason::PlaybackError,
+        ),
+        (
+            SchemaStopReason::CaptureFormatChange(48_000),
+            StopReason::CaptureFormatChange,
+        ),
+        (
+            SchemaStopReason::PlaybackFormatChange(96_000),
+            StopReason::PlaybackFormatChange,
+        ),
+        (
+            SchemaStopReason::UnknownError("vendor reason".into()),
+            StopReason::Unknown("vendor reason".into()),
+        ),
+    ];
+
+    for (wire, expected) in cases {
+        assert_eq!(StopReason::from(wire), expected);
+    }
 }
 
 #[test]

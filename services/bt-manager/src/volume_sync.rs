@@ -725,146 +725,213 @@ async fn subscribe_streams_once(
     ))
 }
 
-/// Handles one `org.speaker.AudioSources1` `PropertiesChanged` signal.
-///
-/// # Errors
-/// Returns `Err(())` when the signal stream closed or yielded a bus error so the
-/// caller reconnects.
-#[expect(
-    clippy::result_unit_err,
-    reason = "internal reconnect signal for volume_sync loop"
-)]
-pub async fn handle_sources_signal(
-    signal: Option<Result<zbus::Message, zbus::Error>>,
-    amp: &Proxy<'_>,
-    bt: &BluetoothDevice,
-    state: &mut VolumeSyncState,
-) -> Result<(), ()> {
-    let Some(Ok(signal)) = signal else {
-        tracing::warn!("audio-sources signal stream closed; reconnecting");
-        return Err(());
-    };
-    let body = signal.body();
-    let Ok((interface, props, _invalidated)) =
-        body.deserialize::<(Box<str>, HashMap<String, Value<'_>>, Vec<String>)>()
-    else {
-        return Ok(());
-    };
-    if let Some(bt_active) = parse_active_source_changed(&interface, &props) {
-        if state.set_audio_source_active(bt_active, Instant::now()) {
-            tracing::info!("Appliance switched to Bluetooth; reconciling amp -> phone");
-            reconcile_reverse(amp, bt, state).await;
-        } else {
-            tracing::debug!(bt_active, "Appliance ActiveSource updated for volume sync");
-        }
-    }
-    Ok(())
-}
+/// Signal-handler seam shared by the volume-sync loop and the integration
+/// tests.
+mod signal_seam {
+    use std::collections::HashMap;
+    use std::time::Instant;
 
-/// Handles one `BlueALSA` `PropertiesChanged` signal: parses the PCM volume and
-/// forwards it to audio-manager when not deduplicated. Returns `Err(())` when
-/// the caller must reconnect (stream error/closed).
-async fn handle_bluealsa_props_signal(
-    signal: Option<Result<zbus::Message, zbus::Error>>,
-    amp: &Proxy<'_>,
-    state: &mut VolumeSyncState,
-) -> Result<(), ()> {
-    let Some(Ok(signal)) = signal else {
-        tracing::warn!("BlueALSA volume signal stream closed; reconnecting");
-        return Err(());
+    use speaker_bluetooth::BluetoothDevice;
+    use zbus::Proxy;
+    use zbus::zvariant::Value;
+
+    use super::{
+        VolumeSyncState, apply_pcm_volume, is_audio_manager_amp_signal, is_bluealsa_volume_signal,
+        parse_active_source_changed, push_level, push_muted, reconcile_reverse,
+        volume_bytes_from_value,
     };
-    let path = signal.header().path().map(std::string::ToString::to_string);
-    let body = signal.body();
-    let Ok((interface, props, _invalidated)) =
-        body.deserialize::<(Box<str>, HashMap<String, Value<'_>>, Vec<String>)>()
-    else {
-        return Ok(());
-    };
-    if !is_bluealsa_volume_signal(
-        path.as_deref(),
-        &interface,
-        props.keys().map(String::as_str),
-    ) {
-        return Ok(());
+
+    /// Handles one `org.speaker.AudioSources1` `PropertiesChanged` signal.
+    ///
+    /// # Errors
+    /// Returns `Err(())` when the signal stream closed or yielded a bus error so the
+    /// caller reconnects.
+    #[cfg_attr(
+        feature = "test-util",
+        expect(
+            clippy::result_unit_err,
+            reason = "internal reconnect signal for volume_sync loop"
+        )
+    )]
+    #[cfg_attr(
+        not(feature = "test-util"),
+        allow(
+            clippy::result_unit_err,
+            reason = "internal reconnect signal for volume_sync loop"
+        )
+    )]
+    pub async fn handle_sources_signal(
+        signal: Option<Result<zbus::Message, zbus::Error>>,
+        amp: &Proxy<'_>,
+        bt: &BluetoothDevice,
+        state: &mut VolumeSyncState,
+    ) -> Result<(), ()> {
+        let Some(Ok(signal)) = signal else {
+            tracing::warn!("audio-sources signal stream closed; reconnecting");
+            return Err(());
+        };
+        let body = signal.body();
+        let Ok((interface, props, _invalidated)) =
+            body.deserialize::<(Box<str>, HashMap<String, Value<'_>>, Vec<String>)>()
+        else {
+            return Ok(());
+        };
+        if let Some(bt_active) = parse_active_source_changed(&interface, &props) {
+            if state.set_audio_source_active(bt_active, Instant::now()) {
+                tracing::info!("Appliance switched to Bluetooth; reconciling amp -> phone");
+                reconcile_reverse(amp, bt, state).await;
+            } else {
+                tracing::debug!(bt_active, "Appliance ActiveSource updated for volume sync");
+            }
+        }
+        Ok(())
     }
-    // Fresh-PCM gating: a PCM that appears mid-session can emit its
-    // default-volume `PropertiesChanged` before the `InterfacesAdded`
-    // handler arms suppression. Reject volumes from untracked paths so a
-    // default can never reach audio-manager ahead of the settle window.
-    if let Some(pcm_path) = &path {
-        if !state.is_pcm_known(pcm_path) {
+
+    /// Handles one `BlueALSA` `PropertiesChanged` signal: parses the PCM volume and
+    /// forwards it to audio-manager when not deduplicated.
+    ///
+    /// # Errors
+    /// Returns `Err(())` when the caller must reconnect (stream error/closed).
+    #[cfg_attr(
+        feature = "test-util",
+        expect(
+            clippy::result_unit_err,
+            reason = "internal reconnect signal for volume_sync loop"
+        )
+    )]
+    #[cfg_attr(
+        not(feature = "test-util"),
+        allow(
+            clippy::result_unit_err,
+            reason = "internal reconnect signal for volume_sync loop"
+        )
+    )]
+    pub async fn handle_bluealsa_props_signal(
+        signal: Option<Result<zbus::Message, zbus::Error>>,
+        amp: &Proxy<'_>,
+        state: &mut VolumeSyncState,
+    ) -> Result<(), ()> {
+        let Some(Ok(signal)) = signal else {
+            tracing::warn!("BlueALSA volume signal stream closed; reconnecting");
+            return Err(());
+        };
+        let path = signal.header().path().map(std::string::ToString::to_string);
+        let body = signal.body();
+        let Ok((interface, props, _invalidated)) =
+            body.deserialize::<(Box<str>, HashMap<String, Value<'_>>, Vec<String>)>()
+        else {
+            return Ok(());
+        };
+        if !is_bluealsa_volume_signal(
+            path.as_deref(),
+            &interface,
+            props.keys().map(String::as_str),
+        ) {
+            return Ok(());
+        }
+        // Fresh-PCM gating: a PCM that appears mid-session can emit its
+        // default-volume `PropertiesChanged` before the `InterfacesAdded`
+        // handler arms suppression. Reject volumes from untracked paths so a
+        // default can never reach audio-manager ahead of the settle window.
+        if let Some(pcm_path) = &path {
+            if !state.is_pcm_known(pcm_path) {
+                tracing::debug!(
+                    pcm = %pcm_path,
+                    "Volume sync skipped: PCM not yet established (no InterfacesAdded)"
+                );
+                return Ok(());
+            }
+            if !state.is_active_pcm_path(pcm_path) {
+                tracing::debug!(
+                    pcm = %pcm_path,
+                    active = ?state.active_device(),
+                    "Volume sync skipped: PCM belongs to non-active device"
+                );
+                return Ok(());
+            }
+        }
+        let Some(pcm_vol) = props
+            .get("Volume")
+            .and_then(volume_bytes_from_value)
+            .as_deref()
+            .and_then(|bytes| speaker_bluetooth::format_volume_bytes(bytes, None).2)
+        else {
+            tracing::debug!("Volume property present but unparseable");
+            return Ok(());
+        };
+        if !state.should_forward_pcm(pcm_vol, Instant::now()) {
             tracing::debug!(
-                pcm = %pcm_path,
-                "Volume sync skipped: PCM not yet established (no InterfacesAdded)"
+                pcm_volume = pcm_vol,
+                "Volume sync skipped: unchanged or fresh-connect settle"
             );
             return Ok(());
         }
-        if !state.is_active_pcm_path(pcm_path) {
-            tracing::debug!(
-                pcm = %pcm_path,
-                active = ?state.active_device(),
-                "Volume sync skipped: PCM belongs to non-active device"
-            );
+        if let Err(e) = apply_pcm_volume(amp, state, pcm_vol).await {
+            tracing::debug!(error = %e, "Volume sync failed");
+        }
+        Ok(())
+    }
+
+    /// Handles one audio-manager `PropertiesChanged` signal: echoes are skipped,
+    /// speaker-side level/mute changes are pushed to the phone.
+    ///
+    /// # Errors
+    /// Returns `Err(())` when the caller must reconnect.
+    #[cfg_attr(
+        feature = "test-util",
+        expect(
+            clippy::result_unit_err,
+            reason = "internal reconnect signal for volume_sync loop"
+        )
+    )]
+    #[cfg_attr(
+        not(feature = "test-util"),
+        allow(
+            clippy::result_unit_err,
+            reason = "internal reconnect signal for volume_sync loop"
+        )
+    )]
+    pub async fn handle_amp_signal(
+        signal: Option<Result<zbus::Message, zbus::Error>>,
+        bt: &BluetoothDevice,
+        state: &mut VolumeSyncState,
+    ) -> Result<(), ()> {
+        let Some(Ok(signal)) = signal else {
+            tracing::warn!("audio-manager signal stream closed; reconnecting");
+            return Err(());
+        };
+        let body = signal.body();
+        let Ok((interface, props, _invalidated)) =
+            body.deserialize::<(Box<str>, HashMap<String, Value<'_>>, Vec<String>)>()
+        else {
+            return Ok(());
+        };
+        if !is_audio_manager_amp_signal(&interface, props.keys().map(String::as_str)) {
             return Ok(());
         }
+        if let Some(level) = props.get("Level").and_then(|v| v.try_into().ok()) {
+            if state.take_echo(level) {
+                tracing::debug!(level, "Volume sync echo skipped");
+            } else if state.should_push_level(level) {
+                push_level(bt, state, level).await;
+            }
+        }
+        if let Some(muted) = props.get("Muted").and_then(|v| v.try_into().ok())
+            && state.should_push_muted(muted)
+        {
+            push_muted(bt, state, muted).await;
+        }
+        Ok(())
     }
-    let Some(pcm_vol) = props
-        .get("Volume")
-        .and_then(volume_bytes_from_value)
-        .as_deref()
-        .and_then(|bytes| speaker_bluetooth::format_volume_bytes(bytes, None).2)
-    else {
-        tracing::debug!("Volume property present but unparseable");
-        return Ok(());
-    };
-    if !state.should_forward_pcm(pcm_vol, Instant::now()) {
-        tracing::debug!(
-            pcm_volume = pcm_vol,
-            "Volume sync skipped: unchanged or fresh-connect settle"
-        );
-        return Ok(());
-    }
-    if let Err(e) = apply_pcm_volume(amp, state, pcm_vol).await {
-        tracing::debug!(error = %e, "Volume sync failed");
-    }
-    Ok(())
 }
 
-/// Handles one audio-manager `PropertiesChanged` signal: echoes are skipped,
-/// speaker-side level/mute changes are pushed to the phone. Returns
-/// `Err(())` when the caller must reconnect.
-async fn handle_amp_signal(
-    signal: Option<Result<zbus::Message, zbus::Error>>,
-    bt: &BluetoothDevice,
-    state: &mut VolumeSyncState,
-) -> Result<(), ()> {
-    let Some(Ok(signal)) = signal else {
-        tracing::warn!("audio-manager signal stream closed; reconnecting");
-        return Err(());
-    };
-    let body = signal.body();
-    let Ok((interface, props, _invalidated)) =
-        body.deserialize::<(Box<str>, HashMap<String, Value<'_>>, Vec<String>)>()
-    else {
-        return Ok(());
-    };
-    if !is_audio_manager_amp_signal(&interface, props.keys().map(String::as_str)) {
-        return Ok(());
-    }
-    if let Some(level) = props.get("Level").and_then(|v| v.try_into().ok()) {
-        if state.take_echo(level) {
-            tracing::debug!(level, "Volume sync echo skipped");
-        } else if state.should_push_level(level) {
-            push_level(bt, state, level).await;
-        }
-    }
-    if let Some(muted) = props.get("Muted").and_then(|v| v.try_into().ok())
-        && state.should_push_muted(muted)
-    {
-        push_muted(bt, state, muted).await;
-    }
-    Ok(())
-}
+#[cfg(not(feature = "test-util"))]
+pub(crate) use signal_seam::{
+    handle_amp_signal, handle_bluealsa_props_signal, handle_sources_signal,
+};
+
+#[cfg(feature = "test-util")]
+pub use signal_seam::{handle_amp_signal, handle_bluealsa_props_signal, handle_sources_signal};
 
 /// Handles one `BlueALSA` `InterfacesAdded` signal: a fresh A2DP PCM arms the
 /// fresh-connect settle window and reconciles the amp level. Returns

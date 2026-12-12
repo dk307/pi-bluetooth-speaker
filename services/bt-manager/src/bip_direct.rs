@@ -1894,15 +1894,6 @@ const MAX_SDP_CONTINUATION_PAGES: usize = 16;
 const MAX_SDP_ATTRIBUTE_BYTES: usize = 64 * 1024;
 const MAX_SDP_CONTINUATION_STATE_LEN: usize = 16;
 
-async fn query_avrcp_obex_l2cap_psm_on<S>(stream: &mut S) -> Result<Option<u16>, BipError>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    tokio::time::timeout(SDP_QUERY_TIMEOUT, query_avrcp_obex_l2cap_psm_inner(stream))
-        .await
-        .map_err(|e| BipError::sdp_lookup_with_source(format!("SDP exchange timed out: {e}"), e))?
-}
-
 async fn query_avrcp_obex_l2cap_psm_inner<S>(stream: &mut S) -> Result<Option<u16>, BipError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -2027,13 +2018,27 @@ fn parse_sdp_service_search_attr_rsp_params(params: &[u8]) -> Result<(&[u8], &[u
     Ok((attr_bytes, &cont_bytes[..usize::from(cont_len)]))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum SdpElement<'a> {
-    Uint(u64),
-    Uuid16(u16),
-    Sequence(&'a [u8]),
-    Other,
+/// SDP Data Element parsed from a byte slice.
+mod sdp_seam {
+    /// SDP Data Element parsed from a byte slice.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum SdpElement<'a> {
+        /// Unsigned integer of the element's own size.
+        Uint(u64),
+        /// 16-bit Bluetooth UUID.
+        Uuid16(u16),
+        /// Nested data-element sequence (the raw bytes, already length-stripped).
+        Sequence(&'a [u8]),
+        /// Element type this parser does not model.
+        Other,
+    }
 }
+
+#[cfg(not(feature = "test-util"))]
+pub(crate) use sdp_seam::SdpElement;
+
+#[cfg(feature = "test-util")]
+pub use sdp_seam::SdpElement;
 
 fn read_sdp_element(input: &[u8]) -> Result<(SdpElement<'_>, &[u8]), BipError> {
     let (&desc, after_desc) = input
@@ -2097,6 +2102,15 @@ fn read_sdp_element(input: &[u8]) -> Result<(SdpElement<'_>, &[u8]), BipError> {
     };
 
     Ok((elem, rest))
+}
+
+#[cfg(feature = "test-util")]
+/// Test-only seam exposing [`read_sdp_element`] to integration tests.
+///
+/// # Errors
+/// Returns [`BipError`] when the bytes are truncated or malformed.
+pub fn test_read_sdp_element(input: &[u8]) -> Result<(SdpElement<'_>, &[u8]), BipError> {
+    read_sdp_element(input)
 }
 
 fn parse_avrcp_obex_l2cap_psm_from_attr_lists(
@@ -2179,7 +2193,7 @@ fn extract_obex_l2cap_psm(mut add_lists: &[u8]) -> Result<Option<u16>, BipError>
 }
 
 #[cfg(any(test, feature = "test-util"))]
-/// Test-only seam exposing [`query_avrcp_obex_l2cap_psm_on`] to integration tests.
+/// Test-only seam exposing [`query_avrcp_obex_l2cap_psm_inner`] with the production timeout.
 ///
 /// # Errors
 /// Returns [`BipError`] when the SDP exchange fails, times out, or exceeds bounds.
@@ -2187,7 +2201,9 @@ pub async fn test_query_avrcp_obex_l2cap_psm_on<S>(stream: &mut S) -> Result<Opt
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    query_avrcp_obex_l2cap_psm_on(stream).await
+    tokio::time::timeout(SDP_QUERY_TIMEOUT, query_avrcp_obex_l2cap_psm_inner(stream))
+        .await
+        .map_err(|e| BipError::sdp_lookup_with_source(format!("SDP exchange timed out: {e}"), e))?
 }
 
 #[cfg(any(test, feature = "test-util"))]

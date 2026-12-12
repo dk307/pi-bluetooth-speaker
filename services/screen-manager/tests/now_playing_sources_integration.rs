@@ -2,14 +2,17 @@
 //! Integration tests for source-agnostic Now Playing abstraction, MPD
 //! capabilities (seek, repeat, random, album art), and `AudioSources1` switching.
 
+mod common;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use common::poll_until;
 use screen_manager::daemon::{BtSharedUpdate, apply_shared_bt_state};
 use screen_manager::ui::sources_worker::{
-    join_worker, spawn_audio_sources_worker, spawn_mpd_monitor_with_device,
-    spawn_mpd_monitor_with_resolver,
+    join_worker, spawn_audio_sources_worker, spawn_mpd_monitor_with_cache,
+    spawn_mpd_monitor_with_device, spawn_mpd_monitor_with_resolver,
 };
 use screen_manager::ui::{
     AppShell, AudioSourceEntry, AudioSourcesState, Framebuffer, MainWindow, MediaSourceKind,
@@ -17,9 +20,11 @@ use screen_manager::ui::{
     SourceCommand, SourceCommandQueue,
 };
 use speaker_bluetooth::{BtPlaybackState, TransportCommand, TransportCommandQueue};
+use speaker_common::diag::ScopedTempDir;
 use speaker_mpd::{
     ArtSource, MpdDevice, MpdEvent, MpdMockCommand, MpdPlaybackState, MpdSubsystem, MpdTrack,
-    StationManifest, StreamArtResolver, StreamArtResult,
+    StationCache, StationIdentity, StationManifest, StationNameSource, StreamArtResolver,
+    StreamArtResult,
 };
 
 fn make_shell() -> (AppShell, Framebuffer) {
@@ -393,6 +398,398 @@ fn mpd_stream_reconciles_station_name_icy_title_probed_codec_and_cover_changes()
     running.store(false, Ordering::Relaxed);
     join_worker(src_handle, "audio-sources");
     join_worker(mpd_handle, "mpd-monitor");
+}
+
+fn wait_for_shared(
+    shared: &Arc<Mutex<BtSharedUpdate>>,
+    pred: impl Fn(&BtSharedUpdate) -> bool,
+) -> bool {
+    poll_until(Duration::from_secs(5), || {
+        pred(
+            &shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    })
+}
+
+fn cover_inner_is_some(update: &BtSharedUpdate) -> bool {
+    update.mpd_cover.as_ref().is_some_and(Option::is_some)
+}
+
+fn stream_track(file: &str, station_name: Option<&str>) -> MpdTrack {
+    MpdTrack {
+        file: file.into(),
+        title: Some("Some Song".into()),
+        artist: Some("Some Artist".into()),
+        album: None,
+        station_name: station_name.map(Box::from),
+        duration: None,
+    }
+}
+
+fn local_track(file: &str) -> MpdTrack {
+    MpdTrack {
+        file: file.into(),
+        title: Some("Local Song".into()),
+        artist: Some("Local Artist".into()),
+        album: Some("Local Album".into()),
+        station_name: None,
+        duration: Some(Duration::from_secs(200)),
+    }
+}
+
+fn memory_cache() -> Arc<StationCache> {
+    Arc::new(StationCache::in_memory(
+        std::num::NonZeroUsize::new(16).expect("non-zero capacity"),
+    ))
+}
+
+/// Disk-backed cache: the in-memory cache is name-only by design (art blobs
+/// live on disk), so byte round-trips need a real directory. The returned
+/// [`ScopedTempDir`] keeps that directory alive for as long as the cache is
+/// usable and removes it on drop.
+fn disk_cache(tag: &str) -> (Arc<StationCache>, ScopedTempDir) {
+    let dir = ScopedTempDir::try_new(&format!("speaker-{tag}-cache"))
+        .expect("create disk station cache directory");
+    let cache = Arc::new(StationCache::at(dir.path()).expect("create disk station cache"));
+    (cache, dir)
+}
+
+#[test]
+fn mpd_stream_radiobrowser_art_is_cached_trimmed_and_published() {
+    let shared = Arc::new(Mutex::new(BtSharedUpdate::default()));
+    let running = Arc::new(AtomicBool::new(true));
+    let mpd_cmds = MpdCommandQueue::new();
+    let url = "https://ice1.example.com/groovesalad-stream";
+    let png = minimal_png_bytes();
+
+    let (mpd_dev, mpd_mock) = MpdDevice::new_mocked();
+    let (resolver, art_mock) = StreamArtResolver::new_mocked(StationManifest::default());
+    art_mock.set_stream_probe(
+        url,
+        StreamArtResult {
+            image_bytes: Some(png.clone()),
+            probed_codec: Some("AAC"),
+            source: ArtSource::RadioBrowser,
+            ..StreamArtResult::default()
+        },
+    );
+    mpd_mock.set_state(MpdPlaybackState::Playing);
+    mpd_mock.set_track(
+        Some(stream_track(url, Some("  SomaFM Groove Salad  "))),
+        Some(Duration::from_secs(5)),
+        None,
+    );
+
+    let (cache, _cache_dir) = disk_cache("art-radiobrowser");
+    let handle = spawn_mpd_monitor_with_cache(
+        &shared,
+        &running,
+        &mpd_cmds,
+        mpd_dev,
+        resolver,
+        Arc::clone(&cache),
+    )
+    .expect("spawn mpd monitor");
+
+    assert!(
+        wait_for_shared(&shared, cover_inner_is_some),
+        "Radio-Browser stream art should be decoded and published"
+    );
+    let cached = cache
+        .get(url)
+        .expect("worker must persist the Radio-Browser identity");
+    assert_eq!(cached.display_name.as_ref(), "SomaFM Groove Salad");
+    assert_eq!(cached.image_bytes.as_ref(), Some(&png));
+    assert!(matches!(
+        cached.name_source,
+        StationNameSource::RadioBrowser
+    ));
+    assert_eq!(
+        shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mpd_probed_codec,
+        Some(Some("AAC"))
+    );
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "mpd-monitor");
+}
+
+#[test]
+fn mpd_stream_blank_station_name_skips_identity_cache_put() {
+    let shared = Arc::new(Mutex::new(BtSharedUpdate::default()));
+    let running = Arc::new(AtomicBool::new(true));
+    let mpd_cmds = MpdCommandQueue::new();
+    let url = "https://ice2.example.com/blank-stream";
+
+    let (mpd_dev, mpd_mock) = MpdDevice::new_mocked();
+    let (resolver, art_mock) = StreamArtResolver::new_mocked(StationManifest::default());
+    art_mock.set_stream_probe(
+        url,
+        StreamArtResult {
+            image_bytes: Some(minimal_png_bytes()),
+            probed_codec: Some("MP3"),
+            source: ArtSource::RadioBrowser,
+            ..StreamArtResult::default()
+        },
+    );
+    mpd_mock.set_state(MpdPlaybackState::Playing);
+    mpd_mock.set_track(
+        Some(stream_track(url, Some("   "))),
+        Some(Duration::from_secs(5)),
+        None,
+    );
+
+    let cache = memory_cache();
+    let handle = spawn_mpd_monitor_with_cache(
+        &shared,
+        &running,
+        &mpd_cmds,
+        mpd_dev,
+        resolver,
+        Arc::clone(&cache),
+    )
+    .expect("spawn mpd monitor");
+
+    assert!(
+        wait_for_shared(&shared, cover_inner_is_some),
+        "art must still publish when no station identity can be cached"
+    );
+    assert!(
+        cache.get(url).is_none(),
+        "blank station name must not produce a cache entry"
+    );
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "mpd-monitor");
+}
+
+#[test]
+fn mpd_stream_art_falls_back_to_cached_bytes_when_probe_has_none() {
+    let shared = Arc::new(Mutex::new(BtSharedUpdate::default()));
+    let running = Arc::new(AtomicBool::new(true));
+    let mpd_cmds = MpdCommandQueue::new();
+    let url = "https://ice3.example.com/cached-stream";
+    let png = minimal_png_bytes();
+
+    let (mpd_dev, mpd_mock) = MpdDevice::new_mocked();
+    let (resolver, art_mock) = StreamArtResolver::new_mocked(StationManifest::default());
+    art_mock.set_stream_probe(
+        url,
+        StreamArtResult {
+            image_bytes: None,
+            probed_codec: Some("MP3"),
+            source: ArtSource::None,
+            ..StreamArtResult::default()
+        },
+    );
+    mpd_mock.set_state(MpdPlaybackState::Playing);
+    mpd_mock.set_track(
+        Some(stream_track(url, None)),
+        Some(Duration::from_secs(5)),
+        None,
+    );
+
+    let (cache, _cache_dir) = disk_cache("art-fallback");
+    cache
+        .put(
+            url,
+            StationIdentity {
+                display_name: "Cached FM".into(),
+                image_bytes: Some(png),
+                name_source: StationNameSource::RadioBrowser,
+            },
+        )
+        .expect("seed station cache");
+    let handle = spawn_mpd_monitor_with_cache(
+        &shared,
+        &running,
+        &mpd_cmds,
+        mpd_dev,
+        resolver,
+        Arc::clone(&cache),
+    )
+    .expect("spawn mpd monitor");
+
+    assert!(
+        wait_for_shared(&shared, cover_inner_is_some),
+        "cached bytes must be decoded and published when the probe returns none"
+    );
+    assert_eq!(
+        shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mpd_probed_codec,
+        Some(Some("MP3"))
+    );
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "mpd-monitor");
+}
+
+#[test]
+fn mpd_local_decode_failure_is_gated_within_retry_window() {
+    let shared = Arc::new(Mutex::new(BtSharedUpdate::default()));
+    let running = Arc::new(AtomicBool::new(true));
+    let mpd_cmds = MpdCommandQueue::new();
+
+    let (mpd_dev, mpd_mock) = MpdDevice::new_mocked();
+    let (resolver, _art_mock) = StreamArtResolver::new_mocked(StationManifest::default());
+    mpd_mock.set_state(MpdPlaybackState::Playing);
+    mpd_mock.set_track(
+        Some(local_track("albums/bad.flac")),
+        Some(Duration::from_secs(5)),
+        Some(Duration::from_secs(200)),
+    );
+    mpd_mock.set_album_art("albums/bad.flac", Some(b"not-a-png".to_vec()));
+
+    let handle = spawn_mpd_monitor_with_cache(
+        &shared,
+        &running,
+        &mpd_cmds,
+        mpd_dev,
+        resolver,
+        memory_cache(),
+    )
+    .expect("spawn mpd monitor");
+
+    // The probed codec is published for every applied outcome, including a
+    // decode failure, so it proves the failed outcome was handled.
+    assert!(
+        wait_for_shared(&shared, |u| u.mpd_probed_codec == Some(Some("FLAC"))),
+        "failed decode outcome should still publish the probed codec"
+    );
+    assert!(
+        shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mpd_cover
+            .is_none(),
+        "decode failure must not publish a cover"
+    );
+
+    // Even with valid bytes now available, the retry gate must suppress a
+    // re-decode inside the retry window.
+    mpd_mock.set_album_art("albums/bad.flac", Some(minimal_png_bytes()));
+    for _ in 0..3 {
+        mpd_mock.emit_event(MpdEvent::SubsystemChanged(MpdSubsystem::Player));
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert!(
+        shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mpd_cover
+            .is_none(),
+        "retry gate must suppress re-decode within the retry window"
+    );
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "mpd-monitor");
+}
+
+#[test]
+fn mpd_track_stop_resets_previously_published_cover() {
+    let shared = Arc::new(Mutex::new(BtSharedUpdate::default()));
+    let running = Arc::new(AtomicBool::new(true));
+    let mpd_cmds = MpdCommandQueue::new();
+
+    let (mpd_dev, mpd_mock) = MpdDevice::new_mocked();
+    let (resolver, _art_mock) = StreamArtResolver::new_mocked(StationManifest::default());
+    mpd_mock.set_state(MpdPlaybackState::Playing);
+    mpd_mock.set_track(
+        Some(local_track("albums/good.flac")),
+        Some(Duration::from_secs(5)),
+        Some(Duration::from_secs(200)),
+    );
+    mpd_mock.set_album_art("albums/good.flac", Some(minimal_png_bytes()));
+
+    let handle = spawn_mpd_monitor_with_cache(
+        &shared,
+        &running,
+        &mpd_cmds,
+        mpd_dev,
+        resolver,
+        memory_cache(),
+    )
+    .expect("spawn mpd monitor");
+
+    assert!(
+        wait_for_shared(&shared, cover_inner_is_some),
+        "local cover should publish before the stop"
+    );
+
+    mpd_mock.set_state(MpdPlaybackState::Stopped);
+    mpd_mock.set_track(None, None, None);
+    mpd_mock.emit_event(MpdEvent::SubsystemChanged(MpdSubsystem::Player));
+
+    assert!(
+        wait_for_shared(&shared, |u| matches!(u.mpd_cover, Some(None))),
+        "losing the track must clear the published cover"
+    );
+    assert_eq!(
+        shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mpd_probed_codec,
+        Some(None)
+    );
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "mpd-monitor");
+}
+
+#[test]
+fn mpd_stream_art_publishes_even_when_cache_put_fails() {
+    let shared = Arc::new(Mutex::new(BtSharedUpdate::default()));
+    let running = Arc::new(AtomicBool::new(true));
+    let mpd_cmds = MpdCommandQueue::new();
+    let url = "https://ice4.example.com/broken-cache-stream";
+
+    let dir = ScopedTempDir::try_new("speaker-art-cache-broken")
+        .expect("create disk station cache directory");
+    let cache = Arc::new(StationCache::at(dir.path()).expect("create disk station cache"));
+    // Make every subsequent cache write fail while keeping the handle usable.
+    let _ = std::fs::remove_dir_all(dir.path());
+
+    let (mpd_dev, mpd_mock) = MpdDevice::new_mocked();
+    let (resolver, art_mock) = StreamArtResolver::new_mocked(StationManifest::default());
+    art_mock.set_stream_probe(
+        url,
+        StreamArtResult {
+            image_bytes: Some(minimal_png_bytes()),
+            probed_codec: Some("AAC"),
+            source: ArtSource::RadioBrowser,
+            ..StreamArtResult::default()
+        },
+    );
+    mpd_mock.set_state(MpdPlaybackState::Playing);
+    mpd_mock.set_track(
+        Some(stream_track(url, Some("Broken Cache FM"))),
+        Some(Duration::from_secs(5)),
+        None,
+    );
+
+    let handle = spawn_mpd_monitor_with_cache(
+        &shared,
+        &running,
+        &mpd_cmds,
+        mpd_dev,
+        resolver,
+        Arc::clone(&cache),
+    )
+    .expect("spawn mpd monitor");
+
+    assert!(
+        wait_for_shared(&shared, cover_inner_is_some),
+        "a best-effort cache failure must not suppress cover publication"
+    );
+
+    running.store(false, Ordering::Relaxed);
+    join_worker(Ok(handle), "mpd-monitor");
 }
 
 #[test]
