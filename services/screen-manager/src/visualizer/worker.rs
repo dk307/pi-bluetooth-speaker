@@ -10,7 +10,8 @@ use speaker_dsp::{
 };
 use tokio::sync::mpsc;
 
-pub use crate::config::{VisualizerMode, VisualizerSettings};
+pub use crate::config::VisualizerMode;
+use crate::config::VisualizerSettings;
 
 use super::dsp_math::{
     AdaptiveWindowAgc, ERB_BAND_COUNT, ErbBandMapper, OrganicBallistics, SpectrumBallistics,
@@ -244,7 +245,7 @@ impl VisualizerController {
             );
 
             let dt_secs = dt.as_secs_f32();
-            self.elapsed_secs = (self.elapsed_secs + dt_secs).rem_euclid(3600.0);
+            self.elapsed_secs += dt_secs;
             let rot_deg_s = radial_cfg.rotation_deg_s();
             let beat_nudge = if rot_deg_s.abs() > 0.01 {
                 rot_deg_s.signum() * step.beat_pulse * radial_cfg.beat_accent() * 12.0

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::config::{AgcMode, RadialStyle, RadialVizConfig};
+use crate::config::{AgcMode, RadialStyle, RadialVizConfig, SymmetryMode};
 
 /// Number of perceptual ERB spectrum bands rendered in the spectrum visualizer.
 pub const ERB_BAND_COUNT: usize = 24;
@@ -619,9 +619,13 @@ impl OrganicBallistics {
             };
         }
 
-        let smoothed_bars = apply_spatial_smoothing(&self.bars, style, smoothness);
-        let smoothed_echo =
-            apply_spatial_smoothing(&self.echo_bars, style, (smoothness + 0.2).min(1.0));
+        let smoothed_bars = apply_spatial_smoothing(&self.bars, style, cfg.symmetry, smoothness);
+        let smoothed_echo = apply_spatial_smoothing(
+            &self.echo_bars,
+            style,
+            cfg.symmetry,
+            (smoothness + 0.2).min(1.0),
+        );
 
         // Track peak-hold caps/embers against the rendered (smoothed) bars so Monstercat
         // neighbor lifting never buries a peak marker inside its own bar.
@@ -652,10 +656,14 @@ impl OrganicBallistics {
 }
 
 /// Applies 5-tap Gaussian smoothing (Wave/Aura) or Monstercat envelope smoothing (Petals/Bars).
+///
+/// Under [`SymmetryMode::Radial360`], band `23` wraps continuously into band `0` at 12 o'clock;
+/// mirrored/lotus layouts clamp at the band boundaries.
 #[must_use]
 pub fn apply_spatial_smoothing(
     raw: &[f32; ERB_BAND_COUNT],
     style: RadialStyle,
+    symmetry: SymmetryMode,
     smoothness: f32,
 ) -> [f32; ERB_BAND_COUNT] {
     let s = smoothness.clamp(0.0, 1.0);
@@ -663,17 +671,22 @@ pub fn apply_spatial_smoothing(
         return *raw;
     }
 
+    let wrap_ring = matches!(symmetry, SymmetryMode::Radial360);
     let mut filtered = [0.0_f32; ERB_BAND_COUNT];
     match style {
         RadialStyle::Wave | RadialStyle::Aura => {
             const KERNEL: [f32; 5] = [0.06, 0.24, 0.40, 0.24, 0.06];
+            let n = ERB_BAND_COUNT.cast_signed();
             for (i, dst) in filtered.iter_mut().enumerate() {
                 let mut acc = 0.0_f32;
                 for (k_idx, &w) in KERNEL.iter().enumerate() {
                     let offset = k_idx.cast_signed() - 2;
-                    let idx = (i.cast_signed() + offset)
-                        .clamp(0, (ERB_BAND_COUNT - 1).cast_signed())
-                        .cast_unsigned();
+                    let raw_idx = i.cast_signed() + offset;
+                    let idx = if wrap_ring {
+                        raw_idx.rem_euclid(n).cast_unsigned()
+                    } else {
+                        raw_idx.clamp(0, n - 1).cast_unsigned()
+                    };
                     acc += raw[idx] * w;
                 }
                 *dst = acc;
@@ -687,9 +700,13 @@ pub fn apply_spatial_smoothing(
                 for (dist, &decay) in INV_POW.iter().enumerate().skip(1) {
                     if i >= dist {
                         best = best.max(raw[i - dist] * decay);
+                    } else if wrap_ring {
+                        best = best.max(raw[i + ERB_BAND_COUNT - dist] * decay);
                     }
                     if i + dist < ERB_BAND_COUNT {
                         best = best.max(raw[i + dist] * decay);
+                    } else if wrap_ring {
+                        best = best.max(raw[i + dist - ERB_BAND_COUNT] * decay);
                     }
                 }
                 *dst = best;

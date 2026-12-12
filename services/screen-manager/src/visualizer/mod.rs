@@ -20,4 +20,4 @@ pub use radial_gpu::{
 pub use radial_render::{
     RADIAL_BUF_HEIGHT, RADIAL_BUF_WIDTH, RadialFftRenderer, RadialFrameParams, spoke_band_index_for,
 };
-pub use worker::{VisualizerController, VisualizerMode, VisualizerOutput, VisualizerSettings};
+pub use worker::{VisualizerController, VisualizerMode, VisualizerOutput};

@@ -1109,6 +1109,100 @@ impl RadialVizConfig {
     }
 }
 
+/// Partial JSON override helper so omitted fields inherit each mode's curated preset.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RadialVizConfigPatch {
+    #[serde(rename = "bar_shape")]
+    bar_shape: Option<BarShape>,
+    symmetry: Option<SymmetryMode>,
+    #[serde(rename = "auto_gain")]
+    agc_mode: Option<AgcMode>,
+    #[serde(rename = "reactivity_percent")]
+    reactivity_pct: Option<u8>,
+    #[serde(rename = "smoothness_percent")]
+    smoothness_pct: Option<u8>,
+    #[serde(rename = "color_vibrancy_percent")]
+    vibrancy_pct: Option<u8>,
+    #[serde(rename = "glow_intensity_percent")]
+    glow_pct: Option<u8>,
+    #[serde(rename = "beat_pulse_percent")]
+    beat_accent_pct: Option<u8>,
+    #[serde(rename = "rotation_speed_deg_per_sec")]
+    rotation_deg_per_sec: Option<i8>,
+    #[serde(rename = "idle_breathing")]
+    idle_breath: Option<bool>,
+    #[serde(rename = "show_peak_markers")]
+    show_peaks: Option<bool>,
+}
+
+impl RadialVizConfigPatch {
+    const fn apply_to(self, base: RadialVizConfig) -> RadialVizConfig {
+        RadialVizConfig {
+            bar_shape: match self.bar_shape {
+                Some(v) => v,
+                None => base.bar_shape,
+            },
+            symmetry: match self.symmetry {
+                Some(v) => v,
+                None => base.symmetry,
+            },
+            agc_mode: match self.agc_mode {
+                Some(v) => v,
+                None => base.agc_mode,
+            },
+            reactivity_pct: match self.reactivity_pct {
+                Some(v) => v,
+                None => base.reactivity_pct,
+            },
+            smoothness_pct: match self.smoothness_pct {
+                Some(v) => v,
+                None => base.smoothness_pct,
+            },
+            vibrancy_pct: match self.vibrancy_pct {
+                Some(v) => v,
+                None => base.vibrancy_pct,
+            },
+            glow_pct: match self.glow_pct {
+                Some(v) => v,
+                None => base.glow_pct,
+            },
+            beat_accent_pct: match self.beat_accent_pct {
+                Some(v) => v,
+                None => base.beat_accent_pct,
+            },
+            rotation_deg_per_sec: match self.rotation_deg_per_sec {
+                Some(v) => v,
+                None => base.rotation_deg_per_sec,
+            },
+            idle_breath: match self.idle_breath {
+                Some(v) => v,
+                None => base.idle_breath,
+            },
+            show_peaks: match self.show_peaks {
+                Some(v) => v,
+                None => base.show_peaks,
+            },
+        }
+    }
+}
+
+fn deserialize_nebula_ring<'de, D>(deserializer: D) -> Result<RadialVizConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let patch = RadialVizConfigPatch::deserialize(deserializer)?;
+    Ok(patch.apply_to(RadialVizConfig::nebula_ring_default()))
+}
+
+fn deserialize_circular_bars<'de, D>(deserializer: D) -> Result<RadialVizConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let patch = RadialVizConfigPatch::deserialize(deserializer)?;
+    Ok(patch.apply_to(RadialVizConfig::circular_bars_default()))
+}
+
 /// Shared DSP parameters and per-visualizer customization profiles persisted in [`CoreConfig`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1126,8 +1220,10 @@ pub struct VisualizerSettings {
     /// Settings for [`VisualizerMode::LiquidHalo`].
     pub liquid_halo: RadialVizConfig,
     /// Settings for [`VisualizerMode::NebulaRing`].
+    #[serde(deserialize_with = "deserialize_nebula_ring")]
     pub nebula_ring: RadialVizConfig,
     /// Settings for [`VisualizerMode::CircularBars`].
+    #[serde(deserialize_with = "deserialize_circular_bars")]
     pub circular_bars: RadialVizConfig,
 }
 
@@ -1313,7 +1409,7 @@ pub struct CoreConfig {
     pub visualizer_auto_start: bool,
     /// Delay in seconds after playback starts before auto-opening the visualizer (`1..=60`).
     pub visualizer_auto_start_secs: VisualizerAutoStartSecs,
-    /// Default visualization mode (`"liquid_halo"`, `"nebula_ring"`, `"petal_bloom"`,
+    /// Default visualization mode (`"liquid_halo"`, `"nebula_ring"`,
     /// `"circular_bars"` / `"radial_fft"`, or `"linear_spectrum"`).
     pub default_visualizer: VisualizerMode,
     /// Shared DSP and per-visualizer customization settings.

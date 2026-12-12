@@ -730,11 +730,45 @@ fn organic_ballistics_gravity_echo_smoothing_beat_and_idle() {
     }
 
     // Spatial smoothing: Gaussian reduces jaggedness; Monstercat preserves peak height.
-    let gauss = apply_spatial_smoothing(&spike, RadialStyle::Wave, 1.0);
+    let gauss = apply_spatial_smoothing(
+        &spike,
+        RadialStyle::Wave,
+        screen_manager::config::SymmetryMode::Mirror2,
+        1.0,
+    );
     assert!(gauss[12] < 0.9 && gauss[11] > 0.1 && gauss[13] > 0.1);
-    let monstercat = apply_spatial_smoothing(&spike, RadialStyle::Petals, 1.0);
+    let monstercat = apply_spatial_smoothing(
+        &spike,
+        RadialStyle::Petals,
+        screen_manager::config::SymmetryMode::Mirror2,
+        1.0,
+    );
     assert!((monstercat[12] - 0.9).abs() < 1e-5);
     assert!(monstercat[11] > 0.5 && monstercat[13] > 0.5);
+
+    // Radial360 wraps smoothing across the 12 o'clock seam (band 0 <-> band 23).
+    let mut seam = [0.0_f32; ERB_BAND_COUNT];
+    seam[0] = 1.0;
+    let gauss_360 = apply_spatial_smoothing(
+        &seam,
+        RadialStyle::Wave,
+        screen_manager::config::SymmetryMode::Radial360,
+        1.0,
+    );
+    assert!(
+        gauss_360[ERB_BAND_COUNT - 1] > 0.2,
+        "Radial360 Gaussian smoothing should wrap across seam"
+    );
+    let bars_360 = apply_spatial_smoothing(
+        &seam,
+        RadialStyle::Bars,
+        screen_manager::config::SymmetryMode::Radial360,
+        1.0,
+    );
+    assert!(
+        bars_360[ERB_BAND_COUNT - 1] > 0.6,
+        "Radial360 Monstercat smoothing should wrap across seam"
+    );
 }
 
 #[test]
@@ -951,4 +985,35 @@ fn per_visualizer_settings_subscreens_and_reset_to_defaults() {
     assert_eq!(shell.window().get_active_visualizer_subscreen(), -1);
     assert!(!shell.window().get_return_to_visualizer_on_back());
     shell.shutdown_visualizer();
+}
+
+#[test]
+fn partial_json_per_mode_defaults_and_setting_id_key_roundtrip() {
+    // Partial per-mode JSON inherits that mode's curated defaults, not LiquidHalo's.
+    let partial_json = r#"{"visualizer":{"circular_bars":{"glow_intensity_percent":20},"nebula_ring":{"glow_intensity_percent":50}}}"#;
+    let parsed_partial: screen_manager::config::CoreConfig =
+        serde_json::from_str(partial_json).expect("partial JSON should parse");
+    assert_eq!(parsed_partial.visualizer.circular_bars.glow_pct, 20);
+    assert_eq!(
+        parsed_partial.visualizer.circular_bars.show_peaks,
+        screen_manager::config::RadialVizConfig::circular_bars_default().show_peaks
+    );
+    assert_eq!(
+        parsed_partial.visualizer.circular_bars.reactivity_pct,
+        screen_manager::config::RadialVizConfig::circular_bars_default().reactivity_pct
+    );
+    assert_eq!(parsed_partial.visualizer.nebula_ring.glow_pct, 50);
+    assert_eq!(
+        parsed_partial.visualizer.nebula_ring.symmetry,
+        screen_manager::config::RadialVizConfig::nebula_ring_default().symmetry
+    );
+
+    // Every SettingId in SettingId::ALL round-trips cleanly through key() -> from_key().
+    for id in screen_manager::settings_catalog::SettingId::ALL {
+        assert_eq!(
+            screen_manager::settings_catalog::SettingId::from_key(id.key()),
+            Some(id),
+            "SettingId {id:?} failed key() -> from_key() round-trip"
+        );
+    }
 }

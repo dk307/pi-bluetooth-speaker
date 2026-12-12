@@ -291,16 +291,20 @@ impl RadialFftRenderer {
 
         let glow_strength = frame.glow.clamp(0.0, 1.0) * (0.65 + 0.35 * frame.beat_pulse);
         let beat_hub_boost = frame.beat_pulse * 2.5;
-
-        for px in &self.pixels {
-            let a_idx = (usize::from(px.angle_idx) + PROFILE_BINS - rot_offset) % PROFILE_BINS;
+        let mut ang_wash_by_idx = [0.0_f32; PROFILE_BINS];
+        for (a_idx, dst) in ang_wash_by_idx.iter_mut().enumerate() {
             #[expect(
                 clippy::cast_precision_loss,
                 reason = "a_idx is in 0..360 which is exact in f32"
             )]
             let theta = (a_idx as f32 / PROFILE_BINS as f32) * std::f32::consts::TAU;
-            let ang_wash = 0.25 * (0.5 - 0.5 * (theta * 2.0 + frame.elapsed_secs * 0.25).cos())
+            *dst = 0.25 * (0.5 - 0.5 * (theta * 2.0 + frame.elapsed_secs * 0.25).cos())
                 + 0.12 * frame.beat_pulse;
+        }
+
+        for px in &self.pixels {
+            let a_idx = (usize::from(px.angle_idx) + PROFILE_BINS - rot_offset) % PROFILE_BINS;
+            let ang_wash = ang_wash_by_idx[a_idx];
             let (out_a, grad_t) = shade_pixel(
                 frame,
                 px.radius_px,

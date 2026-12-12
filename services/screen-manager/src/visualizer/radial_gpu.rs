@@ -168,6 +168,11 @@ float smin(float a, float b, float k) {
     return mix(b, a, h) - k * h * (1.0 - h);
 }
 
+// Monotonic falling edge avoiding GLSL ES undefined smoothstep(edge0 >= edge1).
+float fade_out(float lo, float hi, float x) {
+    return 1.0 - smoothstep(lo, hi, x);
+}
+
 // 2D capsule SDF along spoke axis from R_INNER to bar_end with semicircle cap radius cap_r.
 float sd_spoke_capsule(vec2 d, int k, float cap_r, out float out_bar_len, out float out_peak_r) {
     int km = wrap48(k);
@@ -238,11 +243,11 @@ void main() {
         float d_echo = r - r_echo;
         float inner_mask = smoothstep(R_INNER - 1.0, R_INNER + 0.6, r);
 
-        float front_edge = smoothstep(0.6, -0.6, d_front) * inner_mask;
-        float silk_crest = smoothstep(2.5, 0.0, abs(d_front)) * inner_mask;
+        float front_edge = fade_out(-0.6, 0.6, d_front) * inner_mask;
+        float silk_crest = fade_out(0.0, 2.5, abs(d_front)) * inner_mask;
         float front_a = front_edge * clamp(0.26 + 0.52 * rel_t + 0.48 * silk_crest, 0.0, 1.0);
 
-        float echo_edge = smoothstep(0.8, -0.8, d_echo) * inner_mask;
+        float echo_edge = fade_out(-0.8, 0.8, d_echo) * inner_mask;
         float echo_a = echo_edge * 0.36;
 
         core_alpha = max(front_a, echo_a);
@@ -252,7 +257,7 @@ void main() {
 
         float outer_bloom = exp(-max(d_front, 0.0) / 18.0) * glow_gain * 0.78 * inner_mask;
         float echo_bloom = exp(-max(d_echo, 0.0) / 24.0) * glow_gain * 0.44 * inner_mask;
-        float hub_aura = smoothstep(5.0 + 4.5 * u_beat, 0.0, abs(r - R_INNER)) * (0.30 + 0.45 * u_beat);
+        float hub_aura = fade_out(0.0, 5.0 + 4.5 * u_beat, abs(r - R_INNER)) * (0.30 + 0.45 * u_beat);
         glow_alpha = clamp(max(outer_bloom, echo_bloom) + hub_aura, 0.0, 1.0);
         glow_col = sample_lut(clamp(grad_t + 0.15, 0.0, 1.0));
     } else if (u_style == 1) {
@@ -265,7 +270,7 @@ void main() {
         float reach = 18.0 + 135.0 * max(vf, ve * 0.85) + 18.0 * u_beat + idle_px * 1.5;
         float dr = max(r - R_INNER, 0.0);
         float density = exp(-pow(dr / max(reach, 1.0), 1.75));
-        float inner_ring = smoothstep(4.5, 0.0, abs(r - R_INNER)) * (0.45 + 0.35 * u_beat);
+        float inner_ring = fade_out(0.0, 4.5, abs(r - R_INNER)) * (0.45 + 0.35 * u_beat);
         float grad_t = clamp((dr / (MAX_BAR_LEN * 1.35)) * 0.85 + vf * 0.25 + ang_wash, 0.0, 1.0);
 
         core_alpha = inner_ring * 0.65;
@@ -306,8 +311,8 @@ void main() {
         float abs_t = clamp((r - R_INNER) / MAX_BAR_LEN, 0.0, 1.0);
         float grad_t = clamp(mix(abs_t, rel_t, 0.60) + ang_wash * 0.7, 0.0, 1.0);
 
-        float petal_a = smoothstep(0.6, -0.6, d_org) * inner_mask;
-        float ember_a = (u_show_peaks != 0) ? smoothstep(0.6, -0.6, best_peak_d) : 0.0;
+        float petal_a = fade_out(-0.6, 0.6, d_org) * inner_mask;
+        float ember_a = (u_show_peaks != 0) ? fade_out(-0.6, 0.6, best_peak_d) : 0.0;
         core_alpha = max(petal_a, ember_a);
         core_col = mix(sample_lut(grad_t), mix(sample_lut(1.0), vec3(1.0), 0.45), ember_a);
 
@@ -329,7 +334,7 @@ void main() {
         float abs_t = clamp((r - R_INNER) / MAX_BAR_LEN, 0.0, 1.0);
         float grad_t = clamp(mix(abs_t, rel_t, 0.60), 0.0, 1.0);
 
-        float bar_a = smoothstep(0.6, -0.6, d_cap) * inner_mask;
+        float bar_a = fade_out(-0.6, 0.6, d_cap) * inner_mask;
 
         float peak_a = 0.0;
         if (u_show_peaks != 0 && pr > R_INNER + MIN_BAR_LEN + 3.0) {
@@ -341,7 +346,7 @@ void main() {
             float d_pk_r = abs(radial - (pr + 2.5)) - 1.5;
             float d_pk_p = perp - 3.5;
             float d_pk = max(d_pk_r, d_pk_p);
-            peak_a = smoothstep(0.6, -0.6, d_pk);
+            peak_a = fade_out(-0.6, 0.6, d_pk);
         }
 
         core_alpha = max(bar_a, peak_a);
@@ -427,15 +432,15 @@ impl RadialGpuShared {
         if self.failed {
             return None;
         }
-        let images = self.slot_images.as_ref()?;
         let v = params.vibrancy.clamp(0.0, 1.5);
         if self.cached_palette != params.palette || (self.cached_vibrancy - v).abs() > 1e-3 {
             self.cached_palette = params.palette;
             self.cached_vibrancy = v;
             self.grad_lut = GradientLut::from_palette(params.palette, v);
         }
-        self.target_slot = 1 - self.target_slot;
         self.frame = params.clone();
+        let images = self.slot_images.as_ref()?;
+        self.target_slot = 1 - self.target_slot;
         self.dirty = true;
         Some(images[self.target_slot].clone())
     }
@@ -576,8 +581,8 @@ impl GlRadialResources {
                 }
             };
 
-            let program = program.expect("program initialized");
-            let vao = vao.expect("vao initialized");
+            let program = program.ok_or_else(|| "shader program not initialized".to_string())?;
+            let vao = vao.ok_or_else(|| "vertex array object not initialized".to_string())?;
             let fbos = [fbos[0], fbos[1]];
             let textures = [textures[0], textures[1]];
             let uniforms = GlRadialUniforms::query(&gl, program);
