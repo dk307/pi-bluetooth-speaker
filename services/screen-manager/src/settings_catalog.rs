@@ -1127,6 +1127,7 @@ pub fn apply_toggle(config: &mut CoreConfig, id: SettingId, right_selected: bool
 
 fn apply_linear_toggle(config: &mut CoreConfig, param: LinearParam, right_selected: bool) -> bool {
     let cfg = &mut config.visualizer.spectrum_bars;
+    let prev = *cfg;
     match param {
         LinearParam::Layout => {
             cfg.layout = if right_selected {
@@ -1143,7 +1144,9 @@ fn apply_linear_toggle(config: &mut CoreConfig, param: LinearParam, right_select
         }
         _ => return false,
     }
-    cfg.preset = LinearPreset::Custom;
+    if *cfg != prev {
+        cfg.preset = LinearPreset::Custom;
+    }
     true
 }
 
@@ -1492,6 +1495,7 @@ fn set_stepper_value(config: &mut CoreConfig, id: SettingId, value: i32) -> bool
 
 fn set_linear_stepper_value(config: &mut CoreConfig, param: LinearParam, value: i32) -> bool {
     let cfg = &mut config.visualizer.spectrum_bars;
+    let prev = *cfg;
     match param {
         LinearParam::Reactivity => {
             cfg.reactivity_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
@@ -1513,7 +1517,9 @@ fn set_linear_stepper_value(config: &mut CoreConfig, param: LinearParam, value: 
         }
         _ => return false,
     }
-    cfg.preset = LinearPreset::Custom;
+    if *cfg != prev {
+        cfg.preset = LinearPreset::Custom;
+    }
     true
 }
 

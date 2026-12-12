@@ -1260,19 +1260,15 @@ impl LinearPreset {
     /// Steps through the 5 curated presets by `delta` (`+1` or `-1`).
     #[must_use]
     pub fn step(self, delta: i32) -> Self {
-        let step = if delta < 0 { -1_isize } else { 1_isize };
-        let cur = Self::CURATED.iter().position(|&p| p == self);
-        let idx = match cur {
-            Some(i) => (i.cast_signed() + step).rem_euclid(Self::CURATED.len().cast_signed()),
-            None => {
-                if delta >= 0 {
-                    0
-                } else {
-                    Self::CURATED.len().cast_signed() - 1
-                }
+        if matches!(self, Self::Custom) {
+            if delta >= 0 {
+                Self::CURATED[0]
+            } else {
+                Self::CURATED[Self::CURATED.len() - 1]
             }
-        };
-        Self::CURATED[idx.cast_unsigned()]
+        } else {
+            step_in_slice(&Self::CURATED, self, delta)
+        }
     }
 }
 
@@ -1792,6 +1788,9 @@ impl<'de> Deserialize<'de> for LinearVizConfig {
         }
         if let Some(v) = patch.idle_breath {
             base.idle_breath = v;
+        }
+        if preset != LinearPreset::Custom && base != Self::for_preset(preset) {
+            base.preset = LinearPreset::Custom;
         }
         Ok(base)
     }

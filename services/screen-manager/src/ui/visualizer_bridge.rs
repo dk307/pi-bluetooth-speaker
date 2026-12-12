@@ -147,7 +147,8 @@ impl VisualizerUiState {
         self.render_radial_to_window(window, &params, default_cfg);
 
         let default_linear = LinearVizConfig::default();
-        let linear_params = build_linear_frame_params(window, &zero, default_linear);
+        let linear_params =
+            build_linear_frame_params(window, radial_palette(window), &zero, default_linear);
         self.render_linear_to_window(window, &linear_params, default_linear);
     }
 
@@ -189,8 +190,8 @@ impl VisualizerUiState {
         } else {
             let cfg = settings.spectrum_bars.sanitized();
             let palette = radial_palette(window);
-            let gpu_needs_first_bind =
-                !self.linear_gpu_bound.get() && self.linear_gpu.borrow().is_ready();
+            let gpu_state_changed =
+                self.linear_gpu.borrow().is_ready() != self.linear_gpu_bound.get();
             let has_active_peak_fade = !matches!(cfg.peak_style, LinearPeakStyle::Off)
                 && out.peak_alphas.iter().any(|&a| a > 0.005);
             let continuous_motion = out.idle_mix > 0.002
@@ -198,7 +199,7 @@ impl VisualizerUiState {
                 || matches!(cfg.style, LinearStyle::Aurora)
                 || has_active_peak_fade;
             let needs_render = !self.linear_initialized.get()
-                || gpu_needs_first_bind
+                || gpu_state_changed
                 || continuous_motion
                 || self.last_linear_had_motion.get()
                 || self.last_linear_palette.get() != Some(palette)
@@ -224,7 +225,7 @@ impl VisualizerUiState {
                         LINEAR_DEADBAND,
                     )));
             if needs_render {
-                let params = build_linear_frame_params(window, out, cfg);
+                let params = build_linear_frame_params(window, palette, out, cfg);
                 self.render_linear_to_window(window, &params, cfg);
             }
             self.last_linear_had_motion.set(continuous_motion);
@@ -316,6 +317,7 @@ impl VisualizerUiState {
 
 fn build_linear_frame_params(
     window: &MainWindow,
+    palette: RadialPalette,
     out: &VisualizerOutput,
     cfg: LinearVizConfig,
 ) -> LinearFrameParams {
@@ -325,7 +327,7 @@ fn build_linear_frame_params(
         echo_bars: out.echo_bars,
         peaks: out.spectrum_peaks,
         peak_alphas: out.peak_alphas,
-        palette: radial_palette(window),
+        palette,
         background: color_rgb(p.get_background()),
         outline: color_rgb(p.get_outline_variant()),
         style: cfg.style,

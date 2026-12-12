@@ -3,8 +3,8 @@
 //!
 //! Renders at half resolution (`376×212`) into ping-pong `SharedPixelBuffer<Rgba8Pixel>`
 //! frames with zero per-frame heap allocations, and is upscaled 2× by Slint to `752×424`.
-//! Serves both as the software fallback when OpenGL ES 3.1 is unavailable and as the
-//! deterministic pixel reference for integration tests.
+//! Serves as the software fallback when OpenGL ES 3.1 is unavailable and is exercised by
+//! integration tests for all styles and topologies.
 
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
@@ -522,7 +522,7 @@ fn render_silk_wave_px(
 
     if elev <= h_front {
         let fill = (0.35 + 0.45 * (elev / h_front)) * reflex_att;
-        let ridge = smoothstep(2.0, 0.0, (elev - h_front).abs()) * reflex_att;
+        let ridge = smoothstep(1.25, 0.0, (elev - h_front).abs()) * reflex_att;
         let fa = fill.max(ridge);
         red = red * (1.0 - fa) + f32::from(rgb[0]) * fa + 45.0 * ridge;
         green = green * (1.0 - fa) + f32::from(rgb[1]) * fa + 45.0 * ridge;
@@ -644,7 +644,7 @@ fn render_pillar_px(
 }
 
 fn render_aurora_px(ctx: &FrameCtx<'_>, u: f32, py: f32, front_v: f32) -> (f32, f32, f32, f32) {
-    let Some((_, elev, amp, reflex_att)) = vertical_region(ctx, py, 1.3, 0.30) else {
+    let Some((_, elev, amp, reflex_att)) = vertical_region(ctx, py, 1.4, 0.28) else {
         return (0.0, 0.0, 0.0, 0.0);
     };
 

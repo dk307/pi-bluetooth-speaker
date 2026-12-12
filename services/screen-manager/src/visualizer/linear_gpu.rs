@@ -602,6 +602,8 @@ impl GlLinearResources {
             let prev_vao = gl.get_parameter_i32(glow::VERTEX_ARRAY_BINDING);
             let mut prev_viewport = [0_i32; 4];
             gl.get_parameter_i32_slice(glow::VIEWPORT, &mut prev_viewport);
+            let mut prev_clear = [0.0_f32; 4];
+            gl.get_parameter_f32_slice(glow::COLOR_CLEAR_VALUE, &mut prev_clear);
             let prev_blend = gl.is_enabled(glow::BLEND);
             let prev_depth = gl.is_enabled(glow::DEPTH_TEST);
             let prev_scissor = gl.is_enabled(glow::SCISSOR_TEST);
@@ -625,6 +627,7 @@ impl GlLinearResources {
             restore_cap(gl, glow::DEPTH_TEST, prev_depth);
             restore_cap(gl, glow::SCISSOR_TEST, prev_scissor);
             restore_cap(gl, glow::CULL_FACE, prev_cull);
+            gl.clear_color(prev_clear[0], prev_clear[1], prev_clear[2], prev_clear[3]);
             gl.viewport(
                 prev_viewport[0],
                 prev_viewport[1],
