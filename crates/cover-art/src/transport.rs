@@ -230,7 +230,7 @@ impl Transport for LiveTransport {
             let Ok(resolver) = builder.build() else {
                 return static_mirrors();
             };
-            discover_mirrors_with_dns(&MirrorDns::Real(Box::new(resolver))).await
+            discover_mirrors_with_dns(&MirrorDns::Real(RealDns(Box::new(resolver)))).await
         });
 
         if hosts.is_empty() {
@@ -241,6 +241,14 @@ impl Transport for LiveTransport {
     }
 }
 
+/// Opaque production resolver used by [`MirrorDns::Real`].
+///
+/// The `hickory-resolver` type stays private so enabling `test-util` exposes
+/// the [`MirrorDns`] seam without leaking a foreign dependency type into this
+/// crate's public API.
+#[derive(Debug)]
+pub struct RealDns(Box<TokioResolver>);
+
 /// DNS lookup seam for Radio-Browser mirror discovery.
 ///
 /// Production uses [`MirrorDns::Real`] (a `hickory-resolver` instance); tests
@@ -250,7 +258,7 @@ impl Transport for LiveTransport {
 #[derive(Debug)]
 pub enum MirrorDns {
     /// Production resolver backed by `hickory-resolver`.
-    Real(Box<TokioResolver>),
+    Real(RealDns),
     /// Scripted SRV/PTR answers for hermetic offline tests.
     #[cfg(feature = "test-util")]
     Scripted(ScriptedDns),
@@ -270,7 +278,7 @@ impl MirrorDns {
     /// Raw SRV target hostnames (still carrying any trailing dot).
     async fn srv_mirror_targets(&self) -> Vec<Box<str>> {
         match self {
-            Self::Real(resolver) => real_srv_mirror_targets(resolver).await,
+            Self::Real(real) => real_srv_mirror_targets(&real.0).await,
             #[cfg(feature = "test-util")]
             Self::Scripted(scripted) => scripted.srv.clone(),
         }
@@ -279,7 +287,7 @@ impl MirrorDns {
     /// Raw reverse-PTR hostnames (still carrying any trailing dot).
     async fn ptr_mirror_hosts(&self) -> Vec<Box<str>> {
         match self {
-            Self::Real(resolver) => real_ptr_mirror_hosts(resolver).await,
+            Self::Real(real) => real_ptr_mirror_hosts(&real.0).await,
             #[cfg(feature = "test-util")]
             Self::Scripted(scripted) => scripted.ptr.clone(),
         }
