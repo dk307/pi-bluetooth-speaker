@@ -70,12 +70,18 @@ export component SourceSwitcherOverlay inherits Rectangle {
                     title: src.display_name;
                     subtitle: src.state == "streaming" && src.sample_rate_hz > 0
                         ? "Streaming • " + Math.round(src.sample_rate_hz / 1000) + " kHz"
-                        : (src.state == "streaming" ? "Streaming" : "Idle");
+                        : (src.state == "streaming"
+                            ? "Streaming"
+                            : (src.state == "disconnected"
+                                ? "Disconnected"
+                                : (src.state == "connected" ? "Connected" : "Idle")));
                     active: src.is_active;
                     show_active_dot: true;
                     leading_icon: src.id == "bluetooth"
                         ? @image-url("../../../assets/icons/bluetooth.svg")
-                        : @image-url("../../../assets/icons/music-note.svg");
+                        : (src.id == "usb"
+                            ? @image-url("../../../assets/icons/usb.svg")
+                            : @image-url("../../../assets/icons/music-note.svg"));
                     clicked => {
                         root.select_source(src.id);
                     }

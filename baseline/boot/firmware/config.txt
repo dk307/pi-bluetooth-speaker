@@ -43,3 +43,7 @@ arm_boost=1
 temp_limit=85
 over_voltage=2
 v3d_freq=550
+
+[pi4]
+dtoverlay=dwc2,dr_mode=peripheral
+[all]
