@@ -542,9 +542,9 @@ impl OrganicBallistics {
         let dt_secs = dt.as_secs_f32().clamp(0.0, 0.1);
         let react = cfg.reactivity();
         let smoothness = cfg.smoothness();
-        // Reactivity scales attack speed (0.65×..1.45×) and gravity (0.55×..1.55×).
-        let attack_scale = 1.45 - 0.80 * react;
-        let gravity_scale = 0.55 + 1.00 * react;
+        // Reactivity scales attack speed (0.60×..1.40×) and gravity (0.65×..2.00×).
+        let attack_scale = 1.40 - 0.80 * react;
+        let gravity_scale = 0.65 + 1.35 * react;
 
         let echo_decay_alpha = smoothing_coeff(dt, Self::ECHO_DECAY_TAU_SECS * attack_scale);
 

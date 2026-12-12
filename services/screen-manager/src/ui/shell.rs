@@ -537,7 +537,7 @@ impl AppShell {
         ));
         let default_mode_idx = config.default_visualizer.as_index();
         window.set_default_visualizer_mode(default_mode_idx);
-        if !window.get_visualizer_active() {
+        if !window.get_visualizer_active() && !window.get_return_to_visualizer_on_back() {
             window.set_visualizer_mode(default_mode_idx);
         }
     }
@@ -2478,27 +2478,64 @@ impl AppShell {
 
         let win = self.window.as_weak();
         let viz_ctrl = Rc::clone(&self.visualizer_ctrl);
+        let models = self.settings_models.clone();
+        let persist_tx = Rc::clone(&self.persist_tx);
+        let cover_art_ref = Arc::clone(&self.cover_art_settings);
+        let viz_settings_ref = Arc::clone(&self.visualizer_settings);
         self.window.on_next_visualizer(move || {
             if let Some(w) = win.upgrade() {
                 let next = VisualizerMode::from_index(w.get_visualizer_mode()).next();
-                w.set_visualizer_mode(next as i32);
-                if let Some(ctrl) = viz_ctrl.borrow_mut().as_mut() {
-                    ctrl.set_active_mode(Some(next), w.get_viz_force_60fps());
-                }
+                Self::apply_swiped_visualizer_mode(
+                    &w,
+                    next,
+                    &viz_ctrl,
+                    &models,
+                    &persist_tx,
+                    &cover_art_ref,
+                    &viz_settings_ref,
+                );
             }
         });
 
         let win = self.window.as_weak();
         let viz_ctrl = Rc::clone(&self.visualizer_ctrl);
+        let models = self.settings_models.clone();
+        let persist_tx = Rc::clone(&self.persist_tx);
+        let cover_art_ref = Arc::clone(&self.cover_art_settings);
+        let viz_settings_ref = Arc::clone(&self.visualizer_settings);
         self.window.on_prev_visualizer(move || {
             if let Some(w) = win.upgrade() {
                 let prev = VisualizerMode::from_index(w.get_visualizer_mode()).prev();
-                w.set_visualizer_mode(prev as i32);
-                if let Some(ctrl) = viz_ctrl.borrow_mut().as_mut() {
-                    ctrl.set_active_mode(Some(prev), w.get_viz_force_60fps());
-                }
+                Self::apply_swiped_visualizer_mode(
+                    &w,
+                    prev,
+                    &viz_ctrl,
+                    &models,
+                    &persist_tx,
+                    &cover_art_ref,
+                    &viz_settings_ref,
+                );
             }
         });
+    }
+
+    fn apply_swiped_visualizer_mode(
+        w: &MainWindow,
+        mode: VisualizerMode,
+        viz_ctrl: &Rc<RefCell<Option<VisualizerController>>>,
+        models: &SettingsModels,
+        persist_tx: &Rc<RefCell<Option<std::sync::mpsc::Sender<CoreConfig>>>>,
+        cover_art_ref: &Arc<Mutex<crate::config::CoverArtSettings>>,
+        viz_settings_ref: &Arc<Mutex<crate::config::VisualizerSettings>>,
+    ) {
+        let idx = mode.as_index();
+        w.set_visualizer_mode(idx);
+        w.set_default_visualizer_mode(idx);
+        if let Some(ctrl) = viz_ctrl.borrow_mut().as_mut() {
+            ctrl.set_active_mode(Some(mode), w.get_viz_force_60fps());
+        }
+        Self::sync_settings_models_for(w, models, cover_art_ref, viz_settings_ref);
+        Self::persist_window_state(w, persist_tx, cover_art_ref);
     }
 
     fn capture_overlay_backdrop(win: &MainWindow) {

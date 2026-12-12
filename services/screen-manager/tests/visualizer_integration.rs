@@ -308,14 +308,20 @@ fn visualizer_ui_framebuffer_rendering_and_navigation() {
     // Render Radial FFT mode (mode 0)
     let _ = fb.render_frame(&fb_window);
 
-    // Switch to Linear Spectrum mode (mode 1) via swipe callback
+    // Switch to NebulaRing (mode 1) via swipe callback — becomes new persisted default.
     shell.window().invoke_next_visualizer();
     assert_eq!(shell.window().get_visualizer_mode(), 1);
+    assert_eq!(shell.window().get_default_visualizer_mode(), 1);
+    assert_eq!(
+        shell.current_config().default_visualizer,
+        VisualizerMode::NebulaRing
+    );
     let _ = fb.render_frame(&fb_window);
 
     // Switch back via prev_visualizer
     shell.window().invoke_prev_visualizer();
     assert_eq!(shell.window().get_visualizer_mode(), 0);
+    assert_eq!(shell.window().get_default_visualizer_mode(), 0);
 
     // Auto-close on playback stop transition
     shell.apply_bluetooth_playback(&BtPlaybackState {
@@ -890,7 +896,7 @@ fn per_visualizer_settings_subscreens_and_reset_to_defaults() {
     assert!(apply_step(&mut cfg, agc_id, 1));
     assert_eq!(cfg.visualizer.liquid_halo.agc_mode, AgcMode::Vivid);
     assert!(apply_step(&mut cfg, glow_id, 1));
-    assert_eq!(cfg.visualizer.liquid_halo.glow_pct, 77);
+    assert_eq!(cfg.visualizer.liquid_halo.glow_pct, 80);
     assert!(apply_toggle(&mut cfg, breath_id, false));
     assert!(!cfg.visualizer.liquid_halo.idle_breath);
 
@@ -923,7 +929,8 @@ fn per_visualizer_settings_subscreens_and_reset_to_defaults() {
     bad_viz.liquid_halo.reactivity_pct = 200;
     let _ = bad_viz.validate().unwrap_err();
 
-    // Long-press from Nebula Ring (mode 1) opens Nebula Ring settings and Back returns to mode 1.
+    // Long-press from Nebula Ring (mode 1) opens Nebula Ring settings, editing a setting keeps
+    // mode 1, and Back returns to mode 1.
     shell.open_visualizer();
     shell.window().invoke_next_visualizer();
     assert_eq!(shell.window().get_visualizer_mode(), 1);
@@ -934,6 +941,10 @@ fn per_visualizer_settings_subscreens_and_reset_to_defaults() {
     shell.window().set_active_tab(5);
     shell.window().set_show_visualizer(true);
     shell.window().set_active_visualizer_subscreen(1);
+    shell
+        .window()
+        .invoke_setting_step("viz_nebula_ring_glow".into(), -1);
+    assert_eq!(shell.window().get_visualizer_mode(), 1);
     shell.window().invoke_app_bar_back();
     assert!(shell.is_visualizer_active());
     assert_eq!(shell.window().get_visualizer_mode(), 1);
