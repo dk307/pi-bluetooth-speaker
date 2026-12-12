@@ -718,17 +718,20 @@ impl RadialStyle {
 
 /// Angular frequency-band symmetry layout for radial visualizers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 #[repr(i32)]
 pub enum SymmetryMode {
     /// Full-resolution 24-band bilateral mirror (bass at bottom, treble at top).
     #[default]
+    #[serde(rename = "bilateral")]
     Mirror2 = 0,
     /// Continuous 360° sweep around the ring.
+    #[serde(rename = "full_circle")]
     Radial360 = 1,
     /// 3-fold mirrored lotus motif repeated every 120°.
+    #[serde(rename = "three_fold_lotus")]
     Lotus3 = 2,
     /// Legacy 4-quadrant even/odd butterfly symmetry.
+    #[serde(rename = "four_quadrant")]
     Quad4 = 3,
 }
 
@@ -777,19 +780,22 @@ impl SymmetryMode {
     }
 }
 
-/// Adaptive Gain Control (AGC) envelope mode for radial visualizers.
+/// Auto-gain envelope mode for radial visualizers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 #[repr(i32)]
 pub enum AgcMode {
-    /// Balanced dual-envelope AGC (2.2 s release, 26–44 dB span).
+    /// Balanced dual-envelope auto-gain (2.2 s release, 26–44 dB span).
     #[default]
+    #[serde(rename = "normal")]
     Normal = 0,
-    /// Lively, quick-adapting AGC (1.2 s release, 20–32 dB span).
+    /// Lively, quick-adapting auto-gain (1.2 s release, 20–32 dB span).
+    #[serde(rename = "vivid")]
     Vivid = 1,
-    /// Gentle AGC preserving track loudness differences (5.0 s release, 32–48 dB span).
+    /// Gentle auto-gain preserving track loudness differences (5.0 s release, 32–48 dB span).
+    #[serde(rename = "gentle")]
     Lazy = 2,
-    /// Fixed `-60..0 dBFS` normalization (no AGC).
+    /// Fixed `-60..0 dBFS` normalization (no auto-gain).
+    #[serde(rename = "off")]
     Off = 3,
 }
 
@@ -814,7 +820,7 @@ impl AgcMode {
         match self {
             Self::Normal => "Normal",
             Self::Vivid => "Vivid",
-            Self::Lazy => "Lazy",
+            Self::Lazy => "Gentle",
             Self::Off => "Off",
         }
     }
@@ -852,23 +858,32 @@ pub const DEFAULT_VIZ_SILENCE_GATE_DB: i32 = -66;
 pub struct RadialVizConfig {
     /// Angular symmetry layout.
     pub symmetry: SymmetryMode,
-    /// Adaptive Gain Control mode.
+    /// Auto-gain envelope mode.
+    #[serde(rename = "auto_gain")]
     pub agc_mode: AgcMode,
     /// Motion reactivity in percent (`0..=100`).
+    #[serde(rename = "reactivity_percent")]
     pub reactivity_pct: u8,
     /// Inter-band spatial smoothing in percent (`0..=100`).
+    #[serde(rename = "smoothness_percent")]
     pub smoothness_pct: u8,
     /// OKLCH chroma vibrancy in percent (`0..=150`).
+    #[serde(rename = "color_vibrancy_percent")]
     pub vibrancy_pct: u8,
     /// Single-pass analytical outer glow in percent (`0..=100`).
+    #[serde(rename = "glow_intensity_percent")]
     pub glow_pct: u8,
     /// Log-spectral-flux beat accent strength in percent (`0..=100`).
+    #[serde(rename = "beat_pulse_percent")]
     pub beat_accent_pct: u8,
     /// Continuous ring rotation speed in degrees/sec (`-30..=30`).
+    #[serde(rename = "rotation_speed_deg_per_sec")]
     pub rotation_deg_per_sec: i8,
-    /// Calm `0.25 Hz` living breath animation below the silence gate.
+    /// Calm `0.25 Hz` living breath animation below the silence threshold.
+    #[serde(rename = "idle_breathing")]
     pub idle_breath: bool,
     /// Render floating peak embers/caps (used by Petal Bloom and Circular Bars).
+    #[serde(rename = "show_peak_markers")]
     pub show_peaks: bool,
 }
 
@@ -1072,9 +1087,15 @@ impl RadialVizConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VisualizerSettings {
-    /// Shared spectral tilt in quarter-dB/octave (`0..=24` -> `0.0..=6.0 dB/oct`, default `17` = `4.25`).
+    /// Shared treble tilt in quarter-dB/octave (`0..=24` -> `0.0..=6.0 dB/oct`, default `17` = `4.25`).
+    #[serde(
+        rename = "treble_tilt_db_per_octave",
+        serialize_with = "serialize_tilt_db",
+        deserialize_with = "deserialize_tilt_db"
+    )]
     pub tilt_quarter_db: i32,
-    /// Shared silence gate threshold in dBFS (`-80..=-45`, default `-66`).
+    /// Shared silence threshold in dBFS (`-80..=-45`, default `-66`).
+    #[serde(rename = "silence_threshold_dbfs")]
     pub silence_gate_db: i32,
     /// Settings for [`VisualizerMode::LiquidHalo`].
     pub liquid_halo: RadialVizConfig,
@@ -1134,13 +1155,13 @@ impl VisualizerSettings {
     pub fn validate(&self) -> Result<(), ConfigError> {
         if !(MIN_VIZ_TILT_QUARTER_DB..=MAX_VIZ_TILT_QUARTER_DB).contains(&self.tilt_quarter_db) {
             return Err(ConfigError::invalid(format!(
-                "invalid visualizer.tilt_quarter_db: {} (expected {MIN_VIZ_TILT_QUARTER_DB}..={MAX_VIZ_TILT_QUARTER_DB})",
-                self.tilt_quarter_db
+                "invalid visualizer.treble_tilt_db_per_octave: {:.2} (expected 0.0..=6.0)",
+                f64::from(self.tilt_quarter_db) * 0.25
             )));
         }
         if !(MIN_VIZ_SILENCE_GATE_DB..=MAX_VIZ_SILENCE_GATE_DB).contains(&self.silence_gate_db) {
             return Err(ConfigError::invalid(format!(
-                "invalid visualizer.silence_gate_db: {} (expected {MIN_VIZ_SILENCE_GATE_DB}..={MAX_VIZ_SILENCE_GATE_DB})",
+                "invalid visualizer.silence_threshold_dbfs: {} (expected {MIN_VIZ_SILENCE_GATE_DB}..={MAX_VIZ_SILENCE_GATE_DB})",
                 self.silence_gate_db
             )));
         }
@@ -1198,6 +1219,34 @@ impl From<VisualizerMode> for &'static str {
     fn from(mode: VisualizerMode) -> Self {
         mode.slug()
     }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde serialize_with requires &T"
+)]
+fn serialize_tilt_db<S>(quarter_db: &i32, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_f64(f64::from(*quarter_db) * 0.25)
+}
+
+fn deserialize_tilt_db<'de, D>(deserializer: D) -> Result<i32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let db_per_oct = f64::deserialize(deserializer)?;
+    if !db_per_oct.is_finite() || !(0.0..=6.0).contains(&db_per_oct) {
+        return Err(serde::de::Error::custom(format!(
+            "invalid treble_tilt_db_per_octave {db_per_oct} (expected 0.0..=6.0)"
+        )));
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "db_per_oct * 4.0 is bounded to 0.0..=24.0 which fits in i32"
+    )]
+    Ok((db_per_oct * 4.0).round() as i32)
 }
 
 /// Strongly typed appliance configuration persisted as JSON on disk.

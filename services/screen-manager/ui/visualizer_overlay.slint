@@ -28,6 +28,7 @@ export component VisualizerOverlay inherits Rectangle {
     in property <string> active_source_id: "bluetooth";
 
     callback close_requested();
+    callback settings_requested();
     callback next_visualizer();
     callback prev_visualizer();
 
@@ -184,7 +185,7 @@ export component VisualizerOverlay inherits Rectangle {
         }
     }
 
-    // Gesture layer: swipe left/right cycles visualizers; tap returns to Now Playing.
+    // Gesture layer: swipe left/right cycles visualizers; long-press opens settings; tap returns.
     swipe := SwipeGestureHandler {
         width: 100%;
         height: 100%;
@@ -192,6 +193,7 @@ export component VisualizerOverlay inherits Rectangle {
         handle-swipe-right: true;
 
         swiped => {
+            touch.long_press_fired = false;
             if (self.current-position.x - self.pressed-position.x < -40px) {
                 root.next_visualizer();
             } else if (self.current-position.x - self.pressed-position.x > 40px) {
@@ -199,11 +201,30 @@ export component VisualizerOverlay inherits Rectangle {
             }
         }
 
-        TouchArea {
+        touch := TouchArea {
+            property <bool> long_press_fired: false;
             width: 100%;
             height: 100%;
+
             clicked => {
-                root.close_requested();
+                if (self.long_press_fired) {
+                    self.long_press_fired = false;
+                } else {
+                    root.close_requested();
+                }
+            }
+        }
+    }
+
+    long_press_timer := Timer {
+        interval: 600ms;
+        running: touch.pressed && !touch.long_press_fired;
+        triggered => {
+            self.running = false;
+            if (Math.abs(swipe.current-position.x - swipe.pressed-position.x) < 16px
+                && Math.abs(swipe.current-position.y - swipe.pressed-position.y) < 16px) {
+                touch.long_press_fired = true;
+                root.settings_requested();
             }
         }
     }

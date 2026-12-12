@@ -1668,6 +1668,7 @@ impl AppShell {
             &self.visualizer_settings,
             &self.visualizer_timer,
             &self.visualizer_autostart_timer,
+            false,
         );
     }
 
@@ -1692,9 +1693,12 @@ impl AppShell {
         visualizer_settings: &Arc<Mutex<crate::config::VisualizerSettings>>,
         visualizer_timer: &Rc<slint::Timer>,
         autostart_timer: &slint::Timer,
+        preserve_mode: bool,
     ) {
         autostart_timer.stop();
-        window.set_visualizer_mode(window.get_default_visualizer_mode());
+        if !preserve_mode {
+            window.set_visualizer_mode(window.get_default_visualizer_mode());
+        }
         window.set_visualizer_active(true);
 
         let mode = VisualizerMode::from_index(window.get_visualizer_mode());
@@ -1941,6 +1945,7 @@ impl AppShell {
                                 &viz_cfg_ref,
                                 &viz_timer,
                                 &autostart_ref,
+                                false,
                             );
                         }
                     },
@@ -2444,6 +2449,27 @@ impl AppShell {
                     &viz_cfg_ref,
                     &viz_timer,
                     &viz_autostart,
+                    false,
+                );
+            }
+        });
+
+        let win = self.window.as_weak();
+        let viz_state = Rc::clone(&self.visualizer);
+        let viz_ctrl = Rc::clone(&self.visualizer_ctrl);
+        let viz_cfg_ref = Arc::clone(&self.visualizer_settings);
+        let viz_timer = Rc::clone(&self.visualizer_timer);
+        let viz_autostart = Rc::clone(&self.visualizer_autostart_timer);
+        self.window.on_resume_visualizer(move || {
+            if let Some(w) = win.upgrade() {
+                Self::activate_visualizer_on(
+                    &w,
+                    &viz_state,
+                    &viz_ctrl,
+                    &viz_cfg_ref,
+                    &viz_timer,
+                    &viz_autostart,
+                    true,
                 );
             }
         });

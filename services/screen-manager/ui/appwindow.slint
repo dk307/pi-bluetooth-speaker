@@ -159,6 +159,7 @@ export component MainWindow inherits Window {
     in-out property <bool> show_cover_art_advanced: false;
     in-out property <bool> show_visualizer: false;
     in-out property <int> active_visualizer_subscreen: -1;
+    in-out property <bool> return_to_visualizer_on_back: false;
     in-out property <bool> show_advanced: false;
     in-out property <bool> show_widget_preview: false;
     in property <[SettingRowItem]> basic_settings;
@@ -416,6 +417,7 @@ export component MainWindow inherits Window {
     // Raised after the settings tab transition so Rust can log the navigation.
     callback settings_clicked();
     callback open_visualizer();
+    callback resume_visualizer();
     callback close_visualizer();
     callback next_visualizer();
     callback prev_visualizer();
@@ -527,8 +529,16 @@ export component MainWindow inherits Window {
             root.show_advanced = false;
         } else if (root.active_tab == 5 && root.show_visualizer && root.active_visualizer_subscreen >= 0) {
             root.active_visualizer_subscreen = -1;
+            if (root.return_to_visualizer_on_back) {
+                root.return_to_visualizer_on_back = false;
+                root.show_visualizer = false;
+                root.active_tab = root.previous_tab == root.active_tab ? 0 : root.previous_tab;
+                root.visualizer_active = true;
+                root.resume_visualizer();
+            }
         } else if (root.active_tab == 5 && root.show_visualizer) {
             root.active_visualizer_subscreen = -1;
+            root.return_to_visualizer_on_back = false;
             root.show_visualizer = false;
         } else if (root.active_tab == 5 && root.show_themes) {
             root.show_themes = false;
@@ -686,6 +696,7 @@ export component MainWindow inherits Window {
                     root.active_tab = idx;
                     if (idx != 5) {
                         root.active_visualizer_subscreen = -1;
+                        root.return_to_visualizer_on_back = false;
                     }
                 }
                 open_bluetooth_devices => { root.open_bt_devices(); }
@@ -715,6 +726,24 @@ export component MainWindow inherits Window {
             close_requested => {
                 root.visualizer_active = false;
                 root.close_visualizer();
+            }
+            settings_requested => {
+                root.return_to_visualizer_on_back = true;
+                root.visualizer_active = false;
+                root.close_visualizer();
+                if (root.active_tab != 5) {
+                    root.previous_tab = root.active_tab;
+                }
+                root.active_tab = 5;
+                root.show_general = false;
+                root.show_themes = false;
+                root.show_cover_art = false;
+                root.show_cover_art_providers = false;
+                root.show_cover_art_advanced = false;
+                root.show_advanced = false;
+                root.show_widget_preview = false;
+                root.show_visualizer = true;
+                root.active_visualizer_subscreen = root.visualizer_mode;
             }
             next_visualizer => {
                 root.next_visualizer();

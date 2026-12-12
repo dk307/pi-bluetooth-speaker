@@ -95,10 +95,10 @@ impl GradientLut {
     }
 }
 
-/// Remaps a Material 3 dark-theme [`RadialPalette`] in OKLCH to recover vibrant jewel tones
-/// while strictly preserving hue (`ΔH = 0`) and keeping monochrome covers neutral.
+/// Remaps a Material 3 dark-theme [`RadialPalette`] in OKLCH to recover vibrant, multi-hue
+/// jewel tones while keeping the primary seed hue as the anchor and keeping monochrome covers neutral.
 ///
-/// `vibrancy`: `0.0` = faithful M3 dark roles, `1.0` = luminous jewel tones, `1.5` = vivid neon.
+/// `vibrancy`: `0.0` = faithful M3 dark roles, `1.0` = luminous multi-hue jewel tones, `1.5` = vivid neon.
 #[must_use]
 pub fn remap_palette_oklch(palette: RadialPalette, vibrancy: f32) -> RadialPalette {
     let v = if vibrancy.is_finite() {
@@ -110,19 +110,20 @@ pub fn remap_palette_oklch(palette: RadialPalette, vibrancy: f32) -> RadialPalet
         return palette;
     }
 
+    // Material 3 dark schemes (SchemeTonalSpot) place base/mid/high on nearly the same hue.
+    // Fan out mid (+40°), high (+95°), and tip (+155°) in OKLCH so every visualizer sweeps
+    // through rich harmonic colors anchored to the album art / theme seed hue.
     RadialPalette {
-        base: remap_stop_oklch(palette.base, 0.46, v),
-        mid: remap_stop_oklch(palette.mid, 0.66, v),
-        high: remap_stop_oklch(palette.high, 0.72, v),
-        tip: remap_stop_oklch(palette.tip, 0.80, v),
+        base: remap_stop_oklch(palette.base, 0.44, 0.0, v),
+        mid: remap_stop_oklch(palette.mid, 0.64, 40.0_f32.to_radians(), v),
+        high: remap_stop_oklch(palette.high, 0.74, 95.0_f32.to_radians(), v),
+        tip: remap_stop_oklch(palette.tip, 0.82, 155.0_f32.to_radians(), v),
     }
 }
 
-fn remap_stop_oklch(rgb: [u8; 3], target_l: f32, vibrancy: f32) -> [u8; 3] {
+fn remap_stop_oklch(rgb: [u8; 3], target_l: f32, hue_shift_rad: f32, vibrancy: f32) -> [u8; 3] {
     let lab = srgb_u8_to_oklab(rgb);
     let chroma = lab.a.hypot(lab.b);
-    let hue = lab.b.atan2(lab.a);
-
     let l_blend = vibrancy.min(1.0);
     let l_new = lab.l + l_blend * (target_l - lab.l);
 
@@ -135,7 +136,8 @@ fn remap_stop_oklch(rgb: [u8; 3], target_l: f32, vibrancy: f32) -> [u8; 3] {
         });
     }
 
-    let c_desired = (chroma * (1.0 + 1.2 * vibrancy)).max(0.17 * vibrancy);
+    let hue = lab.b.atan2(lab.a) + hue_shift_rad * l_blend;
+    let c_desired = (chroma * (1.0 + 1.2 * vibrancy)).max(0.18 * vibrancy);
     let c_clamped = clamp_oklch_chroma_to_srgb(l_new, c_desired, hue);
     oklab_to_srgb_u8(Oklab {
         l: l_new,

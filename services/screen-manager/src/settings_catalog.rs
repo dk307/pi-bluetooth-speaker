@@ -431,13 +431,13 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
     },
     SettingDescriptor {
         id: SettingId::VisualizerTilt,
-        label: "Spectral Tilt",
+        label: "Treble Tilt",
         tier: SettingTier::Visualizer,
         control: SettingControl::Selector,
     },
     SettingDescriptor {
         id: SettingId::VisualizerSilenceGate,
-        label: "Silence Gate",
+        label: "Silence Threshold",
         tier: SettingTier::Visualizer,
         control: SettingControl::Stepper {
             min: MIN_VIZ_SILENCE_GATE_DB,
@@ -623,7 +623,7 @@ const fn radial_descriptor(mode: VisualizerMode, param: RadialParam) -> SettingD
     let tier = SettingTier::for_visualizer(mode);
     let (label, control) = match param {
         RadialParam::Symmetry => ("Symmetry", SettingControl::Selector),
-        RadialParam::AgcMode => ("AGC Mode", SettingControl::Selector),
+        RadialParam::AgcMode => ("Auto Gain", SettingControl::Selector),
         RadialParam::Reactivity => (
             "Reactivity",
             SettingControl::Stepper {
@@ -679,14 +679,14 @@ const fn radial_descriptor(mode: VisualizerMode, param: RadialParam) -> SettingD
             },
         ),
         RadialParam::IdleBreath => (
-            "Idle Breath",
+            "Idle Breathing",
             SettingControl::TwoOption {
                 left_label: "Off",
                 right_label: "On",
             },
         ),
         RadialParam::ShowPeaks => (
-            "Peak Indicators",
+            "Peak Markers",
             SettingControl::TwoOption {
                 left_label: "Off",
                 right_label: "On",

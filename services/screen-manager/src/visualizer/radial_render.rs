@@ -290,6 +290,13 @@ impl RadialFftRenderer {
 
         for px in &self.pixels {
             let a_idx = (usize::from(px.angle_idx) + PROFILE_BINS - rot_offset) % PROFILE_BINS;
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a_idx is in 0..360 which is exact in f32"
+            )]
+            let theta = (a_idx as f32 / PROFILE_BINS as f32) * std::f32::consts::TAU;
+            let ang_wash = 0.25 * (0.5 - 0.5 * (theta * 2.0 + frame.elapsed_secs * 0.25).cos())
+                + 0.12 * frame.beat_pulse;
             let (out_a, grad_t) = shade_pixel(
                 frame,
                 px.radius_px,
@@ -300,6 +307,7 @@ impl RadialFftRenderer {
                 &self.exp_glow_lut,
                 glow_strength,
                 beat_hub_boost,
+                ang_wash,
             );
             let dst = &mut bytes[px.byte_offset..px.byte_offset + 4];
             if out_a <= 0.004 {
@@ -397,13 +405,14 @@ fn shade_pixel(
     exp_glow_lut: &[f32; GLOW_LUT_SIZE],
     glow_strength: f32,
     beat_hub_boost: f32,
+    ang_wash: f32,
 ) -> (f32, f32) {
     let (core_alpha, glow_alpha, grad_t) = match frame.style {
         RadialStyle::Wave => {
             let bar_len = (r_f - R_INNER).max(MIN_BAR_LEN);
             let rel_t = ((r - R_INNER) / bar_len).clamp(0.0, 1.0);
             let abs_t = ((r - R_INNER) / MAX_BAR_LEN).clamp(0.0, 1.0);
-            let gt = abs_t + 0.60 * (rel_t - abs_t);
+            let gt = (abs_t + 0.60 * (rel_t - abs_t) + ang_wash).clamp(0.0, 1.0);
 
             let d_front = r - r_f;
             let inside_front = if r >= R_INNER && d_front <= 0.6 {

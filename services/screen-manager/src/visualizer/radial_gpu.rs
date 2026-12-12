@@ -208,8 +208,8 @@ void main() {
         * (2.5 + 1.8 * sin(3.0 * theta + 0.6 * u_time) + 1.2 * sin(5.0 * theta - 0.4 * u_time))
         * (0.65 + 0.35 * breath_mod);
 
-    // Subtle angular color wash (+-15% gradient shift) for visual depth.
-    float ang_wash = 0.15 * cos(theta);
+    // Angular color sweep around the ring (+-25% shift) + beat accent push toward tip.
+    float ang_wash = 0.25 * (0.5 - 0.5 * cos(theta * 2.0 + u_time * 0.25)) + 0.12 * u_beat;
 
     vec3 core_col = vec3(0.0);
     vec3 glow_col = vec3(0.0);
@@ -243,8 +243,8 @@ void main() {
 
         core_alpha = max(front_a, echo_a);
         core_col = sample_lut(grad_t);
-        // Brighten silk crest highlight slightly toward luminous white-tinted tip.
-        core_col = mix(core_col, mix(sample_lut(1.0), vec3(1.0), 0.35), silk_crest * 0.65);
+        // Highlight silk crest toward the vibrant tip stop.
+        core_col = mix(core_col, sample_lut(1.0), silk_crest * 0.65);
 
         float outer_bloom = exp(-max(d_front, 0.0) / 11.0) * glow_gain * 0.78 * inner_mask;
         float echo_bloom = exp(-max(d_echo, 0.0) / 14.0) * glow_gain * 0.42 * inner_mask;

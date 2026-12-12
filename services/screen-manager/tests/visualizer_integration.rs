@@ -909,4 +909,22 @@ fn per_visualizer_settings_subscreens_and_reset_to_defaults() {
     bad_viz.tilt_quarter_db = 17;
     bad_viz.liquid_halo.reactivity_pct = 200;
     let _ = bad_viz.validate().unwrap_err();
+
+    // Long-press from Nebula Ring (mode 1) opens Nebula Ring settings and Back returns to mode 1.
+    shell.open_visualizer();
+    shell.window().invoke_next_visualizer();
+    assert_eq!(shell.window().get_visualizer_mode(), 1);
+    shell.window().set_return_to_visualizer_on_back(true);
+    shell.window().set_visualizer_active(false);
+    shell.window().invoke_close_visualizer();
+    shell.window().set_previous_tab(0);
+    shell.window().set_active_tab(5);
+    shell.window().set_show_visualizer(true);
+    shell.window().set_active_visualizer_subscreen(1);
+    shell.window().invoke_app_bar_back();
+    assert!(shell.is_visualizer_active());
+    assert_eq!(shell.window().get_visualizer_mode(), 1);
+    assert_eq!(shell.window().get_active_visualizer_subscreen(), -1);
+    assert!(!shell.window().get_return_to_visualizer_on_back());
+    shell.shutdown_visualizer();
 }
