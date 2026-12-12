@@ -1203,6 +1203,13 @@ where
     Ok(patch.apply_to(RadialVizConfig::circular_bars_default()))
 }
 
+fn step_in_slice<T: Copy + PartialEq>(items: &[T], current: T, delta: i32) -> T {
+    let step = if delta < 0 { -1_isize } else { 1_isize };
+    let idx = items.iter().position(|&v| v == current).unwrap_or(0);
+    let next = (idx.cast_signed() + step).rem_euclid(items.len().cast_signed());
+    items[next.cast_unsigned()]
+}
+
 /// Curated one-tap presets for [`VisualizerMode::LinearSpectrum`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[repr(i32)]
@@ -1305,10 +1312,7 @@ impl LinearStyle {
     /// Steps through styles by `delta` (`+1` or `-1`).
     #[must_use]
     pub fn step(self, delta: i32) -> Self {
-        let idx = Self::ALL.iter().position(|&s| s == self).unwrap_or(0);
-        let next = (idx.cast_signed() + isize::from(if delta < 0 { -1_i8 } else { 1_i8 }))
-            .rem_euclid(Self::ALL.len().cast_signed());
-        Self::ALL[next.cast_unsigned()]
+        step_in_slice(&Self::ALL, self, delta)
     }
 }
 
@@ -1377,10 +1381,7 @@ impl HorizonMode {
     /// Steps through horizon modes by `delta` (`+1` or `-1`).
     #[must_use]
     pub fn step(self, delta: i32) -> Self {
-        let idx = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
-        let next = (idx.cast_signed() + isize::from(if delta < 0 { -1_i8 } else { 1_i8 }))
-            .rem_euclid(Self::ALL.len().cast_signed());
-        Self::ALL[next.cast_unsigned()]
+        step_in_slice(&Self::ALL, self, delta)
     }
 }
 
@@ -1420,10 +1421,7 @@ impl LinearPeakStyle {
     /// Steps through peak styles by `delta` (`+1` or `-1`).
     #[must_use]
     pub fn step(self, delta: i32) -> Self {
-        let idx = Self::ALL.iter().position(|&s| s == self).unwrap_or(0);
-        let next = (idx.cast_signed() + isize::from(if delta < 0 { -1_i8 } else { 1_i8 }))
-            .rem_euclid(Self::ALL.len().cast_signed());
-        Self::ALL[next.cast_unsigned()]
+        step_in_slice(&Self::ALL, self, delta)
     }
 }
 
@@ -1485,16 +1483,12 @@ impl LedPitch {
     /// Steps through LED pitches by `delta` (`+1` or `-1`).
     #[must_use]
     pub fn step(self, delta: i32) -> Self {
-        let idx = Self::ALL.iter().position(|&p| p == self).unwrap_or(0);
-        let next = (idx.cast_signed() + isize::from(if delta < 0 { -1_i8 } else { 1_i8 }))
-            .rem_euclid(Self::ALL.len().cast_signed());
-        Self::ALL[next.cast_unsigned()]
+        step_in_slice(&Self::ALL, self, delta)
     }
 }
 
 /// Per-visualizer customization settings for [`VisualizerMode::LinearSpectrum`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct LinearVizConfig {
     /// Active preset (`Custom` when individual settings diverge from curated presets).
     pub preset: LinearPreset,
@@ -1661,42 +1655,21 @@ impl LinearVizConfig {
     /// Clamps all numeric fields to their valid domain ranges.
     #[must_use]
     pub const fn sanitized(self) -> Self {
+        const fn clamp_u8(v: u8, max: u8) -> u8 {
+            if v > max { max } else { v }
+        }
         Self {
             preset: self.preset,
             style: self.style,
             layout: self.layout,
             horizon: self.horizon,
             agc_mode: self.agc_mode,
-            reactivity_pct: if self.reactivity_pct > 100 {
-                100
-            } else {
-                self.reactivity_pct
-            },
-            smoothness_pct: if self.smoothness_pct > 100 {
-                100
-            } else {
-                self.smoothness_pct
-            },
-            vibrancy_pct: if self.vibrancy_pct > 150 {
-                150
-            } else {
-                self.vibrancy_pct
-            },
-            glow_pct: if self.glow_pct > 100 {
-                100
-            } else {
-                self.glow_pct
-            },
-            beat_accent_pct: if self.beat_accent_pct > 100 {
-                100
-            } else {
-                self.beat_accent_pct
-            },
-            reflex_ratio_pct: if self.reflex_ratio_pct > 45 {
-                45
-            } else {
-                self.reflex_ratio_pct
-            },
+            reactivity_pct: clamp_u8(self.reactivity_pct, 100),
+            smoothness_pct: clamp_u8(self.smoothness_pct, 100),
+            vibrancy_pct: clamp_u8(self.vibrancy_pct, 150),
+            glow_pct: clamp_u8(self.glow_pct, 100),
+            beat_accent_pct: clamp_u8(self.beat_accent_pct, 100),
+            reflex_ratio_pct: clamp_u8(self.reflex_ratio_pct, 45),
             peak_style: self.peak_style,
             led_pitch: self.led_pitch,
             show_grid: self.show_grid,
@@ -1738,6 +1711,89 @@ impl LinearVizConfig {
     #[must_use]
     pub fn reflex_ratio(self) -> f32 {
         f32::from(self.reflex_ratio_pct.min(45)) / 100.0
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct LinearVizConfigPatch {
+    preset: Option<LinearPreset>,
+    style: Option<LinearStyle>,
+    layout: Option<LinearLayout>,
+    horizon: Option<HorizonMode>,
+    #[serde(rename = "auto_gain")]
+    agc_mode: Option<AgcMode>,
+    #[serde(rename = "reactivity_percent")]
+    reactivity_pct: Option<u8>,
+    #[serde(rename = "smoothness_percent")]
+    smoothness_pct: Option<u8>,
+    #[serde(rename = "color_vibrancy_percent")]
+    vibrancy_pct: Option<u8>,
+    #[serde(rename = "glow_intensity_percent")]
+    glow_pct: Option<u8>,
+    #[serde(rename = "beat_pulse_percent")]
+    beat_accent_pct: Option<u8>,
+    #[serde(rename = "reflex_ratio_percent")]
+    reflex_ratio_pct: Option<u8>,
+    peak_style: Option<LinearPeakStyle>,
+    led_pitch: Option<LedPitch>,
+    show_grid: Option<bool>,
+    #[serde(rename = "idle_breathing")]
+    idle_breath: Option<bool>,
+}
+
+impl<'de> Deserialize<'de> for LinearVizConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let patch = LinearVizConfigPatch::deserialize(deserializer)?;
+        let preset = patch.preset.unwrap_or_default();
+        let mut base = Self::for_preset(preset);
+        base.preset = preset;
+        if let Some(v) = patch.style {
+            base.style = v;
+        }
+        if let Some(v) = patch.layout {
+            base.layout = v;
+        }
+        if let Some(v) = patch.horizon {
+            base.horizon = v;
+        }
+        if let Some(v) = patch.agc_mode {
+            base.agc_mode = v;
+        }
+        if let Some(v) = patch.reactivity_pct {
+            base.reactivity_pct = v;
+        }
+        if let Some(v) = patch.smoothness_pct {
+            base.smoothness_pct = v;
+        }
+        if let Some(v) = patch.vibrancy_pct {
+            base.vibrancy_pct = v;
+        }
+        if let Some(v) = patch.glow_pct {
+            base.glow_pct = v;
+        }
+        if let Some(v) = patch.beat_accent_pct {
+            base.beat_accent_pct = v;
+        }
+        if let Some(v) = patch.reflex_ratio_pct {
+            base.reflex_ratio_pct = v;
+        }
+        if let Some(v) = patch.peak_style {
+            base.peak_style = v;
+        }
+        if let Some(v) = patch.led_pitch {
+            base.led_pitch = v;
+        }
+        if let Some(v) = patch.show_grid {
+            base.show_grid = v;
+        }
+        if let Some(v) = patch.idle_breath {
+            base.idle_breath = v;
+        }
+        Ok(base)
     }
 }
 

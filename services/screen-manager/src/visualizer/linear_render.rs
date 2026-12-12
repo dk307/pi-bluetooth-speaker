@@ -150,7 +150,7 @@ impl LinearSpectrumRenderer {
                 reason = "i is in 0..256 which is exact in f32"
             )]
             let dist = (i as f32 / (GLOW_LUT_SIZE - 1) as f32) * GLOW_LUT_MAX_PX;
-            *dst = (-dist / 5.5).exp();
+            *dst = (-dist / 6.0).exp();
         }
 
         let default_palette = RadialPalette::default();
@@ -308,8 +308,13 @@ fn build_column_profiles(params: &LinearFrameParams, width_f: f32) -> ColumnProf
                 let band = slot_to_band(slot, params.layout);
                 front[x] = (params.bars[band] + breath).clamp(0.0, 1.0);
                 echo[x] = (params.echo_bars[band] + breath * 0.7).clamp(0.0, 1.0);
-                peak[x] = params.peaks[band];
-                peak_alpha[x] = params.peak_alphas[band];
+                if matches!(params.peak_style, LinearPeakStyle::PeakLine) {
+                    peak[x] = eval_catmull_rom_slot(&params.peaks, params.layout, s);
+                    peak_alpha[x] = eval_catmull_rom_slot(&params.peak_alphas, params.layout, s);
+                } else {
+                    peak[x] = params.peaks[band];
+                    peak_alpha[x] = params.peak_alphas[band];
+                }
             }
         }
     }
@@ -582,15 +587,15 @@ fn render_pillar_px(
     let mut blue = 0.0_f32;
     let mut alpha = 0.0_f32;
 
-    if dist <= 0.7 {
-        let cov = smoothstep(0.7, -0.5, dist) * reflex_att;
+    if dist <= 0.8 {
+        let cov = smoothstep(0.8, -0.6, dist) * reflex_att;
         let rgb = ctx.lut.sample_u8(hybrid_grad_t(elev, bar_h, amp));
         red = f32::from(rgb[0]) * cov;
         green = f32::from(rgb[1]) * cov;
         blue = f32::from(rgb[2]) * cov;
         alpha = cov;
     } else if ctx.glow_k > 0.01 && (!below || ctx.is_symmetric) {
-        let gl = sample_glow_lut(ctx.glow_lut, dist) * 0.40 * ctx.glow_k;
+        let gl = sample_glow_lut(ctx.glow_lut, dist) * 0.42 * ctx.glow_k;
         let rgb = ctx.lut.sample_u8(front_v);
         red = f32::from(rgb[0]) * gl;
         green = f32::from(rgb[1]) * gl;
@@ -598,19 +603,40 @@ fn render_pillar_px(
         alpha = gl;
     }
 
-    if !below && !matches!(ctx.peak_style, LinearPeakStyle::Off) && peak_a > 0.01 {
-        let py_peak = (peak_v * amp).max(2.0);
-        let cap_dist = (dx - (ctx.half_bar_w - 1.0).max(0.5))
-            .max(0.0)
-            .hypot(elev - py_peak)
-            - 1.0;
-        let p_cov = smoothstep(0.8, -0.3, cap_dist) * peak_a;
-        if p_cov > 0.01 {
+    if !below && matches!(ctx.peak_style, LinearPeakStyle::PeakLine) && peak_a > 0.01 {
+        let h_peak = (peak_v * amp).max(1.5);
+        let p_line = smoothstep(1.2, 0.0, (elev - h_peak).abs()) * peak_a;
+        if p_line > 0.01 {
             let pc = ctx.lut.sample_u8(peak_v);
-            red = red * (1.0 - p_cov) + (f32::from(pc[0]) + 40.0) * p_cov;
-            green = green * (1.0 - p_cov) + (f32::from(pc[1]) + 40.0) * p_cov;
-            blue = blue * (1.0 - p_cov) + (f32::from(pc[2]) + 40.0) * p_cov;
-            alpha = alpha.max(p_cov);
+            red = red * (1.0 - p_line) + f32::from(pc[0]) * p_line;
+            green = green * (1.0 - p_line) + f32::from(pc[1]) * p_line;
+            blue = blue * (1.0 - p_line) + f32::from(pc[2]) * p_line;
+            alpha = alpha.max(p_line);
+        }
+    } else if !below && !matches!(ctx.peak_style, LinearPeakStyle::Off) && peak_a > 0.01 {
+        let py_peak = (peak_v * amp).max(2.0);
+        let pc = ctx.lut.sample_u8(peak_v);
+        if matches!(ctx.peak_style, LinearPeakStyle::GravityEmber) {
+            let cap_dist = (dx - (ctx.half_bar_w - 1.0).max(0.5))
+                .max(0.0)
+                .hypot(elev - py_peak)
+                - 1.0;
+            let p_cov = smoothstep(0.8, -0.3, cap_dist) * peak_a;
+            if p_cov > 0.01 {
+                red = red * (1.0 - p_cov) + (f32::from(pc[0]) + 40.0) * p_cov;
+                green = green * (1.0 - p_cov) + (f32::from(pc[1]) + 40.0) * p_cov;
+                blue = blue * (1.0 - p_cov) + (f32::from(pc[2]) + 40.0) * p_cov;
+                alpha = alpha.max(p_cov);
+            }
+        } else {
+            let cap_dist = (dx - ctx.half_bar_w).max((elev - py_peak).abs() - 0.7);
+            let p_cov = smoothstep(0.6, -0.3, cap_dist) * peak_a;
+            if p_cov > 0.01 {
+                red = red * (1.0 - p_cov) + f32::from(pc[0]) * p_cov;
+                green = green * (1.0 - p_cov) + f32::from(pc[1]) * p_cov;
+                blue = blue * (1.0 - p_cov) + f32::from(pc[2]) * p_cov;
+                alpha = alpha.max(p_cov);
+            }
         }
     }
 

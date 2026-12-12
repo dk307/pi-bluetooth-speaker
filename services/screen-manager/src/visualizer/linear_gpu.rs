@@ -198,7 +198,7 @@ void main() {
 
         if (elev <= h_front) {
             float fill = (0.35 + 0.45 * (elev / h_front)) * reflex_att;
-            float ridge = smoothstep(2.5 * scale, 0.0, abs(elev - h_front)) * reflex_att;
+            float ridge = (1.0 - smoothstep(0.0, 2.5 * scale, abs(elev - h_front))) * reflex_att;
             float fa = max(fill, ridge);
             vec3 fc = sample_lut(hybrid_grad_t(elev, h_front, amp));
             col = col * (1.0 - fa) + fc * fa + vec3(0.18) * ridge;
@@ -210,7 +210,7 @@ void main() {
         }
 
         if (u_horizon == 0 || u_horizon == 1) {
-            float hl = smoothstep(1.8 * scale, 0.0, abs(py - baseline_y)) * (0.45 + 0.30 * u_beat);
+            float hl = (1.0 - smoothstep(0.0, 1.8 * scale, abs(py - baseline_y))) * (0.45 + 0.30 * u_beat);
             col += sample_lut(0.25) * hl;
             alpha = max(alpha, hl);
         }
@@ -220,13 +220,13 @@ void main() {
             float pa = eval_catmull_rom(3, s);
             if (pa > 0.01) {
                 float h_peak = max(pv * amp, 1.5 * scale);
-                float pl = smoothstep(1.8 * scale, 0.0, abs(elev - h_peak)) * pa;
+                float pl = (1.0 - smoothstep(0.0, 1.8 * scale, abs(elev - h_peak))) * pa;
                 col = mix(col, sample_lut(pv), pl);
                 alpha = max(alpha, pl);
             }
         }
     } else if (u_style == 1) {
-        // Pillars: rounded 2D SDF capsules with smooth-min horizon fillet + gravity peak embers
+        // Pillars: rounded 2D SDF capsules with smooth-min horizon fillet + distinct peak styles
         float slot_w = u_res.x / float(slot_count);
         float gap = (slot_count == 48) ? (3.5 * scale) : (6.0 * scale);
         float half_w = max((slot_w - gap) * 0.5, 2.0 * scale);
@@ -245,7 +245,7 @@ void main() {
         float dist = smin_poly(d_cap, d_base, 7.0 * scale);
 
         if (dist <= 0.8 * scale) {
-            float cov = smoothstep(0.8 * scale, -0.6 * scale, dist) * reflex_att;
+            float cov = (1.0 - smoothstep(-0.6 * scale, 0.8 * scale, dist)) * reflex_att;
             vec3 pc = sample_lut(hybrid_grad_t(elev, bar_h, amp));
             col = pc * cov;
             alpha = cov;
@@ -255,26 +255,47 @@ void main() {
             alpha = gl;
         }
 
-        if (!below && u_peak_style != 3) {
+        if (!below && u_peak_style == 2) {
+            // PeakLine: continuous Catmull-Rom peak contour line
+            float pv = eval_catmull_rom(2, s);
+            float pa = eval_catmull_rom(3, s);
+            if (pa > 0.01) {
+                float h_peak = max(pv * amp, 2.0 * scale);
+                float pl = (1.0 - smoothstep(0.0, 1.8 * scale, abs(elev - h_peak))) * pa;
+                col = mix(col, sample_lut(pv), pl);
+                alpha = max(alpha, pl);
+            }
+        } else if (!below && u_peak_style != 3) {
             float pa = u_peak_alphas[band];
             if (pa > 0.01) {
                 float pv = u_peaks[band];
                 float py_peak = max(pv * amp, 3.0 * scale);
-                float cap_d = length(vec2(max(dx - max(half_w - 1.5 * scale, 1.0), 0.0), elev - py_peak)) - 1.5 * scale;
-                float p_cov = smoothstep(1.0 * scale, -0.4 * scale, cap_d) * pa;
-                float p_glow = exp(-max(cap_d, 0.0) / (6.0 * scale)) * 0.45 * u_glow * pa;
                 vec3 pc = sample_lut(pv);
-                col += pc * p_glow;
-                col = mix(col, pc + vec3(0.15), p_cov);
-                alpha = max(alpha, max(p_cov, p_glow));
+                if (u_peak_style == 0) {
+                    // GravityEmber: glowing floating pill ember with soft halo
+                    float cap_d = length(vec2(max(dx - max(half_w - 1.5 * scale, 1.0), 0.0), elev - py_peak)) - 1.5 * scale;
+                    float p_cov = (1.0 - smoothstep(-0.4 * scale, 1.0 * scale, cap_d)) * pa;
+                    float p_glow = exp(-max(cap_d, 0.0) / (6.0 * scale)) * 0.45 * u_glow * pa;
+                    col += pc * p_glow;
+                    col = mix(col, pc + vec3(0.15), p_cov);
+                    alpha = max(alpha, max(p_cov, p_glow));
+                } else {
+                    // FadeCap: crisp flat horizontal cap without halo
+                    float cap_d = max(dx - half_w, abs(elev - py_peak) - 1.2 * scale);
+                    float p_cov = (1.0 - smoothstep(-0.4 * scale, 0.8 * scale, cap_d)) * pa;
+                    col = mix(col, pc, p_cov);
+                    alpha = max(alpha, p_cov);
+                }
             }
         }
     } else if (u_style == 2) {
         // Aurora: 3 drifting harmonic light curtains
         float front_v = clamp(eval_catmull_rom(0, s) + breath, 0.0, 1.0);
         float low_e = (u_bars[0] + u_bars[1] + u_bars[2] + u_bars[3] + u_bars[4] + u_bars[5]) / 6.0;
-        float mid_e = (u_bars[6] + u_bars[8] + u_bars[10] + u_bars[12] + u_bars[14]) / 5.0;
-        float high_e = (u_bars[16] + u_bars[18] + u_bars[20] + u_bars[22] + u_bars[23]) / 5.0;
+        float mid_e = (u_bars[6] + u_bars[7] + u_bars[8] + u_bars[9] + u_bars[10]
+            + u_bars[11] + u_bars[12] + u_bars[13] + u_bars[14] + u_bars[15]) / 10.0;
+        float high_e = (u_bars[16] + u_bars[17] + u_bars[18] + u_bars[19]
+            + u_bars[20] + u_bars[21] + u_bars[22] + u_bars[23]) / 8.0;
 
         float c1 = 0.5 + 0.5 * sin(u * 7.0 + u_time * 0.35);
         float c2 = 0.5 + 0.5 * sin(u * 11.0 - u_time * 0.25 + 1.3);
@@ -337,7 +358,10 @@ void main() {
         }
     }
 
-    frag_color = vec4(clamp(col, 0.0, 1.0), clamp(alpha, 0.0, 1.0));
+    // Slint 1.19 Skia importer reads borrowed GL textures as AlphaType::Unpremul.
+    float a_out = clamp(alpha, 0.0, 1.0);
+    vec3 rgb_out = (a_out > 1e-4) ? (col / a_out) : vec3(0.0);
+    frag_color = vec4(clamp(rgb_out, 0.0, 1.0), a_out);
 }
 ";
 
@@ -390,7 +414,7 @@ impl LinearGpuShared {
         self.pending = params.clone();
         self.use_half_res = half_res;
         self.dirty = true;
-        Some(slots[self.front_idx].clone())
+        Some(slots[1 - self.front_idx].clone())
     }
 }
 
@@ -441,11 +465,24 @@ impl GlLinearResources {
         unsafe {
             let gl = glow::Context::from_loader_function_cstr(get_proc_address);
             let program = compile_program(&gl, VERTEX_SHADER_SRC, FRAGMENT_SHADER_SRC)?;
-            let vao = gl
-                .create_vertex_array()
-                .map_err(|e| format!("create_vertex_array failed: {e}"))?;
-            let full_slots = create_slot_pair(&gl, FULL_W_I32, FULL_H_I32)?;
-            let half_slots = create_slot_pair(&gl, HALF_W_I32, HALF_H_I32)?;
+            let vao = gl.create_vertex_array().map_err(|e| {
+                gl.delete_program(program);
+                format!("create_vertex_array failed: {e}")
+            })?;
+            let full_slots = create_slot_pair(&gl, FULL_W_I32, FULL_H_I32).inspect_err(|_| {
+                gl.delete_vertex_array(vao);
+                gl.delete_program(program);
+            })?;
+            let half_slots = create_slot_pair(&gl, HALF_W_I32, HALF_H_I32).inspect_err(|_| {
+                for fbo in full_slots.fbos {
+                    gl.delete_framebuffer(fbo);
+                }
+                for tex in full_slots.textures {
+                    gl.delete_texture(tex);
+                }
+                gl.delete_vertex_array(vao);
+                gl.delete_program(program);
+            })?;
 
             let loc_bars = gl.get_uniform_location(program, "u_bars");
             let loc_echo = gl.get_uniform_location(program, "u_echo");
@@ -838,6 +875,26 @@ pub fn exercise_gpu_notifier_with_proc_addr(
     };
     let _ = shared.borrow_mut().queue_frame_params(&aurora);
     handle_notifier_event(&RenderingState::BeforeRendering, &api, shared, &mut gpu_res);
+    let pillars = LinearFrameParams {
+        style: LinearStyle::Pillars,
+        layout: LinearLayout::ClassicLR,
+        horizon: HorizonMode::Symmetric,
+        peak_style: LinearPeakStyle::GravityEmber,
+        peaks: [0.8; 24],
+        peak_alphas: [0.9; 24],
+        ..LinearFrameParams::default()
+    };
+    let _ = shared.borrow_mut().queue_frame_params(&pillars);
+    handle_notifier_event(&RenderingState::BeforeRendering, &api, shared, &mut gpu_res);
+    let led = LinearFrameParams {
+        style: LinearStyle::LedMatrix,
+        horizon: HorizonMode::Grounded,
+        peak_style: LinearPeakStyle::PeakLine,
+        ..pillars
+    };
+    let _ = shared.borrow_mut().queue_frame_params(&led);
+    handle_notifier_event(&RenderingState::BeforeRendering, &api, shared, &mut gpu_res);
+    let _ = shared.borrow().is_ready();
     handle_notifier_event(
         &RenderingState::RenderingTeardown,
         &api,
@@ -884,9 +941,11 @@ unsafe fn compile_program(
         let fs = compile_shader(gl, glow::FRAGMENT_SHADER, fs_src).inspect_err(|_| {
             gl.delete_shader(vs);
         })?;
-        let program = gl
-            .create_program()
-            .map_err(|e| format!("create_program failed: {e}"))?;
+        let program = gl.create_program().map_err(|e| {
+            gl.delete_shader(vs);
+            gl.delete_shader(fs);
+            format!("create_program failed: {e}")
+        })?;
         gl.attach_shader(program, vs);
         gl.attach_shader(program, fs);
         gl.link_program(program);

@@ -1299,17 +1299,36 @@ fn linear_settings_catalog_roundtrip() {
         1
     ));
     assert_eq!(cfg.visualizer.spectrum_bars.led_pitch, LedPitch::Classic10);
+    assert!(apply_step(
+        &mut cfg,
+        SettingId::Linear(LinearParam::AgcMode),
+        1
+    ));
 
-    assert!(apply_step(
+    for param in [
+        LinearParam::Reactivity,
+        LinearParam::Smoothness,
+        LinearParam::Vibrancy,
+        LinearParam::Glow,
+        LinearParam::BeatAccent,
+        LinearParam::ReflexRatio,
+    ] {
+        assert!(apply_step(&mut cfg, SettingId::Linear(param), 1));
+        let _ = row_state(&cfg, find_setting(SettingId::Linear(param)));
+    }
+    assert!(apply_toggle(
         &mut cfg,
-        SettingId::Linear(LinearParam::Reactivity),
-        1
+        SettingId::Linear(LinearParam::Layout),
+        true
     ));
-    assert!(apply_step(
-        &mut cfg,
-        SettingId::Linear(LinearParam::ReflexRatio),
-        1
-    ));
+
+    // Partial JSON with only `preset` inherits that preset's curated defaults.
+    let partial: screen_manager::config::LinearVizConfig =
+        serde_json::from_str(r#"{"preset": "studio_led"}"#).expect("partial preset JSON");
+    assert_eq!(
+        partial,
+        screen_manager::config::LinearVizConfig::for_preset(LinearPreset::StudioLed)
+    );
     assert!(apply_toggle(
         &mut cfg,
         SettingId::Linear(LinearParam::ShowGrid),

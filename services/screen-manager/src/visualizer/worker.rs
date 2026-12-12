@@ -237,7 +237,7 @@ impl VisualizerController {
                 .clamp(0.0, 1.0)
         });
         let mut interp_targets = [0.0_f32; ERB_BAND_COUNT];
-        for (i, dst) in interp_targets.iter_mut().enumerate().take(ERB_BAND_COUNT) {
+        for (i, dst) in interp_targets.iter_mut().enumerate() {
             let a = self.prev_targets[i];
             let b = self.curr_targets[i];
             *dst = a + (b - a) * interp_t;
