@@ -62,7 +62,7 @@ All new radial visualizers share **one** single-pass GLES 3.1 FBO shader (`radia
        - **Nebula Ring** → dedicated sub-screen (`RadialVizConfig` for `NebulaRing`)
        - **Circular Bars** → dedicated sub-screen (`RadialVizConfig` for `CircularBars`, including `Bar Shape`: `Classic` vs `Organic Petals`)
        - **Spectrum Bars** → dedicated sub-screen (`24-Band LED Mask`; ready for the LED bars follow-up)
-     - Persisted cleanly in `CoreConfig` (`config.toml`) with per-visualizer config structs defaulting to each visualizer's curated preset values and validated on load.
+     - Persisted cleanly in `CoreConfig` (`config.json`) with per-visualizer config structs defaulting to each visualizer's curated preset values and validated on load.
 
 ---
 

@@ -1661,6 +1661,7 @@ impl CoreConfig {
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         use std::io::Write;
 
+        self.visualizer.validate()?;
         let mut raw = serde_json::to_string_pretty(self).map_err(|e| {
             ConfigError::config(
                 format!("failed to serialize config {}", path.display()),

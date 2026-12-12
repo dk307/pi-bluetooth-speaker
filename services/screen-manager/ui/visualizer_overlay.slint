@@ -223,6 +223,14 @@ export component VisualizerOverlay inherits Rectangle {
                 self.long_press_cancelled = false;
             }
         }
+
+        moved => {
+            if (self.is_pressing
+                && (Math.abs(self.mouse-x - self.press_x) >= 20px
+                    || Math.abs(self.mouse-y - self.press_y) >= 20px)) {
+                self.long_press_cancelled = true;
+            }
+        }
     }
 
     long_press_timer := Timer {

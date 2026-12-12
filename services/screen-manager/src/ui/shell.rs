@@ -1909,6 +1909,7 @@ impl AppShell {
         let was_playing = self.was_playing.replace(is_playing);
         if was_playing && !is_playing {
             self.visualizer_autostart_timer.stop();
+            self.window.set_return_to_visualizer_on_back(false);
             if self.is_visualizer_active() {
                 self.close_visualizer();
             }

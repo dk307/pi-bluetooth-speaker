@@ -30,6 +30,7 @@ pub struct VisualizerUiState {
     last_radial_bars: Cell<[f32; ERB_BAND_COUNT]>,
     last_radial_echo: Cell<[f32; ERB_BAND_COUNT]>,
     last_radial_peaks: Cell<[f32; ERB_BAND_COUNT]>,
+    last_radial_had_motion: Cell<bool>,
     last_radial_palette: Cell<Option<RadialPalette>>,
     last_radial_style: Cell<Option<RadialStyle>>,
     last_radial_cfg: Cell<Option<RadialVizConfig>>,
@@ -72,6 +73,7 @@ impl VisualizerUiState {
             last_radial_bars: Cell::new([0.0; ERB_BAND_COUNT]),
             last_radial_echo: Cell::new([0.0; ERB_BAND_COUNT]),
             last_radial_peaks: Cell::new([0.0; ERB_BAND_COUNT]),
+            last_radial_had_motion: Cell::new(false),
             last_radial_palette: Cell::new(None),
             last_radial_style: Cell::new(None),
             last_radial_cfg: Cell::new(None),
@@ -116,6 +118,7 @@ impl VisualizerUiState {
             let needs_render = !self.radial_initialized.get()
                 || gpu_needs_first_bind
                 || continuous_motion
+                || self.last_radial_had_motion.get()
                 || self.last_radial_palette.get() != Some(palette)
                 || self.last_radial_style.get() != Some(style)
                 || self.last_radial_cfg.get() != Some(cfg)
@@ -128,6 +131,7 @@ impl VisualizerUiState {
                 let params = build_frame_params(out, palette, style, cfg);
                 self.render_radial_to_window(window, &params, cfg);
             }
+            self.last_radial_had_motion.set(continuous_motion);
         } else {
             self.apply_output(out);
         }

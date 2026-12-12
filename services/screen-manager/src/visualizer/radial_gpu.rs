@@ -174,15 +174,15 @@ float fade_out(float lo, float hi, float x) {
 }
 
 // 2D capsule SDF along spoke axis from R_INNER to bar_end with semicircle cap radius cap_r.
-float sd_spoke_capsule(vec2 d, int k, float cap_r, out float out_bar_len, out float out_peak_r) {
+float sd_spoke_capsule(vec2 d, int k, float cap_r, float idle_px, out float out_bar_len, out float out_peak_r) {
     int km = wrap48(k);
     float ang = (float(km) + 0.5) * SPOKE_STEP;
     vec2 u = vec2(sin(ang), -cos(ang));
     vec2 p = vec2(cos(ang), sin(ang));
     int band = spoke_to_band(km);
-    float bar_len = max(MAX_BAR_LEN * clamp(u_bars[band], 0.0, 1.0), MIN_BAR_LEN);
+    float bar_len = max(MAX_BAR_LEN * clamp(u_bars[band], 0.0, 1.0), MIN_BAR_LEN) + idle_px;
     out_bar_len = bar_len;
-    out_peak_r = R_INNER + max(MAX_BAR_LEN * clamp(u_peaks[band], 0.0, 1.0), MIN_BAR_LEN);
+    out_peak_r = R_INNER + max(MAX_BAR_LEN * clamp(u_peaks[band], 0.0, 1.0), MIN_BAR_LEN) + idle_px;
 
     float radial = dot(d, u);
     float perp = abs(dot(d, p));
@@ -288,7 +288,7 @@ void main() {
             int k = k0 + dk;
             float bl = 0.0;
             float pr = 0.0;
-            float d_cap = sd_spoke_capsule(d, k, 3.8, bl, pr);
+            float d_cap = sd_spoke_capsule(d, k, 3.8, idle_px, bl, pr);
             if (d_cap < best_d) {
                 best_d = d_cap;
                 best_len = bl;
@@ -327,7 +327,7 @@ void main() {
         int k0 = clamp(int(floor(theta / SPOKE_STEP)), 0, 47);
         float bl = 0.0;
         float pr = 0.0;
-        float d_cap = sd_spoke_capsule(d, k0, 3.5, bl, pr);
+        float d_cap = sd_spoke_capsule(d, k0, 3.5, idle_px, bl, pr);
         float inner_mask = smoothstep(R_INNER - 0.8, R_INNER + 0.5, r);
 
         float rel_t = clamp((r - R_INNER) / max(bl, MIN_BAR_LEN), 0.0, 1.0);

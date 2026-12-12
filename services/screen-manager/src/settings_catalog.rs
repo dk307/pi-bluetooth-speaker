@@ -845,7 +845,9 @@ pub fn apply_step(config: &mut CoreConfig, id: SettingId, direction: i32) -> boo
     if dir == 0 {
         return false;
     }
-    let desc = find_setting(id);
+    let Some(desc) = SETTINGS_CATALOG.iter().find(|d| d.id == id) else {
+        return false;
+    };
     match desc.control {
         SettingControl::Stepper { min, max, step, .. } => {
             let current = stepper_value(config, id);
@@ -996,7 +998,10 @@ fn apply_selector_step(config: &mut CoreConfig, id: SettingId, dir: i32) -> bool
             true
         }
         SettingId::VisualizerTilt => {
-            let next = (config.visualizer.tilt_quarter_db + dir.signum())
+            let next = config
+                .visualizer
+                .tilt_quarter_db
+                .saturating_add(dir.signum())
                 .clamp(MIN_VIZ_TILT_QUARTER_DB, MAX_VIZ_TILT_QUARTER_DB);
             config.visualizer.tilt_quarter_db = next;
             true

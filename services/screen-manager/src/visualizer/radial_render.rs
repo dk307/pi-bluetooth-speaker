@@ -453,7 +453,8 @@ fn shade_pixel(
             )
         }
         RadialStyle::Aura => {
-            let reach = (9.0 + (r_f - R_INNER) * 1.40 + beat_hub_boost * 2.5).max(9.0);
+            let env = (r_f - R_INNER).max((r_e - R_INNER) * 0.85);
+            let reach = (9.0 + env * 1.40 + beat_hub_boost * 2.5).max(9.0);
             let dr = (r - R_INNER).max(0.0);
             let norm = dr / reach;
             let density = (-norm.powf(1.75)).exp();

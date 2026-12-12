@@ -19,6 +19,9 @@ use super::dsp_math::{
 
 /// Interpolation window matching the 40 Hz `CamillaDSP` spectrum cadence (`25 ms`).
 const DSP_INTERP_WINDOW_SECS: f32 = 0.025;
+/// `20 * TAU` is an integer multiple of `2π` for all shader harmonics (`0.25, 0.4, 0.6, 0.8`),
+/// keeping phase continuous while preserving sub-millisecond `f32` precision indefinitely.
+const CLOCK_WRAP_SECS: f64 = 20.0 * std::f64::consts::TAU;
 
 /// Output snapshot produced on each UI timer tick (`33 Hz` or `60 Hz`).
 #[derive(Debug, Clone, PartialEq)]
@@ -78,7 +81,7 @@ pub struct VisualizerController {
     radial_target_arrived: Option<Instant>,
     last_agc_update: Option<Instant>,
     radial_is_silent: bool,
-    elapsed_secs: f32,
+    elapsed_secs: f64,
     rotation_rad: f32,
     last_tick: Option<Instant>,
 }
@@ -252,7 +255,8 @@ impl VisualizerController {
             );
 
             let dt_secs = dt.as_secs_f32();
-            self.elapsed_secs += dt_secs;
+            self.elapsed_secs =
+                (self.elapsed_secs + f64::from(dt_secs)).rem_euclid(CLOCK_WRAP_SECS);
             let rot_deg_s = radial_cfg.rotation_deg_s();
             let beat_nudge = if rot_deg_s.abs() > 0.01 {
                 rot_deg_s.signum() * step.beat_pulse * radial_cfg.beat_accent() * 12.0
@@ -268,7 +272,11 @@ impl VisualizerController {
                 echo_bars: step.echo_bars,
                 beat_pulse: step.beat_pulse,
                 idle_mix: step.idle_mix,
-                elapsed_secs: self.elapsed_secs,
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "wrapped to 20*TAU (~125.66s) for f32 precision"
+                )]
+                elapsed_secs: self.elapsed_secs as f32,
                 rotation_rad: self.rotation_rad,
             };
         }

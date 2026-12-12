@@ -1048,6 +1048,10 @@ fn apply_for_mode_covers_all_modes_and_dirty_checks() {
     out.idle_mix = 0.5;
     bridge.apply_for_mode(&window, VisualizerMode::LiquidHalo, &settings, &out);
     out.idle_mix = 0.0;
+    // First frame after motion decays below threshold submits a final settling frame,
+    // and the subsequent identical frame skips rendering.
+    bridge.apply_for_mode(&window, VisualizerMode::LiquidHalo, &settings, &out);
+    bridge.apply_for_mode(&window, VisualizerMode::LiquidHalo, &settings, &out);
 
     settings.liquid_halo.glow_pct = 50;
     bridge.apply_for_mode(&window, VisualizerMode::LiquidHalo, &settings, &out);
@@ -1082,10 +1086,15 @@ fn settings_catalog_full_matrix_and_config_validation() {
         let _ = apply_step(&mut cfg, id, -1);
     }
 
-    // LinearSpectrum has no radial_config, so radial toggles return false cleanly.
-    for param in [RadialParam::IdleBreath, RadialParam::ShowPeaks] {
+    // LinearSpectrum has no radial_config, so radial toggles/steps return false without panicking.
+    for param in [
+        RadialParam::IdleBreath,
+        RadialParam::ShowPeaks,
+        RadialParam::Glow,
+    ] {
         let lin_id = SettingId::Radial(VisualizerMode::LinearSpectrum, param);
         assert!(!apply_toggle(&mut cfg, lin_id, true));
+        assert!(!apply_step(&mut cfg, lin_id, 1));
     }
     assert!(!apply_step(&mut cfg, SettingId::MarqueeFps, 1));
     assert!(!apply_step(&mut cfg, SettingId::VolumeStepPercent, 0));
