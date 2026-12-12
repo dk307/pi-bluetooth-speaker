@@ -370,6 +370,7 @@ dependencies = [
  "alsa",
  "anyhow",
  "async-trait",
+ "audio-manager",
  "camilladsp-schema",
  "config",
  "ctrlc",
@@ -5691,6 +5692,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "speaker-common",
+ "speaker-cover-art",
  "strsim",
  "tempfile",
  "tokio",
@@ -5750,6 +5752,7 @@ version = "2.4.0"
 dependencies = [
  "speaker-bluetooth",
  "speaker-common",
+ "speaker-hostname",
  "tracing",
  "zbus",
 ]

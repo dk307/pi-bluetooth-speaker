@@ -2545,6 +2545,71 @@ pub fn sleep_or_stop(duration: Duration, running: &AtomicBool) {
     }
 }
 
+/// Sans-I/O backlight retry seam shared by the brightness worker and the
+/// host integration tests.
+#[cfg(feature = "ui")]
+mod backlight_retry {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    /// Sans-I/O retry core of `open_backlight_with_retry`.
+    ///
+    /// Runs `attempt` until it succeeds or `running` is cleared, sleeping
+    /// with exponential backoff (1 s doubling, capped at 60 s) between
+    /// failures. `attempt` yields the failure stage label logged on each
+    /// retry. Returns `None` when stopped before an attempt or while
+    /// sleeping (`sleep` re-checks `running` in slices, so shutdown never
+    /// stalls for the whole backoff window).
+    pub fn retry_backlight_open<T>(
+        running: &AtomicBool,
+        mut attempt: impl FnMut() -> Result<T, &'static str>,
+        mut sleep: impl FnMut(Duration),
+    ) -> Option<T> {
+        let mut backoff = Duration::from_secs(1);
+        let mut first_failure = true;
+        loop {
+            if !running.load(Ordering::Relaxed) {
+                return None;
+            }
+            match attempt() {
+                Ok(value) => return Some(value),
+                Err(stage) => {
+                    if first_failure {
+                        // A backlight appearing a moment after boot is the expected case
+                        // this retry loop exists for; `error!` would misreport it as a
+                        // fatal subsystem start failure (AGENTS.md §4.6). One warning per
+                        // episode, then debug: a missing node must not flood the journal
+                        // every 60 s for the lifetime of the service.
+                        tracing::warn!(
+                            stage,
+                            retry_secs = backoff.as_secs(),
+                            "Brightness worker waiting for backlight"
+                        );
+                        first_failure = false;
+                    } else {
+                        tracing::debug!(
+                            stage,
+                            retry_secs = backoff.as_secs(),
+                            "Retrying brightness backlight establishment"
+                        );
+                    }
+                }
+            }
+            sleep(backoff);
+            if !running.load(Ordering::Relaxed) {
+                return None;
+            }
+            backoff = (backoff * 2).min(Duration::from_secs(60));
+        }
+    }
+}
+
+#[cfg(all(feature = "ui", not(feature = "test-util")))]
+pub(crate) use backlight_retry::retry_backlight_open;
+
+#[cfg(all(feature = "ui", feature = "test-util"))]
+pub use backlight_retry::retry_backlight_open;
+
 /// Opens the appliance backlight, retrying while the device has not appeared
 /// yet (a boot-order race) with exponential backoff capped at 60 s.
 ///
@@ -2554,52 +2619,23 @@ pub fn sleep_or_stop(duration: Duration, running: &AtomicBool) {
 fn open_backlight_with_retry(
     running: &AtomicBool,
 ) -> Option<(speaker_hardware::Backlight, Box<str>, u32)> {
-    let mut backoff = Duration::from_secs(1);
-    let mut first_failure = true;
-    loop {
-        if !running.load(Ordering::Relaxed) {
-            return None;
-        }
-        let attempt = match speaker_hardware::Backlight::with_appliance_default() {
+    retry_backlight_open(
+        running,
+        || match speaker_hardware::Backlight::with_appliance_default() {
             Ok((handle, device)) => match handle.read() {
-                Ok(raw) => return Some((handle, device, raw)),
+                Ok(raw) => Ok((handle, device, raw)),
                 Err(e) => {
                     tracing::debug!(error = %e, device = %device, "Backlight bootstrap read failed");
-                    "backlight read"
+                    Err("backlight read")
                 }
             },
             Err(e) => {
                 tracing::debug!(error = %e, "Backlight sysfs device not available yet");
-                "backlight open"
+                Err("backlight open")
             }
-        };
-        if first_failure {
-            // A backlight appearing a moment after boot is the expected case
-            // this retry loop exists for; `error!` would misreport it as a
-            // fatal subsystem start failure (AGENTS.md §4.6). One warning per
-            // episode, then debug: a missing node must not flood the journal
-            // every 60 s for the lifetime of the service.
-            tracing::warn!(
-                stage = attempt,
-                retry_secs = backoff.as_secs(),
-                "Brightness worker waiting for backlight"
-            );
-            first_failure = false;
-        } else {
-            tracing::debug!(
-                stage = attempt,
-                retry_secs = backoff.as_secs(),
-                "Retrying brightness backlight establishment"
-            );
-        }
-        // Short slices re-check `running` so joining the worker on shutdown
-        // cannot stall for the whole backoff window.
-        sleep_or_stop(backoff, running);
-        if !running.load(Ordering::Relaxed) {
-            return None;
-        }
-        backoff = (backoff * 2).min(Duration::from_secs(60));
-    }
+        },
+        |backoff| sleep_or_stop(backoff, running),
+    )
 }
 
 /// Spawns the embedded brightness control-loop worker thread.

@@ -1,4 +1,4 @@
-//! Trait-abstracted HTTP and DNS transport for `speaker-cover-art`.
+//! Trait-abstracted HTTP and enum-seamed DNS transport for `speaker-cover-art`.
 //!
 //! Enables 100% hermetic offline testing via [`MockTransport`] while using
 //! `ureq` (`rustls`) and `hickory-resolver` in production [`LiveTransport`].
@@ -230,51 +230,7 @@ impl Transport for LiveTransport {
             let Ok(resolver) = builder.build() else {
                 return static_mirrors();
             };
-            // 1. Official recommended DNS SRV lookup
-            if let Ok(srv) = resolver.srv_lookup("_api._tcp.radio-browser.info.").await {
-                let mut targets: Vec<Box<str>> = srv
-                    .answers()
-                    .iter()
-                    .filter_map(|rec| match &rec.data {
-                        RData::SRV(s) => {
-                            let target = s.target.to_string();
-                            let trimmed = target.trim_end_matches('.');
-                            (!trimmed.is_empty()).then(|| Box::<str>::from(trimmed))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                if !targets.is_empty() {
-                    targets.sort();
-                    targets.dedup();
-                    return targets;
-                }
-            }
-
-            // 2. Fallback: DNS A/AAAA on all.api.radio-browser.info + reverse PTR
-            if let Ok(ips) = resolver.lookup_ip("all.api.radio-browser.info.").await {
-                let mut ptr_hosts = Vec::new();
-                for ip in ips.iter().take(6) {
-                    if let Ok(ptrs) = resolver.reverse_lookup(ip).await {
-                        for rec in ptrs.answers() {
-                            if let RData::PTR(name) = &rec.data {
-                                let host = name.to_string();
-                                let trimmed = host.trim_end_matches('.');
-                                if !trimmed.is_empty() {
-                                    ptr_hosts.push(Box::from(trimmed));
-                                }
-                            }
-                        }
-                    }
-                }
-                if !ptr_hosts.is_empty() {
-                    ptr_hosts.sort();
-                    ptr_hosts.dedup();
-                    return ptr_hosts;
-                }
-            }
-
-            static_mirrors()
+            discover_mirrors_with_dns(&MirrorDns::Real(RealDns(Box::new(resolver)))).await
         });
 
         if hosts.is_empty() {
@@ -283,6 +239,122 @@ impl Transport for LiveTransport {
             hosts
         }
     }
+}
+
+/// Opaque production resolver used by [`MirrorDns::Real`].
+///
+/// The `hickory-resolver` type stays private so enabling `test-util` exposes
+/// the [`MirrorDns`] seam without leaking a foreign dependency type into this
+/// crate's public API.
+#[derive(Debug)]
+pub struct RealDns(Box<TokioResolver>);
+
+/// DNS lookup seam for Radio-Browser mirror discovery.
+///
+/// Production uses [`MirrorDns::Real`] (a `hickory-resolver` instance); tests
+/// inject scripted answers through `MirrorDns::Scripted` so the
+/// SRV → PTR → static orchestration is hermetically coverable without real
+/// DNS.
+#[derive(Debug)]
+pub enum MirrorDns {
+    /// Production resolver backed by `hickory-resolver`.
+    Real(RealDns),
+    /// Scripted SRV/PTR answers for hermetic offline tests.
+    #[cfg(feature = "test-util")]
+    Scripted(ScriptedDns),
+}
+
+/// Scripted DNS answers for hermetic offline tests (`test-util` only).
+#[cfg(feature = "test-util")]
+#[derive(Debug, Clone, Default)]
+pub struct ScriptedDns {
+    /// Raw SRV target hostnames (trailing dots preserved).
+    pub srv: Vec<Box<str>>,
+    /// Raw reverse-PTR hostnames (trailing dots preserved).
+    pub ptr: Vec<Box<str>>,
+}
+
+impl MirrorDns {
+    /// Raw SRV target hostnames (still carrying any trailing dot).
+    async fn srv_mirror_targets(&self) -> Vec<Box<str>> {
+        match self {
+            Self::Real(real) => real_srv_mirror_targets(&real.0).await,
+            #[cfg(feature = "test-util")]
+            Self::Scripted(scripted) => scripted.srv.clone(),
+        }
+    }
+
+    /// Raw reverse-PTR hostnames (still carrying any trailing dot).
+    async fn ptr_mirror_hosts(&self) -> Vec<Box<str>> {
+        match self {
+            Self::Real(real) => real_ptr_mirror_hosts(&real.0).await,
+            #[cfg(feature = "test-util")]
+            Self::Scripted(scripted) => scripted.ptr.clone(),
+        }
+    }
+}
+
+/// Discovers Radio-Browser mirrors through `dns` (SRV, then PTR, then static).
+///
+/// Every result is normalized (trailing dots trimmed, empties dropped,
+/// sorted, deduplicated). An empty SRV answer falls through to PTR, and an
+/// empty result from both falls back to the static mirror list, so this
+/// never fails: it reports what the given resolver observed.
+pub async fn discover_mirrors_with_dns(dns: &MirrorDns) -> Vec<Box<str>> {
+    let srv = normalize_dns_hostnames(dns.srv_mirror_targets().await);
+    if !srv.is_empty() {
+        return srv;
+    }
+    let ptr = normalize_dns_hostnames(dns.ptr_mirror_hosts().await);
+    if !ptr.is_empty() {
+        return ptr;
+    }
+    static_mirrors()
+}
+
+fn normalize_dns_hostnames(hosts: Vec<Box<str>>) -> Vec<Box<str>> {
+    let mut normalized: Vec<Box<str>> = hosts
+        .into_iter()
+        .map(|host| Box::<str>::from(host.trim_end_matches('.')))
+        .filter(|host| !host.is_empty())
+        .collect();
+    normalized.sort();
+    normalized.dedup();
+    normalized
+}
+
+/// Production SRV lookup against the configured resolver.
+async fn real_srv_mirror_targets(resolver: &TokioResolver) -> Vec<Box<str>> {
+    // Official recommended DNS SRV lookup.
+    let Ok(srv) = resolver.srv_lookup("_api._tcp.radio-browser.info.").await else {
+        return Vec::new();
+    };
+    srv.answers()
+        .iter()
+        .filter_map(|rec| match &rec.data {
+            RData::SRV(s) => Some(Box::from(s.target.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Production reverse-PTR fallback: DNS A/AAAA on
+/// `all.api.radio-browser.info` plus reverse PTR.
+async fn real_ptr_mirror_hosts(resolver: &TokioResolver) -> Vec<Box<str>> {
+    let Ok(ips) = resolver.lookup_ip("all.api.radio-browser.info.").await else {
+        return Vec::new();
+    };
+    let mut hosts = Vec::new();
+    for ip in ips.iter().take(6) {
+        if let Ok(ptrs) = resolver.reverse_lookup(ip).await {
+            for rec in ptrs.answers() {
+                if let RData::PTR(name) = &rec.data {
+                    hosts.push(Box::from(name.to_string()));
+                }
+            }
+        }
+    }
+    hosts
 }
 
 fn static_mirrors() -> Vec<Box<str>> {

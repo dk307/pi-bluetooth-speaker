@@ -1152,3 +1152,134 @@ fn join_brightness_worker_handles_spawn_failure_and_rethrows_panic() {
         "worker panics must resume_unwind (M-PANIC-ON-BUG)"
     );
 }
+
+#[test]
+fn retry_backlight_open_returns_immediate_success_without_sleeping() {
+    let running = AtomicBool::new(true);
+    let attempts = Cell::new(0_u32);
+    let sleeps: RefCell<Vec<Duration>> = RefCell::new(Vec::new());
+
+    let result = screen_manager::daemon::retry_backlight_open(
+        &running,
+        || {
+            attempts.set(attempts.get() + 1);
+            Ok(42_u32)
+        },
+        |backoff| sleeps.borrow_mut().push(backoff),
+    );
+
+    assert_eq!(result, Some(42));
+    assert_eq!(attempts.get(), 1);
+    assert!(sleeps.borrow().is_empty());
+}
+
+#[test]
+fn retry_backlight_open_succeeds_after_failures_with_doubling_backoff() {
+    let running = AtomicBool::new(true);
+    let attempts = Cell::new(0_u32);
+    let sleeps: RefCell<Vec<Duration>> = RefCell::new(Vec::new());
+
+    let result = screen_manager::daemon::retry_backlight_open(
+        &running,
+        || {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() < 3 {
+                Err("backlight open")
+            } else {
+                Ok(7_u32)
+            }
+        },
+        |backoff| sleeps.borrow_mut().push(backoff),
+    );
+
+    assert_eq!(result, Some(7));
+    assert_eq!(attempts.get(), 3);
+    let recorded = sleeps.borrow().clone();
+    assert_eq!(recorded, [Duration::from_secs(1), Duration::from_secs(2)]);
+}
+
+#[test]
+fn retry_backlight_open_never_attempts_when_stopped_before_start() {
+    let running = AtomicBool::new(false);
+    let attempts = Cell::new(0_u32);
+    let sleeps: RefCell<Vec<Duration>> = RefCell::new(Vec::new());
+
+    let result = screen_manager::daemon::retry_backlight_open(
+        &running,
+        || {
+            attempts.set(attempts.get() + 1);
+            Ok(1_u32)
+        },
+        |backoff| sleeps.borrow_mut().push(backoff),
+    );
+
+    assert_eq!(result, None);
+    assert_eq!(attempts.get(), 0);
+    assert!(sleeps.borrow().is_empty());
+}
+
+#[test]
+fn retry_backlight_open_stops_when_cleared_during_sleep() {
+    let running = AtomicBool::new(true);
+    let attempts = Cell::new(0_u32);
+    let sleeps: RefCell<Vec<Duration>> = RefCell::new(Vec::new());
+
+    let result: Option<u32> = screen_manager::daemon::retry_backlight_open(
+        &running,
+        || {
+            attempts.set(attempts.get() + 1);
+            Err("backlight read")
+        },
+        |backoff| {
+            sleeps.borrow_mut().push(backoff);
+            if sleeps.borrow().len() == 2 {
+                running.store(false, Ordering::Relaxed);
+            }
+        },
+    );
+
+    assert_eq!(result, None);
+    assert_eq!(attempts.get(), 2);
+    let recorded = sleeps.borrow().clone();
+    assert_eq!(recorded, [Duration::from_secs(1), Duration::from_secs(2)]);
+}
+
+#[test]
+fn retry_backlight_open_caps_backoff_at_sixty_seconds() {
+    let running = AtomicBool::new(true);
+    let attempts = Cell::new(0_u32);
+    let sleeps: RefCell<Vec<Duration>> = RefCell::new(Vec::new());
+    let sleep_count = Cell::new(0_u32);
+
+    let result: Option<u32> = screen_manager::daemon::retry_backlight_open(
+        &running,
+        || {
+            attempts.set(attempts.get() + 1);
+            Err("backlight open")
+        },
+        |backoff| {
+            sleeps.borrow_mut().push(backoff);
+            sleep_count.set(sleep_count.get() + 1);
+            if sleep_count.get() == 8 {
+                running.store(false, Ordering::Relaxed);
+            }
+        },
+    );
+
+    assert_eq!(result, None);
+    assert_eq!(attempts.get(), 8);
+    let recorded = sleeps.borrow().clone();
+    assert_eq!(
+        recorded,
+        [
+            Duration::from_secs(1),
+            Duration::from_secs(2),
+            Duration::from_secs(4),
+            Duration::from_secs(8),
+            Duration::from_secs(16),
+            Duration::from_secs(32),
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        ]
+    );
+}

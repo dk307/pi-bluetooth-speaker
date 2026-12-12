@@ -137,6 +137,85 @@ fn catalog_step_and_toggle_helpers_clamp_and_format() {
 }
 
 #[test]
+fn catalog_toggle_helpers_apply_every_two_option_arm() {
+    type BoolToggle = (SettingId, fn(&CoreConfig) -> bool);
+    let bool_toggles: &[BoolToggle] = &[
+        (SettingId::AutoBrightness, |c| c.auto_brightness_enabled),
+        (SettingId::SpectrumLedMask, |c| c.spectrum_led_mask),
+        (SettingId::VisualizerAutoStart, |c| c.visualizer_auto_start),
+        (SettingId::VisualizerFps, |c| c.visualizer_force_60fps),
+        (SettingId::MpdTrackArtLookup, |c| {
+            c.cover_art.mpd_track_art_lookup
+        }),
+        (SettingId::MpdStationArtLookup, |c| {
+            c.cover_art.mpd_station_art_lookup
+        }),
+        (SettingId::BluetoothHiresUpgrade, |c| {
+            c.cover_art.bluetooth_hires_upgrade
+        }),
+        (SettingId::BluetoothWebArtLookup, |c| {
+            c.cover_art.bluetooth_web_art_lookup
+        }),
+        (SettingId::ProviderDeezer, |c| c.cover_art.provider_deezer),
+        (SettingId::ProviderItunes, |c| c.cover_art.provider_itunes),
+        (SettingId::ProviderMusicbrainz, |c| {
+            c.cover_art.provider_musicbrainz
+        }),
+        (SettingId::HomepageIconFallback, |c| {
+            c.cover_art.homepage_icon_fallback
+        }),
+    ];
+    for &(id, get) in bool_toggles {
+        for right_selected in [true, false] {
+            let mut cfg = CoreConfig::default();
+            assert!(
+                apply_toggle(&mut cfg, id, right_selected),
+                "{id:?} right={right_selected} must apply"
+            );
+            assert_eq!(get(&cfg), right_selected, "{id:?} right={right_selected}");
+        }
+    }
+
+    for right_selected in [true, false] {
+        let mut cfg = CoreConfig::default();
+        assert!(apply_toggle(
+            &mut cfg,
+            SettingId::TitleDisplayMode,
+            right_selected
+        ));
+        assert_eq!(cfg.title_display_mode.is_split(), right_selected);
+
+        assert!(apply_toggle(
+            &mut cfg,
+            SettingId::MarqueeFps,
+            right_selected
+        ));
+        assert_eq!(
+            cfg.marquee_fps.value(),
+            if right_selected { 60 } else { 30 }
+        );
+    }
+
+    // Every non-two-option catalog row (steppers and selectors) rejects
+    // toggles in both directions.
+    for desc in SETTINGS_CATALOG {
+        if matches!(
+            desc.control,
+            SettingControl::Stepper { .. } | SettingControl::Selector
+        ) {
+            for right_selected in [true, false] {
+                let mut cfg = CoreConfig::default();
+                assert!(
+                    !apply_toggle(&mut cfg, desc.id, right_selected),
+                    "{:?} right={right_selected} must reject toggle",
+                    desc.id
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn settings_view_slint_does_not_hardcode_setting_rows() {
     for desc in SETTINGS_CATALOG {
         assert!(

@@ -393,17 +393,14 @@ impl SystemSetup {
     }
 }
 
-fn apply_dbus_hostnames(
+/// Sets the pretty and static hostnames over `conn`, tolerating an absent
+/// `hostnamed` service (per AGENTS.md D-Bus absence rule) but propagating
+/// every other transport or permission fault as a typed D-Bus error.
+fn apply_dbus_hostnames_impl(
+    conn: &zbus::blocking::Connection,
     device_name: &DeviceName,
     static_hostname: &StaticHostname,
-) -> Result<zbus::blocking::Connection, SystemError> {
-    let conn = zbus::blocking::Connection::system().map_err(|source| {
-        SystemError::new(SystemErrorKind::Dbus {
-            details: "failed to connect to system D-Bus".into(),
-            source,
-        })
-    })?;
-
+) -> Result<(), SystemError> {
     if let Err(err) = conn.call_method(
         Some("org.freedesktop.hostname1"),
         "/org/freedesktop/hostname1",
@@ -432,6 +429,38 @@ fn apply_dbus_hostnames(
         }));
     }
 
+    Ok(())
+}
+
+/// Applies hostname and device-name updates over an injected D-Bus
+/// connection instead of opening the system bus itself.
+///
+/// # Errors
+/// Returns [`SystemError`] when a hostname1 call fails for a reason other
+/// than the service being absent.
+#[cfg(feature = "test-util")]
+pub fn apply_dbus_hostnames_on(
+    conn: &zbus::blocking::Connection,
+    device_name: &DeviceName,
+    static_hostname: &StaticHostname,
+) -> Result<(), SystemError> {
+    apply_dbus_hostnames_impl(conn, device_name, static_hostname)
+}
+
+/// Connects to the system bus and applies both hostnames via
+/// [`apply_dbus_hostnames_impl`], returning the live connection for the
+/// best-effort unit restart that follows.
+fn apply_dbus_hostnames(
+    device_name: &DeviceName,
+    static_hostname: &StaticHostname,
+) -> Result<zbus::blocking::Connection, SystemError> {
+    let conn = zbus::blocking::Connection::system().map_err(|source| {
+        SystemError::new(SystemErrorKind::Dbus {
+            details: "failed to connect to system D-Bus".into(),
+            source,
+        })
+    })?;
+    apply_dbus_hostnames_impl(&conn, device_name, static_hostname)?;
     Ok(conn)
 }
 

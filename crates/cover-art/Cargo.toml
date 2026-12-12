@@ -22,7 +22,12 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 tracing = { workspace = true }
 
+[features]
+default = []
+test-util = []
+
 [dev-dependencies]
+speaker-cover-art = { path = ".", features = ["test-util"] }
 tempfile = { workspace = true }
 tokio = { workspace = true }
 
