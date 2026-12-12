@@ -590,10 +590,16 @@ async fn handle_bluealsa_props_signal_forwards_only_established_active_pcm_volum
     );
     fail.store(false, Ordering::SeqCst);
 
-    // PCM belonging to a non-active device is gated.
+    // PCM belonging to a non-active device is gated. The device switch is
+    // armed with an instant already past the fresh-PCM settle window so
+    // suppression has expired by handler time: the path gate is then the
+    // only thing preventing the forward, and removing it fails below.
     let mut other_state = VolumeSyncState::new();
     assert!(other_state.mark_pcm_known(A2DP));
-    let _ = other_state.set_active_device(Some(BtAddress::new([9, 9, 9, 9, 9, 9])), Instant::now());
+    let settled = Instant::now()
+        .checked_sub(FRESH_PCM_SETTLE + Duration::from_secs(1))
+        .expect("monotonic clock is more than the settle window past boot");
+    let _ = other_state.set_active_device(Some(BtAddress::new([9, 9, 9, 9, 9, 9])), settled);
     assert!(
         handle_bluealsa_props_signal(Some(Ok(volume_msg(A2DP, 63))), &amp, &mut other_state)
             .await
