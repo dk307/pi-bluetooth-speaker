@@ -12,8 +12,9 @@
 
 mod common;
 
+use std::ffi::OsString;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use common::poll_until;
@@ -212,16 +213,42 @@ fn lock_env() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Host-provided `DBUS_SYSTEM_BUS_ADDRESS` captured before the first
+/// mutation, so `clear_bus_env` restores it instead of deleting the variable.
+static ORIGINAL_BUS_ADDRESS: OnceLock<Option<OsString>> = OnceLock::new();
+
+fn capture_original_bus_env() {
+    let _ = ORIGINAL_BUS_ADDRESS.get_or_init(|| std::env::var_os("DBUS_SYSTEM_BUS_ADDRESS"));
+}
+
 fn set_bus_env(address: &str) {
-    // SAFETY: the single test in this binary holds ENV_GUARD for its whole
-    // lifetime, and the env is only changed while no worker thread that reads
-    // it is alive (the invalid-bus worker is joined before the switch).
+    capture_original_bus_env();
+    // SAFETY: mutation is not made safe by an absence of other threads — the
+    // zbus runtime workers backing `_server`/`fake_conn` stay alive for the
+    // whole test and can read the environment when sending. It is safe here
+    // because every mutation point is quiescent with respect to D-Bus
+    // traffic: each prior blocking call has synchronously returned (its env
+    // reads happen-before this mutation), the invalid-bus worker is joined
+    // before the switch to the real bus, and the test thread inside
+    // `set_var` is the only thread originating traffic, so no send is in
+    // flight. The single-test binary additionally means no sibling test
+    // thread reads the variable concurrently.
     unsafe { std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", address) };
 }
 
 fn clear_bus_env() {
-    // SAFETY: same invariant as `set_bus_env`; called after the worker joins.
-    unsafe { std::env::remove_var("DBUS_SYSTEM_BUS_ADDRESS") };
+    match ORIGINAL_BUS_ADDRESS.get() {
+        Some(Some(original)) => {
+            // SAFETY: same quiescence invariant as `set_bus_env`; called after
+            // both audio-source workers have joined.
+            unsafe { std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", original) };
+        }
+        _ => {
+            // SAFETY: same quiescence invariant as `set_bus_env`; called after
+            // both audio-source workers have joined.
+            unsafe { std::env::remove_var("DBUS_SYSTEM_BUS_ADDRESS") };
+        }
+    }
 }
 
 fn current_snapshot(shared: &Arc<Mutex<BtSharedUpdate>>) -> Option<AudioSourcesState> {
