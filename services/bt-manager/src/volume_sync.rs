@@ -746,9 +746,19 @@ mod signal_seam {
     /// # Errors
     /// Returns `Err(())` when the signal stream closed or yielded a bus error so the
     /// caller reconnects.
-    #[expect(
-        clippy::result_unit_err,
-        reason = "internal reconnect signal for volume_sync loop"
+    #[cfg_attr(
+        feature = "test-util",
+        expect(
+            clippy::result_unit_err,
+            reason = "internal reconnect signal for volume_sync loop"
+        )
+    )]
+    #[cfg_attr(
+        not(feature = "test-util"),
+        allow(
+            clippy::result_unit_err,
+            reason = "internal reconnect signal for volume_sync loop"
+        )
     )]
     pub async fn handle_sources_signal(
         signal: Option<Result<zbus::Message, zbus::Error>>,
@@ -782,9 +792,19 @@ mod signal_seam {
     ///
     /// # Errors
     /// Returns `Err(())` when the caller must reconnect (stream error/closed).
-    #[expect(
-        clippy::result_unit_err,
-        reason = "internal reconnect signal for volume_sync loop"
+    #[cfg_attr(
+        feature = "test-util",
+        expect(
+            clippy::result_unit_err,
+            reason = "internal reconnect signal for volume_sync loop"
+        )
+    )]
+    #[cfg_attr(
+        not(feature = "test-util"),
+        allow(
+            clippy::result_unit_err,
+            reason = "internal reconnect signal for volume_sync loop"
+        )
     )]
     pub async fn handle_bluealsa_props_signal(
         signal: Option<Result<zbus::Message, zbus::Error>>,
@@ -857,9 +877,19 @@ mod signal_seam {
     ///
     /// # Errors
     /// Returns `Err(())` when the caller must reconnect.
-    #[expect(
-        clippy::result_unit_err,
-        reason = "internal reconnect signal for volume_sync loop"
+    #[cfg_attr(
+        feature = "test-util",
+        expect(
+            clippy::result_unit_err,
+            reason = "internal reconnect signal for volume_sync loop"
+        )
+    )]
+    #[cfg_attr(
+        not(feature = "test-util"),
+        allow(
+            clippy::result_unit_err,
+            reason = "internal reconnect signal for volume_sync loop"
+        )
     )]
     pub async fn handle_amp_signal(
         signal: Option<Result<zbus::Message, zbus::Error>>,
