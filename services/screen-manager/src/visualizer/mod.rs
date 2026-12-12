@@ -14,9 +14,10 @@ pub use palette::{
     GPU_GRADIENT_STOPS, GRADIENT_LUT_SIZE, GradientLut, RadialPalette, remap_palette_oklch,
 };
 pub use radial_gpu::{
-    RADIAL_GPU_SIZE, RadialGpuShared, attach_radial_gpu_notifier, spoke_band_index,
+    RADIAL_GPU_HEIGHT, RADIAL_GPU_WIDTH, RadialGpuShared, attach_radial_gpu_notifier,
+    spoke_band_index,
 };
 pub use radial_render::{
-    RADIAL_BUF_SIZE, RadialFftRenderer, RadialFrameParams, spoke_band_index_for,
+    RADIAL_BUF_HEIGHT, RADIAL_BUF_WIDTH, RadialFftRenderer, RadialFrameParams, spoke_band_index_for,
 };
 pub use worker::{VisualizerController, VisualizerMode, VisualizerOutput, VisualizerSettings};

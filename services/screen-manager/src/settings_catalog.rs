@@ -37,8 +37,6 @@ pub enum SettingTier {
     VizLiquidHalo,
     /// Dedicated settings sub-screen for Nebula Ring.
     VizNebulaRing,
-    /// Dedicated settings sub-screen for Petal Bloom.
-    VizPetalBloom,
     /// Dedicated settings sub-screen for Circular Bars.
     VizCircularBars,
     /// Dedicated settings sub-screen for Spectrum Bars.
@@ -60,7 +58,6 @@ impl SettingTier {
         match mode {
             VisualizerMode::LiquidHalo => Self::VizLiquidHalo,
             VisualizerMode::NebulaRing => Self::VizNebulaRing,
-            VisualizerMode::PetalBloom => Self::VizPetalBloom,
             VisualizerMode::CircularBars => Self::VizCircularBars,
             VisualizerMode::LinearSpectrum => Self::VizSpectrumBars,
         }
@@ -70,6 +67,8 @@ impl SettingTier {
 /// Customizable parameter for a per-visualizer radial settings screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RadialParam {
+    /// Spoke shape (`Classic` vs `Organic Petals`, Circular Bars only).
+    BarShape,
     /// Angular symmetry layout (`Bilateral`, `360° Flow`, `3-Fold Lotus`, `4-Quadrant`).
     Symmetry,
     /// Adaptive Gain Control envelope mode (`Normal`, `Vivid`, `Lazy`, `Off`).
@@ -155,7 +154,7 @@ pub enum SettingId {
 
 impl SettingId {
     /// All variants of [`SettingId`], used to prove catalog completeness at compile time.
-    pub const ALL: [Self; 65] = [
+    pub const ALL: [Self; 56] = [
         Self::CoverThemeMode,
         Self::TitleDisplayMode,
         Self::MarqueeFps,
@@ -203,18 +202,8 @@ impl SettingId {
         Self::Radial(VisualizerMode::NebulaRing, RadialParam::BeatAccent),
         Self::Radial(VisualizerMode::NebulaRing, RadialParam::Rotation),
         Self::Radial(VisualizerMode::NebulaRing, RadialParam::IdleBreath),
-        // Petal Bloom (10)
-        Self::Radial(VisualizerMode::PetalBloom, RadialParam::Symmetry),
-        Self::Radial(VisualizerMode::PetalBloom, RadialParam::AgcMode),
-        Self::Radial(VisualizerMode::PetalBloom, RadialParam::Reactivity),
-        Self::Radial(VisualizerMode::PetalBloom, RadialParam::Smoothness),
-        Self::Radial(VisualizerMode::PetalBloom, RadialParam::Vibrancy),
-        Self::Radial(VisualizerMode::PetalBloom, RadialParam::Glow),
-        Self::Radial(VisualizerMode::PetalBloom, RadialParam::BeatAccent),
-        Self::Radial(VisualizerMode::PetalBloom, RadialParam::Rotation),
-        Self::Radial(VisualizerMode::PetalBloom, RadialParam::IdleBreath),
-        Self::Radial(VisualizerMode::PetalBloom, RadialParam::ShowPeaks),
-        // Circular Bars (10)
+        // Circular Bars (11 — unified Classic + Organic Petals)
+        Self::Radial(VisualizerMode::CircularBars, RadialParam::BarShape),
         Self::Radial(VisualizerMode::CircularBars, RadialParam::Symmetry),
         Self::Radial(VisualizerMode::CircularBars, RadialParam::AgcMode),
         Self::Radial(VisualizerMode::CircularBars, RadialParam::Reactivity),
@@ -595,18 +584,8 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
     radial_descriptor(VisualizerMode::NebulaRing, RadialParam::BeatAccent),
     radial_descriptor(VisualizerMode::NebulaRing, RadialParam::Rotation),
     radial_descriptor(VisualizerMode::NebulaRing, RadialParam::IdleBreath),
-    // Petal Bloom
-    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::Symmetry),
-    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::AgcMode),
-    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::Reactivity),
-    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::Smoothness),
-    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::Vibrancy),
-    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::Glow),
-    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::BeatAccent),
-    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::Rotation),
-    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::IdleBreath),
-    radial_descriptor(VisualizerMode::PetalBloom, RadialParam::ShowPeaks),
-    // Circular Bars
+    // Circular Bars (unified Classic + Organic Petals)
+    radial_descriptor(VisualizerMode::CircularBars, RadialParam::BarShape),
     radial_descriptor(VisualizerMode::CircularBars, RadialParam::Symmetry),
     radial_descriptor(VisualizerMode::CircularBars, RadialParam::AgcMode),
     radial_descriptor(VisualizerMode::CircularBars, RadialParam::Reactivity),
@@ -622,6 +601,7 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
 const fn radial_descriptor(mode: VisualizerMode, param: RadialParam) -> SettingDescriptor {
     let tier = SettingTier::for_visualizer(mode);
     let (label, control) = match param {
+        RadialParam::BarShape => ("Bar Shape", SettingControl::Selector),
         RadialParam::Symmetry => ("Symmetry", SettingControl::Selector),
         RadialParam::AgcMode => ("Auto Gain", SettingControl::Selector),
         RadialParam::Reactivity => (
@@ -712,7 +692,6 @@ const fn radial_setting_key(mode: VisualizerMode, param: RadialParam) -> &'stati
         (VisualizerMode::LiquidHalo, RadialParam::BeatAccent) => "viz_liquid_halo_beat_accent",
         (VisualizerMode::LiquidHalo, RadialParam::Rotation) => "viz_liquid_halo_rotation",
         (VisualizerMode::LiquidHalo, RadialParam::IdleBreath) => "viz_liquid_halo_idle_breath",
-        (VisualizerMode::LiquidHalo, RadialParam::ShowPeaks) => "viz_liquid_halo_show_peaks",
         (VisualizerMode::NebulaRing, RadialParam::Symmetry) => "viz_nebula_ring_symmetry",
         (VisualizerMode::NebulaRing, RadialParam::AgcMode) => "viz_nebula_ring_agc_mode",
         (VisualizerMode::NebulaRing, RadialParam::Reactivity) => "viz_nebula_ring_reactivity",
@@ -722,17 +701,7 @@ const fn radial_setting_key(mode: VisualizerMode, param: RadialParam) -> &'stati
         (VisualizerMode::NebulaRing, RadialParam::BeatAccent) => "viz_nebula_ring_beat_accent",
         (VisualizerMode::NebulaRing, RadialParam::Rotation) => "viz_nebula_ring_rotation",
         (VisualizerMode::NebulaRing, RadialParam::IdleBreath) => "viz_nebula_ring_idle_breath",
-        (VisualizerMode::NebulaRing, RadialParam::ShowPeaks) => "viz_nebula_ring_show_peaks",
-        (VisualizerMode::PetalBloom, RadialParam::Symmetry) => "viz_petal_bloom_symmetry",
-        (VisualizerMode::PetalBloom, RadialParam::AgcMode) => "viz_petal_bloom_agc_mode",
-        (VisualizerMode::PetalBloom, RadialParam::Reactivity) => "viz_petal_bloom_reactivity",
-        (VisualizerMode::PetalBloom, RadialParam::Smoothness) => "viz_petal_bloom_smoothness",
-        (VisualizerMode::PetalBloom, RadialParam::Vibrancy) => "viz_petal_bloom_vibrancy",
-        (VisualizerMode::PetalBloom, RadialParam::Glow) => "viz_petal_bloom_glow",
-        (VisualizerMode::PetalBloom, RadialParam::BeatAccent) => "viz_petal_bloom_beat_accent",
-        (VisualizerMode::PetalBloom, RadialParam::Rotation) => "viz_petal_bloom_rotation",
-        (VisualizerMode::PetalBloom, RadialParam::IdleBreath) => "viz_petal_bloom_idle_breath",
-        (VisualizerMode::PetalBloom, RadialParam::ShowPeaks) => "viz_petal_bloom_show_peaks",
+        (VisualizerMode::CircularBars, RadialParam::BarShape) => "viz_circular_bars_bar_shape",
         (VisualizerMode::CircularBars, RadialParam::Symmetry) => "viz_circular_bars_symmetry",
         (VisualizerMode::CircularBars, RadialParam::AgcMode) => "viz_circular_bars_agc_mode",
         (VisualizerMode::CircularBars, RadialParam::Reactivity) => "viz_circular_bars_reactivity",
@@ -743,7 +712,7 @@ const fn radial_setting_key(mode: VisualizerMode, param: RadialParam) -> &'stati
         (VisualizerMode::CircularBars, RadialParam::Rotation) => "viz_circular_bars_rotation",
         (VisualizerMode::CircularBars, RadialParam::IdleBreath) => "viz_circular_bars_idle_breath",
         (VisualizerMode::CircularBars, RadialParam::ShowPeaks) => "viz_circular_bars_show_peaks",
-        (VisualizerMode::LinearSpectrum, _) => "viz_linear_unused",
+        _ => "viz_unused",
     }
 }
 
@@ -1000,6 +969,10 @@ fn selector_value_text(config: &CoreConfig, id: SettingId) -> String {
             .cover_match_strictness
             .display_name()
             .to_string(),
+        SettingId::Radial(mode, RadialParam::BarShape) => config
+            .visualizer
+            .radial_config(mode)
+            .map_or_else(String::new, |c| c.bar_shape.display_name().to_string()),
         SettingId::Radial(mode, RadialParam::Symmetry) => config
             .visualizer
             .radial_config(mode)
@@ -1036,6 +1009,14 @@ fn apply_selector_step(config: &mut CoreConfig, id: SettingId, dir: i32) -> bool
             config.cover_art.cover_match_strictness =
                 config.cover_art.cover_match_strictness.step(dir);
             true
+        }
+        SettingId::Radial(mode, RadialParam::BarShape) => {
+            if let Some(cfg) = config.visualizer.radial_config_mut(mode) {
+                cfg.bar_shape = cfg.bar_shape.toggled();
+                true
+            } else {
+                false
+            }
         }
         SettingId::Radial(mode, RadialParam::Symmetry) => {
             if let Some(cfg) = config.visualizer.radial_config_mut(mode) {

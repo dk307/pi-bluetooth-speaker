@@ -1,6 +1,6 @@
 # Real-Time Audio Visualizer Architecture & Implementation Plan
 
-**Status:** Implemented (`LiquidHalo`, `NebulaRing`, `PetalBloom`, `CircularBars`, `LinearSpectrum`)  
+**Status:** Implemented (`LiquidHalo`, `NebulaRing`, `CircularBars`, `LinearSpectrum`)  
 **Target Platform:** Raspberry Pi 4 Model B (BCM2711 / Cortex-A72 / VideoCore VI `V3D 4.2`, OpenGL ES 3.1, Slint `1.19.0` `renderer-skia-opengl` + `backend-linuxkms`)  
 **Worktree:** `/root/pi-bluetooth-speaker-radial-viz` (`fix/radial-music-viz`)
 
@@ -32,15 +32,14 @@ Full-screen (`800×480`) real-time audio visualizer in `speaker-dsp` and `screen
 
 ### 2.2 New Visualizer Roster (`VisualizerMode`, Default = `Liquid Halo`)
 
-All new radial visualizers share **one** single-pass GLES 3.1 FBO shader (`radial_gpu.rs`) and **one** `228×228` 1D-Polar-Profile LUT CPU fallback (`radial_render.rs`), parameterized per mode. **Spectrum Bars (`LinearSpectrum`) is intentionally left untouched (minimum change) for its own follow-up.**
+All new radial visualizers share **one** single-pass GLES 3.1 FBO shader (`radial_gpu.rs`, full-screen `800×480`) and **one** `400×240` 1D-Polar-Profile LUT CPU fallback (`radial_render.rs`), parameterized per mode with no outer circular clip so glow and corona bleed freely across the display. **Spectrum Bars (`LinearSpectrum`) is intentionally left untouched (minimum change) for its own follow-up.**
 
 | Mode | Variant | Config Slug | Display Name | Default Style & Character |
 |---|---|---|---|---|
 | `0` *(default)* | `LiquidHalo` | `"liquid_halo"` | `"Liquid Halo"` | Dual-layer periodic Catmull-Rom silk ribbon + slower translucent echo bloom, `Mirror2`, `3°/s` drift, Normal AGC, parabolic gravity, `idle_breath` |
-| `1` | `NebulaRing` | `"nebula_ring"` | `"Nebula Ring"` | Soft radial corona density + harmonic ripple, `Lotus3`, `5°/s` drift, Lazy AGC, high smoothness & glow |
-| `2` | `PetalBloom` | `"petal_bloom"` | `"Petal Bloom"` | 2D Capsule SDF (`r = 3.8 px`) + `smin(k = 6 px)` hub meniscus fillets + floating circular peak embers, `Mirror2`, anchored |
-| `3` | `CircularBars` | `"circular_bars"` *(alias `"radial_fft"`)* | `"Circular Bars"` | Modernized 48-spoke rounded-cap bars (`r = 3.5 px`) + floating peak caps + subtle `5 px` glow, `Mirror2`, anchored |
-| `4` | `LinearSpectrum` | `"linear_spectrum"` | `"Spectrum Bars"` | Existing 24-band ERB linear bars + LED mask *(minimal/no visual change in this PR; follow-up planned)* |
+| `1` | `NebulaRing` | `"nebula_ring"` | `"Nebula Ring"` | Soft radial corona density + harmonic ripple bleeding across `800×480`, `Lotus3`, `5°/s` drift, Gentle AGC, high smoothness & glow |
+| `2` | `CircularBars` | `"circular_bars"` *(alias `"radial_fft"`)* | `"Circular Bars"` | Unified 48-spoke radial bars with `Bar Shape` (`Classic` rounded bars vs `Organic Petals` capsule SDF + `smin` fillets), `Peak Markers`, `Mirror2` |
+| `3` | `LinearSpectrum` | `"linear_spectrum"` | `"Spectrum Bars"` | Existing 24-band ERB linear bars + LED mask *(minimal/no visual change in this PR; follow-up planned)* |
 
 ### 2.3 Five-Layer Pipeline Architecture (Radial Modes)
 1. **Adaptive Signal Conditioning (`dsp_math.rs`):**
@@ -61,8 +60,7 @@ All new radial visualizers share **one** single-pass GLES 3.1 FBO shader (`radia
      - M3 section divider followed by **one `ExpressiveListRow` entry per visualizer**, each opening its own dedicated `SettingSubScreen`:
        - **Liquid Halo** → dedicated sub-screen (`RadialVizConfig` for `LiquidHalo`)
        - **Nebula Ring** → dedicated sub-screen (`RadialVizConfig` for `NebulaRing`)
-       - **Petal Bloom** → dedicated sub-screen (`RadialVizConfig` for `PetalBloom`)
-       - **Circular Bars** → dedicated sub-screen (`RadialVizConfig` for `CircularBars`)
+       - **Circular Bars** → dedicated sub-screen (`RadialVizConfig` for `CircularBars`, including `Bar Shape`: `Classic` vs `Organic Petals`)
        - **Spectrum Bars** → dedicated sub-screen (`24-Band LED Mask`; ready for the LED bars follow-up)
      - Persisted cleanly in `CoreConfig` (`config.toml`) with per-visualizer config structs defaulting to each visualizer's curated preset values and validated on load.
 

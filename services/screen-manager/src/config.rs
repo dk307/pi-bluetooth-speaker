@@ -572,22 +572,19 @@ pub enum VisualizerMode {
     LiquidHalo = 0,
     /// Soft ambient aurora corona ring around central album art.
     NebulaRing = 1,
-    /// Sculpted 2D capsule SDF petals with hub fillets and floating peak embers.
-    PetalBloom = 2,
-    /// Modernized 48-spoke rounded circular bars with peak caps.
-    CircularBars = 3,
+    /// 48-spoke radial bars (Classic rounded bars or Organic Petals) with peak markers.
+    CircularBars = 2,
     /// 24-band Glasberg–Moore ERB linear bar spectrum analyzer.
-    LinearSpectrum = 4,
+    LinearSpectrum = 3,
 }
 
 impl VisualizerMode {
     /// Total number of registered visualizer screens.
-    pub const COUNT: i32 = 5;
+    pub const COUNT: i32 = 4;
 
-    const SLUGS: [(Self, &str); 5] = [
+    const SLUGS: [(Self, &str); 4] = [
         (Self::LiquidHalo, "liquid_halo"),
         (Self::NebulaRing, "nebula_ring"),
-        (Self::PetalBloom, "petal_bloom"),
         (Self::CircularBars, "circular_bars"),
         (Self::LinearSpectrum, "linear_spectrum"),
     ];
@@ -621,7 +618,7 @@ impl VisualizerMode {
             .ok_or_else(|| {
                 format!(
                     "invalid default_visualizer '{slug}': expected 'liquid_halo', 'nebula_ring', \
-                     'petal_bloom', 'circular_bars', 'radial_fft', or 'linear_spectrum'"
+                     'circular_bars', 'radial_fft', or 'linear_spectrum'"
                 )
             })
     }
@@ -632,31 +629,39 @@ impl VisualizerMode {
         match self {
             Self::LiquidHalo => "Liquid Halo",
             Self::NebulaRing => "Nebula Ring",
-            Self::PetalBloom => "Petal Bloom",
             Self::CircularBars => "Circular Bars",
             Self::LinearSpectrum => "Spectrum Bars",
         }
     }
 
-    /// Returns `true` for the four radial visualizer modes.
+    /// Returns `true` for the three radial visualizer modes.
     #[must_use]
     pub const fn is_radial(self) -> bool {
         !matches!(self, Self::LinearSpectrum)
     }
 
-    /// Returns the [`RadialStyle`] corresponding to this mode, or `None` for [`Self::LinearSpectrum`].
+    /// Returns the [`RadialStyle`] corresponding to this mode and `bar_shape`, or `None` for
+    /// [`Self::LinearSpectrum`].
     #[must_use]
-    pub const fn radial_style(self) -> Option<RadialStyle> {
+    pub const fn radial_style_for(self, bar_shape: BarShape) -> Option<RadialStyle> {
         match self {
             Self::LiquidHalo => Some(RadialStyle::Wave),
             Self::NebulaRing => Some(RadialStyle::Aura),
-            Self::PetalBloom => Some(RadialStyle::Petals),
-            Self::CircularBars => Some(RadialStyle::Bars),
+            Self::CircularBars => Some(match bar_shape {
+                BarShape::Classic => RadialStyle::Bars,
+                BarShape::OrganicPetals => RadialStyle::Petals,
+            }),
             Self::LinearSpectrum => None,
         }
     }
 
-    /// Returns the Slint `visualizer_mode` integer index (`0..=4`).
+    /// Returns the default [`RadialStyle`] for this mode, or `None` for [`Self::LinearSpectrum`].
+    #[must_use]
+    pub const fn radial_style(self) -> Option<RadialStyle> {
+        self.radial_style_for(BarShape::Classic)
+    }
+
+    /// Returns the Slint `visualizer_mode` integer index (`0..=3`).
     #[must_use]
     pub const fn as_index(self) -> i32 {
         self as i32
@@ -667,9 +672,8 @@ impl VisualizerMode {
     pub const fn from_index(idx: i32) -> Self {
         match idx.rem_euclid(Self::COUNT) {
             1 => Self::NebulaRing,
-            2 => Self::PetalBloom,
-            3 => Self::CircularBars,
-            4 => Self::LinearSpectrum,
+            2 => Self::CircularBars,
+            3 => Self::LinearSpectrum,
             _ => Self::LiquidHalo,
         }
     }
@@ -684,6 +688,39 @@ impl VisualizerMode {
     #[must_use]
     pub const fn prev(self) -> Self {
         Self::from_index(self as i32 - 1)
+    }
+}
+
+/// Spoke shape for [`VisualizerMode::CircularBars`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(i32)]
+pub enum BarShape {
+    /// 48-spoke rounded-cap bars with floating rectangular peak caps.
+    #[default]
+    #[serde(rename = "classic")]
+    Classic = 0,
+    /// 2D capsule SDF petals blended into the hub with floating circular peak embers.
+    #[serde(rename = "organic_petals")]
+    OrganicPetals = 1,
+}
+
+impl BarShape {
+    /// Returns the human-readable display name.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::OrganicPetals => "Organic Petals",
+        }
+    }
+
+    /// Toggles between [`Self::Classic`] and [`Self::OrganicPetals`].
+    #[must_use]
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Classic => Self::OrganicPetals,
+            Self::OrganicPetals => Self::Classic,
+        }
     }
 }
 
@@ -856,6 +893,9 @@ pub const DEFAULT_VIZ_SILENCE_GATE_DB: i32 = -66;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RadialVizConfig {
+    /// Spoke shape (`Classic` or `OrganicPetals`, used by `CircularBars`).
+    #[serde(rename = "bar_shape")]
+    pub bar_shape: BarShape,
     /// Angular symmetry layout.
     pub symmetry: SymmetryMode,
     /// Auto-gain envelope mode.
@@ -898,6 +938,7 @@ impl RadialVizConfig {
     #[must_use]
     pub const fn liquid_halo_default() -> Self {
         Self {
+            bar_shape: BarShape::Classic,
             symmetry: SymmetryMode::Mirror2,
             agc_mode: AgcMode::Normal,
             reactivity_pct: 55,
@@ -915,6 +956,7 @@ impl RadialVizConfig {
     #[must_use]
     pub const fn nebula_ring_default() -> Self {
         Self {
+            bar_shape: BarShape::Classic,
             symmetry: SymmetryMode::Lotus3,
             agc_mode: AgcMode::Lazy,
             reactivity_pct: 35,
@@ -928,34 +970,18 @@ impl RadialVizConfig {
         }
     }
 
-    /// Curated defaults for [`VisualizerMode::PetalBloom`].
-    #[must_use]
-    pub const fn petal_bloom_default() -> Self {
-        Self {
-            symmetry: SymmetryMode::Mirror2,
-            agc_mode: AgcMode::Normal,
-            reactivity_pct: 55,
-            smoothness_pct: 50,
-            vibrancy_pct: 115,
-            glow_pct: 65,
-            beat_accent_pct: 60,
-            rotation_deg_per_sec: 0,
-            idle_breath: true,
-            show_peaks: true,
-        }
-    }
-
     /// Curated defaults for [`VisualizerMode::CircularBars`].
     #[must_use]
     pub const fn circular_bars_default() -> Self {
         Self {
+            bar_shape: BarShape::Classic,
             symmetry: SymmetryMode::Mirror2,
             agc_mode: AgcMode::Lazy,
             reactivity_pct: 65,
-            smoothness_pct: 20,
-            vibrancy_pct: 85,
-            glow_pct: 25,
-            beat_accent_pct: 20,
+            smoothness_pct: 35,
+            vibrancy_pct: 100,
+            glow_pct: 45,
+            beat_accent_pct: 40,
             rotation_deg_per_sec: 0,
             idle_breath: false,
             show_peaks: true,
@@ -970,7 +996,6 @@ impl RadialVizConfig {
                 Self::liquid_halo_default()
             }
             VisualizerMode::NebulaRing => Self::nebula_ring_default(),
-            VisualizerMode::PetalBloom => Self::petal_bloom_default(),
             VisualizerMode::CircularBars => Self::circular_bars_default(),
         }
     }
@@ -1007,6 +1032,7 @@ impl RadialVizConfig {
     #[must_use]
     pub const fn sanitized(self) -> Self {
         Self {
+            bar_shape: self.bar_shape,
             symmetry: self.symmetry,
             agc_mode: self.agc_mode,
             reactivity_pct: if self.reactivity_pct > 100 {
@@ -1101,8 +1127,6 @@ pub struct VisualizerSettings {
     pub liquid_halo: RadialVizConfig,
     /// Settings for [`VisualizerMode::NebulaRing`].
     pub nebula_ring: RadialVizConfig,
-    /// Settings for [`VisualizerMode::PetalBloom`].
-    pub petal_bloom: RadialVizConfig,
     /// Settings for [`VisualizerMode::CircularBars`].
     pub circular_bars: RadialVizConfig,
 }
@@ -1114,7 +1138,6 @@ impl Default for VisualizerSettings {
             silence_gate_db: DEFAULT_VIZ_SILENCE_GATE_DB,
             liquid_halo: RadialVizConfig::liquid_halo_default(),
             nebula_ring: RadialVizConfig::nebula_ring_default(),
-            petal_bloom: RadialVizConfig::petal_bloom_default(),
             circular_bars: RadialVizConfig::circular_bars_default(),
         }
     }
@@ -1167,7 +1190,6 @@ impl VisualizerSettings {
         }
         self.liquid_halo.validate("liquid_halo")?;
         self.nebula_ring.validate("nebula_ring")?;
-        self.petal_bloom.validate("petal_bloom")?;
         self.circular_bars.validate("circular_bars")?;
         Ok(())
     }
@@ -1178,7 +1200,6 @@ impl VisualizerSettings {
         match mode {
             VisualizerMode::LiquidHalo => Some(self.liquid_halo.sanitized()),
             VisualizerMode::NebulaRing => Some(self.nebula_ring.sanitized()),
-            VisualizerMode::PetalBloom => Some(self.petal_bloom.sanitized()),
             VisualizerMode::CircularBars => Some(self.circular_bars.sanitized()),
             VisualizerMode::LinearSpectrum => None,
         }
@@ -1193,7 +1214,6 @@ impl VisualizerSettings {
         match mode {
             VisualizerMode::LiquidHalo => Some(&mut self.liquid_halo),
             VisualizerMode::NebulaRing => Some(&mut self.nebula_ring),
-            VisualizerMode::PetalBloom => Some(&mut self.petal_bloom),
             VisualizerMode::CircularBars => Some(&mut self.circular_bars),
             VisualizerMode::LinearSpectrum => None,
         }

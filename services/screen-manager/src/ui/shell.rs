@@ -215,7 +215,6 @@ struct SettingsModels {
     visualizer: Rc<VecModel<SettingRowItem>>,
     viz_liquid_halo: Rc<VecModel<SettingRowItem>>,
     viz_nebula_ring: Rc<VecModel<SettingRowItem>>,
-    viz_petal_bloom: Rc<VecModel<SettingRowItem>>,
     viz_circular_bars: Rc<VecModel<SettingRowItem>>,
     viz_spectrum_bars: Rc<VecModel<SettingRowItem>>,
     advanced: Rc<VecModel<SettingRowItem>>,
@@ -576,10 +575,6 @@ impl AppShell {
                 default_cfg,
                 SettingTier::VizNebulaRing,
             ))),
-            viz_petal_bloom: Rc::new(VecModel::from(Self::build_setting_rows(
-                default_cfg,
-                SettingTier::VizPetalBloom,
-            ))),
             viz_circular_bars: Rc::new(VecModel::from(Self::build_setting_rows(
                 default_cfg,
                 SettingTier::VizCircularBars,
@@ -602,7 +597,6 @@ impl AppShell {
         window.set_visualizer_settings(ModelRc::from(Rc::clone(&models.visualizer)));
         window.set_viz_liquid_halo_settings(ModelRc::from(Rc::clone(&models.viz_liquid_halo)));
         window.set_viz_nebula_ring_settings(ModelRc::from(Rc::clone(&models.viz_nebula_ring)));
-        window.set_viz_petal_bloom_settings(ModelRc::from(Rc::clone(&models.viz_petal_bloom)));
         window.set_viz_circular_bars_settings(ModelRc::from(Rc::clone(&models.viz_circular_bars)));
         window.set_viz_spectrum_bars_settings(ModelRc::from(Rc::clone(&models.viz_spectrum_bars)));
         window.set_advanced_settings(ModelRc::from(Rc::clone(&models.advanced)));
@@ -713,7 +707,6 @@ impl AppShell {
             (SettingTier::Visualizer, &models.visualizer),
             (SettingTier::VizLiquidHalo, &models.viz_liquid_halo),
             (SettingTier::VizNebulaRing, &models.viz_nebula_ring),
-            (SettingTier::VizPetalBloom, &models.viz_petal_bloom),
             (SettingTier::VizCircularBars, &models.viz_circular_bars),
             (SettingTier::VizSpectrumBars, &models.viz_spectrum_bars),
             (SettingTier::Advanced, &models.advanced),

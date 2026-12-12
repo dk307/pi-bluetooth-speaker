@@ -9,8 +9,8 @@ use crate::config::{RadialStyle, RadialVizConfig, VisualizerSettings};
 use crate::ui::{MainWindow, MaterialPalette, SpectrumBandItem};
 use crate::visualizer::dsp_math::ERB_BAND_COUNT;
 use crate::visualizer::{
-    RADIAL_GPU_SIZE, RadialFftRenderer, RadialFrameParams, RadialGpuShared, RadialPalette,
-    VisualizerMode, VisualizerOutput, attach_radial_gpu_notifier,
+    RADIAL_GPU_HEIGHT, RADIAL_GPU_WIDTH, RadialFftRenderer, RadialFrameParams, RadialGpuShared,
+    RadialPalette, VisualizerMode, VisualizerOutput, attach_radial_gpu_notifier,
 };
 
 /// Minimum normalized bar/peak delta (~0.2 px radial) before pushing a radial update.
@@ -103,7 +103,9 @@ impl VisualizerUiState {
         settings: &VisualizerSettings,
         out: &VisualizerOutput,
     ) {
-        if let (Some(style), Some(cfg)) = (mode.radial_style(), settings.radial_config(mode)) {
+        if let Some(cfg) = settings.radial_config(mode)
+            && let Some(style) = mode.radial_style_for(cfg.bar_shape)
+        {
             let palette = radial_palette(window);
             let gpu_needs_first_bind =
                 !self.radial_gpu_bound.get() && self.radial_gpu.borrow().is_ready();
@@ -166,7 +168,7 @@ impl VisualizerUiState {
     ) {
         let gpu_img = self.radial_gpu.borrow_mut().queue_frame_params(params);
         let img = if let Some(gpu_img) = gpu_img {
-            debug_assert_eq!(gpu_img.size(), [RADIAL_GPU_SIZE, RADIAL_GPU_SIZE].into());
+            debug_assert_eq!(gpu_img.size(), [RADIAL_GPU_WIDTH, RADIAL_GPU_HEIGHT].into());
             self.radial_gpu_bound.set(true);
             gpu_img
         } else {

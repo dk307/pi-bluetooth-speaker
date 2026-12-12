@@ -431,7 +431,6 @@ export component SettingsView inherits VerticalLayout {
     in property <[SettingRowItem]> visualizer_settings;
     in property <[SettingRowItem]> viz_liquid_halo_settings;
     in property <[SettingRowItem]> viz_nebula_ring_settings;
-    in property <[SettingRowItem]> viz_petal_bloom_settings;
     in property <[SettingRowItem]> viz_circular_bars_settings;
     in property <[SettingRowItem]> viz_spectrum_bars_settings;
     in property <[SettingRowItem]> advanced_settings;
@@ -644,7 +643,6 @@ export component SettingsView inherits VerticalLayout {
         for entry[idx] in [
             { title: "Liquid Halo" },
             { title: "Nebula Ring" },
-            { title: "Petal Bloom" },
             { title: "Circular Bars" },
             { title: "Spectrum Bars" },
         ] : ExpressiveListRow {
@@ -662,12 +660,11 @@ export component SettingsView inherits VerticalLayout {
         }
     }
 
-    // View 2c-i: Dedicated per-visualizer customization sub-screen (0..=4) with Reset to Defaults.
+    // View 2c-i: Dedicated per-visualizer customization sub-screen (0..=3) with Reset to Defaults.
     if root.show_visualizer && root.active_visualizer_subscreen >= 0 && !root.show_themes && !root.show_cover_art : SettingSubScreen {
         rows: root.active_visualizer_subscreen == 0 ? root.viz_liquid_halo_settings
             : root.active_visualizer_subscreen == 1 ? root.viz_nebula_ring_settings
-            : root.active_visualizer_subscreen == 2 ? root.viz_petal_bloom_settings
-            : root.active_visualizer_subscreen == 3 ? root.viz_circular_bars_settings
+            : root.active_visualizer_subscreen == 2 ? root.viz_circular_bars_settings
             : root.viz_spectrum_bars_settings;
         setting_step(id, dir) => { root.setting_step(id, dir); }
         setting_toggle(id, right) => { root.setting_toggle(id, right); }

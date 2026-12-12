@@ -184,10 +184,9 @@ impl VisualizerController {
             .min(Duration::from_millis(100));
         self.last_tick = Some(now);
 
-        if let (Some(style), Some(radial_cfg)) = (
-            self.mode.radial_style(),
-            self.settings.radial_config(self.mode),
-        ) {
+        if let Some(radial_cfg) = self.settings.radial_config(self.mode)
+            && let Some(style) = self.mode.radial_style_for(radial_cfg.bar_shape)
+        {
             if let Some(spec) = self.spectrum_slot.take() {
                 let agc_dt = self
                     .last_agc_update

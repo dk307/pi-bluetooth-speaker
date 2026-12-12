@@ -13,20 +13,24 @@ use crate::config::{RadialStyle, SymmetryMode};
 use super::dsp_math::ERB_BAND_COUNT;
 use super::palette::{GradientLut, RadialPalette};
 
-/// Width and height in pixels of the half-resolution Radial CPU render buffer (`2 * 114`),
-/// upscaled 2× by the GPU texture sampler to `456×456`.
-pub const RADIAL_BUF_SIZE: u32 = 228;
+/// Width in pixels of the half-resolution Radial CPU render buffer (`400×240`),
+/// upscaled 2× by the GPU texture sampler to full-screen `800×480`.
+pub const RADIAL_BUF_WIDTH: u32 = 400;
 
-const RADIAL_BUF_USIZE: usize = RADIAL_BUF_SIZE as usize;
-const RADIAL_CENTER: f32 = 114.0;
+/// Height in pixels of the half-resolution Radial CPU render buffer (`400×240`).
+pub const RADIAL_BUF_HEIGHT: u32 = 240;
+
+const RADIAL_BUF_W_USIZE: usize = RADIAL_BUF_WIDTH as usize;
+const RADIAL_BUF_H_USIZE: usize = RADIAL_BUF_HEIGHT as usize;
+const RADIAL_CENTER_X: f32 = 200.0;
+const RADIAL_CENTER_Y: f32 = 120.0;
 const R_INNER: f32 = 61.0;
-const MAX_BAR_LEN: f32 = 51.0;
+const MAX_BAR_LEN: f32 = 48.0;
 const MIN_BAR_LEN: f32 = 1.5;
 const ANNULUS_MIN_R: f32 = R_INNER - 2.0;
-const ANNULUS_MAX_R: f32 = RADIAL_CENTER;
 const PROFILE_BINS: usize = 360;
 const GLOW_LUT_SIZE: usize = 256;
-const GLOW_LUT_MAX_PX: f32 = 20.0;
+const GLOW_LUT_MAX_PX: f32 = 48.0;
 
 /// Complete per-frame rendering parameters shared by both the GPU shader and CPU LUT fallback.
 #[derive(Debug, Clone, PartialEq)]
@@ -169,24 +173,24 @@ impl Default for RadialFftRenderer {
 }
 
 impl RadialFftRenderer {
-    /// Precomputes the `228×228` active annulus pixel LUT, glow LUT, and ping-pong buffers.
+    /// Precomputes the `400×240` outer-hub pixel LUT, glow LUT, and ping-pong buffers.
     #[must_use]
     pub fn new() -> Self {
-        let mut pixels = Vec::with_capacity(31_000);
-        for y in 0..RADIAL_BUF_USIZE {
-            for x in 0..RADIAL_BUF_USIZE {
+        let mut pixels = Vec::with_capacity(85_000);
+        for y in 0..RADIAL_BUF_H_USIZE {
+            for x in 0..RADIAL_BUF_W_USIZE {
                 #[expect(
                     clippy::cast_precision_loss,
-                    reason = "x and y are bounded by 0..228 which is exact in f32"
+                    reason = "x and y are bounded by 0..400 which is exact in f32"
                 )]
-                let dx = x as f32 + 0.5 - RADIAL_CENTER;
+                let dx = x as f32 + 0.5 - RADIAL_CENTER_X;
                 #[expect(
                     clippy::cast_precision_loss,
-                    reason = "x and y are bounded by 0..228 which is exact in f32"
+                    reason = "x and y are bounded by 0..240 which is exact in f32"
                 )]
-                let dy = y as f32 + 0.5 - RADIAL_CENTER;
+                let dy = y as f32 + 0.5 - RADIAL_CENTER_Y;
                 let r = dx.hypot(dy);
-                if !(ANNULUS_MIN_R..=ANNULUS_MAX_R).contains(&r) {
+                if r < ANNULUS_MIN_R {
                     continue;
                 }
                 // Clockwise angle from 12 o'clock (dx=0, dy<0) in [0, 2π).
@@ -208,7 +212,7 @@ impl RadialFftRenderer {
                     reason = "angle_idx < 360 fits in u16"
                 )]
                 pixels.push(AnnulusPixel {
-                    byte_offset: (y * RADIAL_BUF_USIZE + x) * 4,
+                    byte_offset: (y * RADIAL_BUF_W_USIZE + x) * 4,
                     angle_idx: angle_idx as u16,
                     radius_px: r,
                 });
@@ -222,7 +226,7 @@ impl RadialFftRenderer {
                 reason = "i is in 0..256 which is exact in f32"
             )]
             let dist_px = (i as f32 / (GLOW_LUT_SIZE - 1) as f32) * GLOW_LUT_MAX_PX;
-            *slot = (-dist_px / 5.5).exp();
+            *slot = (-dist_px / 9.0).exp();
         }
 
         let palette = RadialPalette::default();
@@ -240,8 +244,8 @@ impl RadialFftRenderer {
             r_peak: [R_INNER; PROFILE_BINS],
             spoke_mask: [1.0; PROFILE_BINS],
             buffers: [
-                SharedPixelBuffer::new(RADIAL_BUF_SIZE, RADIAL_BUF_SIZE),
-                SharedPixelBuffer::new(RADIAL_BUF_SIZE, RADIAL_BUF_SIZE),
+                SharedPixelBuffer::new(RADIAL_BUF_WIDTH, RADIAL_BUF_HEIGHT),
+                SharedPixelBuffer::new(RADIAL_BUF_WIDTH, RADIAL_BUF_HEIGHT),
             ],
             next_buf: 0,
         }
@@ -448,12 +452,12 @@ fn shade_pixel(
             )
         }
         RadialStyle::Aura => {
-            let reach = (7.0 + (r_f - R_INNER) * 0.90 + beat_hub_boost * 2.0).max(7.0);
+            let reach = (9.0 + (r_f - R_INNER) * 1.40 + beat_hub_boost * 2.5).max(9.0);
             let dr = (r - R_INNER).max(0.0);
             let norm = dr / reach;
-            let density = (-norm.powf(1.85)).exp();
+            let density = (-norm.powf(1.75)).exp();
             let ring = (1.0 - ((r - R_INNER).abs() / 2.2)).clamp(0.0, 1.0) * 0.55;
-            let gt = (dr / MAX_BAR_LEN).clamp(0.0, 1.0);
+            let gt = ((dr / (MAX_BAR_LEN * 1.35)) + ang_wash).clamp(0.0, 1.0);
             let a = (density * (0.55 + 0.45 * glow_strength) + ring).clamp(0.0, 1.0);
             (0.0, a, gt)
         }

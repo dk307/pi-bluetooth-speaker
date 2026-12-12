@@ -168,7 +168,6 @@ fn settings_catalog_spectrum_style_and_fps_toggles() {
     assert_eq!(VisualizerAutoStartSecs::try_from(15).unwrap().value(), 15);
     assert_eq!(VisualizerMode::LiquidHalo.slug(), "liquid_halo");
     assert_eq!(VisualizerMode::NebulaRing.slug(), "nebula_ring");
-    assert_eq!(VisualizerMode::PetalBloom.slug(), "petal_bloom");
     assert_eq!(VisualizerMode::CircularBars.slug(), "circular_bars");
     assert_eq!(VisualizerMode::LinearSpectrum.slug(), "linear_spectrum");
     // Backward-compatible alias for existing config files.
@@ -372,12 +371,12 @@ fn visualizer_bridge_updates_24_band_vec_model() {
     bridge.apply_output(&jitter);
     assert!((bands.row_data(0).unwrap().value - 0.6).abs() < 1e-5);
 
-    // Radial mode renders a 228x228 SharedPixelBuffer image with non-zero pixels.
+    // Radial mode renders a 400x240 SharedPixelBuffer image with non-zero pixels.
     let settings = screen_manager::config::VisualizerSettings::default();
     bridge.apply_for_mode(&window, VisualizerMode::LiquidHalo, &settings, &out);
     let radial_img = window.get_viz_radial_image();
-    assert_eq!(radial_img.size().width, 228);
-    assert_eq!(radial_img.size().height, 228);
+    assert_eq!(radial_img.size().width, 400);
+    assert_eq!(radial_img.size().height, 240);
     let rgba = radial_img.to_rgba8_premultiplied().expect("rgba8 buffer");
     assert!(rgba.as_bytes().iter().any(|&b| b != 0));
 }
@@ -423,10 +422,11 @@ fn visualizer_radial_recolors_on_theme_change() {
 #[test]
 fn radial_gpu_spoke_band_mapping_matches_butterfly_symmetry() {
     use screen_manager::visualizer::{
-        RADIAL_GPU_SIZE, RadialGpuShared, RadialPalette, spoke_band_index,
+        RADIAL_GPU_HEIGHT, RADIAL_GPU_WIDTH, RadialGpuShared, RadialPalette, spoke_band_index,
     };
 
-    assert_eq!(RADIAL_GPU_SIZE, 456);
+    assert_eq!(RADIAL_GPU_WIDTH, 800);
+    assert_eq!(RADIAL_GPU_HEIGHT, 480);
 
     let mut counts = [0u32; ERB_BAND_COUNT];
     for spoke in 0..48 {
@@ -711,7 +711,7 @@ fn organic_ballistics_gravity_echo_smoothing_beat_and_idle() {
     // Monstercat spatial smoothing on Petals/Bars must never bury peak caps inside bars.
     let mut spike = [0.0_f32; ERB_BAND_COUNT];
     spike[12] = 0.9;
-    let petal_cfg = RadialVizConfig::petal_bloom_default();
+    let petal_cfg = RadialVizConfig::circular_bars_default();
     let mut petal_b = OrganicBallistics::new();
     let petal_step = petal_b.step(&spike, dt, RadialStyle::Petals, &petal_cfg, false);
     for i in 0..ERB_BAND_COUNT {
@@ -781,7 +781,8 @@ fn oklch_palette_remapping_and_gradient_lut() {
 fn radial_cpu_1d_polar_renderer_covers_all_styles_and_symmetries() {
     use screen_manager::config::{RadialStyle, SymmetryMode};
     use screen_manager::visualizer::{
-        RADIAL_BUF_SIZE, RadialFftRenderer, RadialFrameParams, spoke_band_index_for,
+        RADIAL_BUF_HEIGHT, RADIAL_BUF_WIDTH, RadialFftRenderer, RadialFrameParams,
+        spoke_band_index_for,
     };
 
     for sym in [
@@ -818,8 +819,8 @@ fn radial_cpu_1d_polar_renderer_covers_all_styles_and_symmetries() {
             ..RadialFrameParams::default()
         };
         let img = renderer.render_frame(&params);
-        assert_eq!(img.size().width, RADIAL_BUF_SIZE);
-        assert_eq!(img.size().height, RADIAL_BUF_SIZE);
+        assert_eq!(img.size().width, RADIAL_BUF_WIDTH);
+        assert_eq!(img.size().height, RADIAL_BUF_HEIGHT);
         let rgba = img.to_rgba8_premultiplied().expect("rgba8");
         assert!(
             rgba.as_bytes().iter().any(|&b| b != 0),
@@ -843,11 +844,23 @@ fn per_visualizer_settings_subscreens_and_reset_to_defaults() {
     // Every visualizer mode has its own non-empty settings sub-screen model.
     assert!(shell.window().get_viz_liquid_halo_settings().row_count() >= 9);
     assert!(shell.window().get_viz_nebula_ring_settings().row_count() >= 9);
-    assert!(shell.window().get_viz_petal_bloom_settings().row_count() >= 10);
-    assert!(shell.window().get_viz_circular_bars_settings().row_count() >= 10);
+    assert!(shell.window().get_viz_circular_bars_settings().row_count() >= 11);
     assert_eq!(
         shell.window().get_viz_spectrum_bars_settings().row_count(),
         1
+    );
+
+    // CircularBars supports toggling BarShape between Classic and Organic Petals.
+    let shape_id = SettingId::Radial(VisualizerMode::CircularBars, RadialParam::BarShape);
+    let mut shape_cfg = CoreConfig::default();
+    assert!(apply_step(&mut shape_cfg, shape_id, 1));
+    assert_eq!(
+        shape_cfg.visualizer.circular_bars.bar_shape,
+        screen_manager::config::BarShape::OrganicPetals
+    );
+    assert_eq!(
+        row_state(&shape_cfg, find_setting(shape_id)).value_text,
+        "Organic Petals"
     );
 
     // Mutate Liquid Halo settings via catalog and verify round-trip + reset.
@@ -893,12 +906,12 @@ fn per_visualizer_settings_subscreens_and_reset_to_defaults() {
         screen_manager::config::RadialVizConfig::liquid_halo_default()
     );
 
-    // Resetting Spectrum Bars (mode 4) restores LED mask to true.
+    // Resetting Spectrum Bars (mode 3) restores LED mask to true.
     shell
         .window()
         .invoke_setting_toggle("spectrum_led_mask".into(), false);
     assert!(!shell.current_config().spectrum_led_mask);
-    shell.window().invoke_reset_visualizer_settings(4);
+    shell.window().invoke_reset_visualizer_settings(3);
     assert!(shell.current_config().spectrum_led_mask);
 
     // VisualizerSettings::validate rejects out-of-range fields on config load.

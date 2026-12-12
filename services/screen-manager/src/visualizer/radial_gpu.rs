@@ -24,10 +24,14 @@ use super::dsp_math::ERB_BAND_COUNT;
 use super::palette::{GPU_GRADIENT_STOPS, GradientLut, RadialPalette};
 use super::radial_render::{RadialFrameParams, spoke_band_index_for};
 
-/// Native pixel width and height of the GPU-rendered Radial FBO texture (`456×456`).
-pub const RADIAL_GPU_SIZE: u32 = 456;
+/// Native pixel width of the GPU-rendered full-screen Radial FBO texture (`800×480`).
+pub const RADIAL_GPU_WIDTH: u32 = 800;
 
-const RADIAL_GPU_SIZE_I32: i32 = 456;
+/// Native pixel height of the GPU-rendered full-screen Radial FBO texture (`800×480`).
+pub const RADIAL_GPU_HEIGHT: u32 = 480;
+
+const RADIAL_GPU_WIDTH_I32: i32 = 800;
+const RADIAL_GPU_HEIGHT_I32: i32 = 480;
 
 const VERTEX_SHADER_SRC: &str = r"#version 310 es
 void main() {
@@ -58,9 +62,9 @@ uniform int u_show_peaks;
 
 out vec4 frag_color;
 
-const float CENTER = 228.0;
+const vec2 CENTER = vec2(400.0, 240.0);
 const float R_INNER = 122.0;
-const float MAX_BAR_LEN = 102.0;
+const float MAX_BAR_LEN = 96.0;
 const float R_OUTER = R_INNER + MAX_BAR_LEN;
 const float MIN_BAR_LEN = 3.0;
 const float PI = 3.14159265358979323846;
@@ -183,9 +187,9 @@ float sd_spoke_capsule(vec2 d, int k, float cap_r, out float out_bar_len, out fl
 }
 
 void main() {
-    vec2 p_raw = gl_FragCoord.xy - vec2(CENTER);
+    vec2 p_raw = gl_FragCoord.xy - CENTER;
     float r2 = dot(p_raw, p_raw);
-    if (r2 < (R_INNER - 4.0) * (R_INNER - 4.0) || r2 > (CENTER) * (CENTER)) {
+    if (r2 < (R_INNER - 4.0) * (R_INNER - 4.0)) {
         frag_color = vec4(0.0);
         return;
     }
@@ -246,23 +250,23 @@ void main() {
         // Highlight silk crest toward the vibrant tip stop.
         core_col = mix(core_col, sample_lut(1.0), silk_crest * 0.65);
 
-        float outer_bloom = exp(-max(d_front, 0.0) / 11.0) * glow_gain * 0.78 * inner_mask;
-        float echo_bloom = exp(-max(d_echo, 0.0) / 14.0) * glow_gain * 0.42 * inner_mask;
+        float outer_bloom = exp(-max(d_front, 0.0) / 18.0) * glow_gain * 0.78 * inner_mask;
+        float echo_bloom = exp(-max(d_echo, 0.0) / 24.0) * glow_gain * 0.44 * inner_mask;
         float hub_aura = smoothstep(5.0 + 4.5 * u_beat, 0.0, abs(r - R_INNER)) * (0.30 + 0.45 * u_beat);
         glow_alpha = clamp(max(outer_bloom, echo_bloom) + hub_aura, 0.0, 1.0);
         glow_col = sample_lut(clamp(grad_t + 0.15, 0.0, 1.0));
     } else if (u_style == 1) {
-        // Style 1: Aura — Nebula Ring (soft radial corona density + harmonic ripple)
+        // Style 1: Aura — Nebula Ring (soft radial corona bleeding across the full 800x480 screen)
         float u = (theta / TWO_PI) * 48.0;
         float ripple = 0.04 * sin(3.0 * theta + 0.8 * u_time);
         float vf = clamp(catmull_rom_bars(u) + ripple, 0.0, 1.0);
         float ve = clamp(catmull_rom_echo(u + 0.5) - ripple * 0.5, 0.0, 1.0);
 
-        float reach = 14.0 + 78.0 * max(vf, ve * 0.85) + 12.0 * u_beat + idle_px * 1.5;
+        float reach = 18.0 + 135.0 * max(vf, ve * 0.85) + 18.0 * u_beat + idle_px * 1.5;
         float dr = max(r - R_INNER, 0.0);
-        float density = exp(-pow(dr / max(reach, 1.0), 1.85));
+        float density = exp(-pow(dr / max(reach, 1.0), 1.75));
         float inner_ring = smoothstep(4.5, 0.0, abs(r - R_INNER)) * (0.45 + 0.35 * u_beat);
-        float grad_t = clamp((dr / MAX_BAR_LEN) * 0.85 + vf * 0.25 + ang_wash, 0.0, 1.0);
+        float grad_t = clamp((dr / (MAX_BAR_LEN * 1.35)) * 0.85 + vf * 0.25 + ang_wash, 0.0, 1.0);
 
         core_alpha = inner_ring * 0.65;
         core_col = sample_lut(clamp(grad_t + 0.2, 0.0, 1.0));
@@ -523,7 +527,7 @@ impl GlRadialResources {
                     gl.create_vertex_array()
                         .map_err(|e| format!("create_vertex_array failed: {e}"))?,
                 );
-                let size = [RADIAL_GPU_SIZE, RADIAL_GPU_SIZE].into();
+                let size = [RADIAL_GPU_WIDTH, RADIAL_GPU_HEIGHT].into();
                 for _ in 0..2 {
                     let tex = create_rgba8_texture(&gl)?;
                     textures.push(tex);
@@ -615,7 +619,7 @@ impl GlRadialResources {
             let was_cull = gl.is_enabled(glow::CULL_FACE);
 
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbos[slot]));
-            gl.viewport(0, 0, RADIAL_GPU_SIZE_I32, RADIAL_GPU_SIZE_I32);
+            gl.viewport(0, 0, RADIAL_GPU_WIDTH_I32, RADIAL_GPU_HEIGHT_I32);
             gl.color_mask(true, true, true, true);
             gl.disable(glow::BLEND);
             gl.disable(glow::SCISSOR_TEST);
@@ -737,7 +741,8 @@ fn handle_notifier_event(
                     resources.render_slot(slot, &frame, &grad_rgb);
                     *gpu_res = Some(resources);
                     tracing::info!(
-                        size = RADIAL_GPU_SIZE,
+                        width = RADIAL_GPU_WIDTH,
+                        height = RADIAL_GPU_HEIGHT,
                         "Radial multi-style GLES 3.1 FBO renderer initialized"
                     );
                 }
@@ -909,8 +914,8 @@ unsafe fn create_rgba8_texture(gl: &glow::Context) -> Result<glow::Texture, Stri
             glow::TEXTURE_2D,
             0,
             glow::RGBA8.cast_signed(),
-            RADIAL_GPU_SIZE_I32,
-            RADIAL_GPU_SIZE_I32,
+            RADIAL_GPU_WIDTH_I32,
+            RADIAL_GPU_HEIGHT_I32,
             0,
             glow::RGBA,
             glow::UNSIGNED_BYTE,
