@@ -252,7 +252,7 @@ pub struct RealDns(Box<TokioResolver>);
 /// DNS lookup seam for Radio-Browser mirror discovery.
 ///
 /// Production uses [`MirrorDns::Real`] (a `hickory-resolver` instance); tests
-/// inject scripted answers through [`MirrorDns::Scripted`] so the
+/// inject scripted answers through `MirrorDns::Scripted` so the
 /// SRV → PTR → static orchestration is hermetically coverable without real
 /// DNS.
 #[derive(Debug)]
