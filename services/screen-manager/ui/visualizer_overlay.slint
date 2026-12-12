@@ -18,7 +18,7 @@ export component VisualizerOverlay inherits Rectangle {
     clip: true;
     background: MaterialPalette.background;
 
-    // 0 = Radial FFT, 1 = 24-Band ERB Linear Spectrum
+    // 0 = Liquid Halo, 1 = Nebula Ring, 2 = Circular Bars, 3 = Spectrum Bars
     in property <int> visualizer_mode: 0;
     in property <[SpectrumBandItem]> spectrum_bands;
     in property <image> radial_image;
@@ -28,16 +28,15 @@ export component VisualizerOverlay inherits Rectangle {
     in property <string> active_source_id: "bluetooth";
 
     callback close_requested();
+    callback settings_requested();
     callback next_visualizer();
     callback prev_visualizer();
 
-    // Mode 0: Bilateral 48-Bar Radial FFT Visualizer (pre-rendered SharedPixelBuffer)
-    if root.visualizer_mode == 0 : Rectangle {
+    // Modes 0..=2: Radial visualizers (Liquid Halo, Nebula Ring, Circular Bars)
+    if root.visualizer_mode != 3 : Rectangle {
         property <length> cx: 400px;
         property <length> cy: 240px;
         property <length> r_inner: 122px;
-        property <length> max_bar_len: 102px;
-        property <length> r_outer: r_inner + max_bar_len;
 
         width: 100%;
         height: 100%;
@@ -58,12 +57,12 @@ export component VisualizerOverlay inherits Rectangle {
             cache-rendering-hint: true;
         }
 
-        // Single pre-rendered 48-spoke Radial FFT buffer (456×456 centered on 400×240)
+        // Full-screen 800×480 Radial buffer so glow and corona bleed smoothly across the display
         Image {
-            x: cx - 228px;
-            y: cy - 228px;
-            width: 456px;
-            height: 456px;
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
             source: root.radial_image;
             image-fit: fill;
         }
@@ -102,8 +101,8 @@ export component VisualizerOverlay inherits Rectangle {
         }
     }
 
-    // Mode 1: 24-Band ERB Linear Frequency Spectrum
-    if root.visualizer_mode == 1 : Rectangle {
+    // Mode 3: 24-Band ERB Linear Frequency Spectrum
+    if root.visualizer_mode == 3 : Rectangle {
         width: 100%;
         height: 100%;
         background: MaterialPalette.background;
@@ -184,26 +183,67 @@ export component VisualizerOverlay inherits Rectangle {
         }
     }
 
-    // Gesture layer: swipe left/right cycles visualizers; tap returns to Now Playing.
-    swipe := SwipeGestureHandler {
+    // Gesture layer: single TouchArea handles swipe left/right, 550ms long-press, and tap
+    // without SwipeGestureHandler swallowing `pressed` state during holds.
+    touch := TouchArea {
+        property <bool> is_pressing: false;
+        property <bool> long_press_fired: false;
+        property <bool> long_press_cancelled: false;
+        property <length> press_x: 0px;
+        property <length> press_y: 0px;
         width: 100%;
         height: 100%;
-        handle-swipe-left: true;
-        handle-swipe-right: true;
 
-        swiped => {
-            if (self.current-position.x - self.pressed-position.x < -40px) {
-                root.next_visualizer();
-            } else if (self.current-position.x - self.pressed-position.x > 40px) {
-                root.prev_visualizer();
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                self.press_x = self.mouse-x;
+                self.press_y = self.mouse-y;
+                self.long_press_fired = false;
+                self.long_press_cancelled = false;
+                self.is_pressing = true;
+            } else if (event.kind == PointerEventKind.up) {
+                if (self.is_pressing) {
+                    self.is_pressing = false;
+                    if (!self.long_press_fired) {
+                        if (self.mouse-x - self.press_x < -40px) {
+                            root.next_visualizer();
+                        } else if (self.mouse-x - self.press_x > 40px) {
+                            root.prev_visualizer();
+                        } else if (Math.abs(self.mouse-x - self.press_x) < 20px
+                            && Math.abs(self.mouse-y - self.press_y) < 20px) {
+                            root.close_requested();
+                        }
+                    } else {
+                        self.long_press_fired = false;
+                    }
+                }
+            } else if (event.kind == PointerEventKind.cancel) {
+                self.is_pressing = false;
+                self.long_press_fired = false;
+                self.long_press_cancelled = false;
             }
         }
 
-        TouchArea {
-            width: 100%;
-            height: 100%;
-            clicked => {
-                root.close_requested();
+        moved => {
+            if (self.is_pressing
+                && (Math.abs(self.mouse-x - self.press_x) >= 20px
+                    || Math.abs(self.mouse-y - self.press_y) >= 20px)) {
+                self.long_press_cancelled = true;
+            }
+        }
+    }
+
+    long_press_timer := Timer {
+        interval: 550ms;
+        running: touch.is_pressing && !touch.long_press_fired && !touch.long_press_cancelled;
+        triggered => {
+            if (touch.is_pressing
+                && Math.abs(touch.mouse-x - touch.press_x) < 20px
+                && Math.abs(touch.mouse-y - touch.press_y) < 20px) {
+                touch.long_press_fired = true;
+                root.settings_requested();
+            } else {
+                touch.long_press_cancelled = true;
             }
         }
     }

@@ -23,6 +23,7 @@ export component MainViewport inherits Rectangle {
     in-out property <bool> show_cover_art_providers: false;
     in-out property <bool> show_cover_art_advanced: false;
     in-out property <bool> show_visualizer: false;
+    in-out property <int> active_visualizer_subscreen: -1;
     in-out property <bool> show_advanced: false;
     in-out property <bool> show_widget_preview: false;
     in property <[SettingRowItem]> basic_settings;
@@ -30,6 +31,10 @@ export component MainViewport inherits Rectangle {
     in property <[SettingRowItem]> cover_art_provider_settings;
     in property <[SettingRowItem]> cover_art_advanced_settings;
     in property <[SettingRowItem]> visualizer_settings;
+    in property <[SettingRowItem]> viz_liquid_halo_settings;
+    in property <[SettingRowItem]> viz_nebula_ring_settings;
+    in property <[SettingRowItem]> viz_circular_bars_settings;
+    in property <[SettingRowItem]> viz_spectrum_bars_settings;
     in property <[SettingRowItem]> advanced_settings;
     in-out property <string> speaker_alias: "DietPi Speaker";
     in-out property <string> general_device_name_draft: "DietPi Speaker";
@@ -84,6 +89,7 @@ export component MainViewport inherits Rectangle {
     callback font_scale_changed(float);
     callback setting_step(string, int);
     callback setting_toggle(string, bool);
+    callback reset_visualizer_settings(int);
     callback save_device_name(string);
 
     // Tab 0: Now Playing
@@ -211,6 +217,7 @@ export component MainViewport inherits Rectangle {
             show_cover_art_providers <=> root.show_cover_art_providers;
             show_cover_art_advanced <=> root.show_cover_art_advanced;
             show_visualizer <=> root.show_visualizer;
+            active_visualizer_subscreen <=> root.active_visualizer_subscreen;
             show_advanced <=> root.show_advanced;
             show_widget_preview <=> root.show_widget_preview;
             speaker_alias <=> root.speaker_alias;
@@ -223,6 +230,10 @@ export component MainViewport inherits Rectangle {
             cover_art_provider_settings: root.cover_art_provider_settings;
             cover_art_advanced_settings: root.cover_art_advanced_settings;
             visualizer_settings: root.visualizer_settings;
+            viz_liquid_halo_settings: root.viz_liquid_halo_settings;
+            viz_nebula_ring_settings: root.viz_nebula_ring_settings;
+            viz_circular_bars_settings: root.viz_circular_bars_settings;
+            viz_spectrum_bars_settings: root.viz_spectrum_bars_settings;
             advanced_settings: root.advanced_settings;
             bluetooth_clicked => { root.open_bluetooth_devices(); }
             network_clicked => { root.open_network_settings(); }
@@ -232,6 +243,7 @@ export component MainViewport inherits Rectangle {
             font_scale_changed(val) => { root.font_scale_changed(val); }
             setting_step(id, dir) => { root.setting_step(id, dir); }
             setting_toggle(id, right) => { root.setting_toggle(id, right); }
+            reset_visualizer_settings(mode) => { root.reset_visualizer_settings(mode); }
             save_device_name(name) => { root.save_device_name(name); }
         }
     }

@@ -11,16 +11,35 @@ use speaker_dsp::{
 use tokio::sync::mpsc;
 
 pub use crate::config::VisualizerMode;
+use crate::config::VisualizerSettings;
 
-use super::dsp_math::{ERB_BAND_COUNT, ErbBandMapper, SpectrumBallistics};
+use super::dsp_math::{
+    AdaptiveWindowAgc, ERB_BAND_COUNT, ErbBandMapper, OrganicBallistics, SpectrumBallistics,
+};
 
-/// Output snapshot produced on each UI timer tick (`~33 Hz`).
+/// Interpolation window matching the 40 Hz `CamillaDSP` spectrum cadence (`25 ms`).
+const DSP_INTERP_WINDOW_SECS: f32 = 0.025;
+/// `20 * TAU` is an integer multiple of `2π` for all shader harmonics (`0.25, 0.4, 0.6, 0.8`),
+/// keeping phase continuous while preserving sub-millisecond `f32` precision indefinitely.
+const CLOCK_WRAP_SECS: f64 = 20.0 * std::f64::consts::TAU;
+
+/// Output snapshot produced on each UI timer tick (`33 Hz` or `60 Hz`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisualizerOutput {
     /// Smoothed 24-band ERB bar heights (`0.0..=1.0`).
     pub spectrum_bars: [f32; ERB_BAND_COUNT],
-    /// 24-band peak-hold cap positions (`0.0..=1.0`).
+    /// 24-band peak-hold cap/ember positions (`0.0..=1.0`).
     pub spectrum_peaks: [f32; ERB_BAND_COUNT],
+    /// Slower-decaying 24-band echo ribbon heights (`0.0..=1.0`).
+    pub echo_bars: [f32; ERB_BAND_COUNT],
+    /// Low-mid percussive onset pulse (`0.0..=1.0`).
+    pub beat_pulse: f32,
+    /// Calm idle-breathing envelope (`0.0..=1.0`).
+    pub idle_mix: f32,
+    /// Continuous per-session animation clock in seconds (reset when opening/switching visualizer).
+    pub elapsed_secs: f32,
+    /// Accumulated ring rotation angle in radians (`0..2π`).
+    pub rotation_rad: f32,
 }
 
 impl Default for VisualizerOutput {
@@ -28,6 +47,11 @@ impl Default for VisualizerOutput {
         Self {
             spectrum_bars: [0.0; ERB_BAND_COUNT],
             spectrum_peaks: [0.0; ERB_BAND_COUNT],
+            echo_bars: [0.0; ERB_BAND_COUNT],
+            beat_pulse: 0.0,
+            idle_mix: 0.0,
+            elapsed_secs: 0.0,
+            rotation_rad: 0.0,
         }
     }
 }
@@ -46,9 +70,19 @@ pub struct VisualizerController {
     active: bool,
     force_60fps: bool,
     mode: VisualizerMode,
+    settings: VisualizerSettings,
     erb_mapper: ErbBandMapper,
     ballistics: SpectrumBallistics,
+    agc: AdaptiveWindowAgc,
+    organic: OrganicBallistics,
     last_spectrum_targets: [f32; ERB_BAND_COUNT],
+    prev_radial_targets: [f32; ERB_BAND_COUNT],
+    curr_radial_targets: [f32; ERB_BAND_COUNT],
+    radial_target_arrived: Option<Instant>,
+    last_agc_update: Option<Instant>,
+    radial_is_silent: bool,
+    elapsed_secs: f64,
+    rotation_rad: f32,
     last_tick: Option<Instant>,
 }
 
@@ -80,37 +114,66 @@ impl VisualizerController {
             active: false,
             force_60fps: false,
             mode: VisualizerMode::default(),
+            settings: VisualizerSettings::default(),
             erb_mapper: ErbBandMapper::new(),
             ballistics: SpectrumBallistics::new(),
+            agc: AdaptiveWindowAgc::new(),
+            organic: OrganicBallistics::new(),
             last_spectrum_targets: [0.0; ERB_BAND_COUNT],
+            prev_radial_targets: [0.0; ERB_BAND_COUNT],
+            curr_radial_targets: [0.0; ERB_BAND_COUNT],
+            radial_target_arrived: None,
+            last_agc_update: None,
+            radial_is_silent: true,
+            elapsed_secs: 0.0,
+            rotation_rad: 0.0,
             last_tick: None,
         }
+    }
+
+    /// Updates the live shared DSP and per-visualizer settings.
+    pub fn set_visualizer_settings(&mut self, settings: VisualizerSettings) {
+        self.settings = settings;
     }
 
     /// Activates or deactivates spectrum streaming for `mode` at `40 Hz` or `60 Hz`.
     ///
     /// Passing `None` immediately unsubscribes (`StopSubscription`) so idle
-    /// `CamillaDSP` overhead drops to zero. Switching between `RadialFft` and
-    /// `LinearSpectrum` keeps the active stream open without reconnecting.
+    /// `CamillaDSP` overhead drops to zero. Switching between modes keeps the
+    /// active stream open without reconnecting.
     pub fn set_active_mode(&mut self, mode: Option<VisualizerMode>, force_60fps: bool) {
         let next_active = mode.is_some();
+        let mode_changed = mode.is_some_and(|m| m != self.mode);
         if let Some(m) = mode {
             self.mode = m;
         }
-        if self.active == next_active && (!next_active || self.force_60fps == force_60fps) {
+        let stream_changed =
+            self.active != next_active || (next_active && self.force_60fps != force_60fps);
+        if !stream_changed && !mode_changed {
             return;
         }
         self.active = next_active;
         self.force_60fps = force_60fps;
         self.last_tick = None;
         self.last_spectrum_targets = [0.0; ERB_BAND_COUNT];
+        self.prev_radial_targets = [0.0; ERB_BAND_COUNT];
+        self.curr_radial_targets = [0.0; ERB_BAND_COUNT];
+        self.radial_target_arrived = None;
+        self.last_agc_update = None;
+        self.radial_is_silent = true;
         self.ballistics.reset();
+        self.agc.reset();
+        self.organic.reset();
+        self.elapsed_secs = 0.0;
+        self.rotation_rad = 0.0;
         let _ = self.spectrum_slot.take();
-        let max_rate_hz = if force_60fps { 60.0 } else { 40.0 };
-        let _ = self.cmd_tx.send(WorkerCommand::SetActive {
-            active: next_active,
-            max_rate_hz,
-        });
+        if stream_changed {
+            let max_rate_hz = if force_60fps { 60.0 } else { 40.0 };
+            let _ = self.cmd_tx.send(WorkerCommand::SetActive {
+                active: next_active,
+                max_rate_hz,
+            });
+        }
     }
 
     /// Returns the currently active visualizer mode, if visible.
@@ -126,12 +189,99 @@ impl VisualizerController {
         }
         let dt = self
             .last_tick
-            .map_or(Duration::from_millis(30), |prev| {
+            .map_or(Duration::from_millis(16), |prev| {
                 now.saturating_duration_since(prev)
             })
             .min(Duration::from_millis(100));
         self.last_tick = Some(now);
 
+        if let Some(radial_cfg) = self.settings.radial_config(self.mode)
+            && let Some(style) = self.mode.radial_style_for(radial_cfg.bar_shape)
+        {
+            if let Some(spec) = self.spectrum_slot.take() {
+                let agc_dt = self
+                    .last_agc_update
+                    .map_or(Duration::from_millis(25), |prev| {
+                        now.saturating_duration_since(prev)
+                    })
+                    .clamp(Duration::from_millis(1), Duration::from_millis(250));
+                self.last_agc_update = Some(now);
+
+                let bands_db = self.erb_mapper.map_to_bands_db(
+                    &spec.frequencies,
+                    &spec.magnitudes,
+                    self.settings.tilt_db_per_oct(),
+                );
+                let (next_targets, is_silent) = self.agc.process(
+                    &bands_db,
+                    agc_dt,
+                    radial_cfg.agc_mode,
+                    self.settings.silence_gate_dbfs(),
+                );
+                // Anchor prev_radial_targets at the currently interpolated value so jittery
+                // DSP arrivals never snap backward or forward.
+                let pre_t = self.radial_target_arrived.map_or(1.0, |arrived| {
+                    (now.saturating_duration_since(arrived).as_secs_f32() / DSP_INTERP_WINDOW_SECS)
+                        .clamp(0.0, 1.0)
+                });
+                for (i, prev) in self.prev_radial_targets.iter_mut().enumerate() {
+                    let a = *prev;
+                    let b = self.curr_radial_targets[i];
+                    *prev = a + (b - a) * pre_t;
+                }
+                self.curr_radial_targets = next_targets;
+                self.radial_target_arrived = Some(now);
+                self.radial_is_silent = is_silent;
+            }
+
+            // 1-frame linear target interpolation over the 25 ms (40 Hz) DSP cadence.
+            let interp_t = self.radial_target_arrived.map_or(1.0, |arrived| {
+                (now.saturating_duration_since(arrived).as_secs_f32() / DSP_INTERP_WINDOW_SECS)
+                    .clamp(0.0, 1.0)
+            });
+            let mut interp_targets = [0.0_f32; ERB_BAND_COUNT];
+            for (i, dst) in interp_targets.iter_mut().enumerate().take(ERB_BAND_COUNT) {
+                let a = self.prev_radial_targets[i];
+                let b = self.curr_radial_targets[i];
+                *dst = a + (b - a) * interp_t;
+            }
+
+            let step = self.organic.step(
+                &interp_targets,
+                dt,
+                style,
+                &radial_cfg,
+                self.radial_is_silent,
+            );
+
+            let dt_secs = dt.as_secs_f32();
+            self.elapsed_secs =
+                (self.elapsed_secs + f64::from(dt_secs)).rem_euclid(CLOCK_WRAP_SECS);
+            let rot_deg_s = radial_cfg.rotation_deg_s();
+            let beat_nudge = if rot_deg_s.abs() > 0.01 {
+                rot_deg_s.signum() * step.beat_pulse * radial_cfg.beat_accent() * 12.0
+            } else {
+                0.0
+            };
+            let delta_rad = (rot_deg_s + beat_nudge).to_radians() * dt_secs;
+            self.rotation_rad = (self.rotation_rad + delta_rad).rem_euclid(std::f32::consts::TAU);
+
+            return VisualizerOutput {
+                spectrum_bars: step.bars,
+                spectrum_peaks: step.peaks,
+                echo_bars: step.echo_bars,
+                beat_pulse: step.beat_pulse,
+                idle_mix: step.idle_mix,
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "wrapped to 20*TAU (~125.66s) for f32 precision"
+                )]
+                elapsed_secs: self.elapsed_secs as f32,
+                rotation_rad: self.rotation_rad,
+            };
+        }
+
+        // LinearSpectrum: keep legacy ERB + fixed-window + SpectrumBallistics path intact.
         if let Some(spec) = self.spectrum_slot.take() {
             self.last_spectrum_targets = self
                 .erb_mapper
@@ -141,6 +291,7 @@ impl VisualizerController {
         VisualizerOutput {
             spectrum_bars: bars,
             spectrum_peaks: peaks,
+            ..VisualizerOutput::default()
         }
     }
 
