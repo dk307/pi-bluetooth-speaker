@@ -1,0 +1,14 @@
+[Unit]
+Description=USB Audio Class 2.0 (UAC2) ConfigFS Gadget
+After=sys-kernel-config.mount local-fs.target
+Wants=sys-kernel-config.mount
+Before=audio-manager.service camilladsp.service
+ConditionDirectoryNotEmpty=/sys/class/udc
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/uac2-gadget-setup.sh
+
+[Install]
+WantedBy=multi-user.target

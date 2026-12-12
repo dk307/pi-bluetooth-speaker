@@ -2,6 +2,7 @@
 
 use std::backtrace::Backtrace;
 use std::fmt::{self, Formatter};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use speaker_bluetooth::{BluetoothDevice, BtError, is_absent_service_error};
@@ -15,6 +16,10 @@ pub const MAX_STATIC_HOSTNAME_LEN: usize = 63;
 
 /// Fallback RFC-1123 hostname used when a [`DeviceName`] has no ASCII alphanumeric characters.
 pub const DEFAULT_STATIC_HOSTNAME: &str = "dietpi-speaker";
+
+/// Default `ConfigFS` USB UAC2 gadget `iProduct` descriptor path.
+pub const DEFAULT_UAC2_PRODUCT_PATH: &str =
+    "/sys/kernel/config/usb_gadget/uac2/strings/0x409/product";
 
 /// Validated user-facing speaker display name (`BlueZ` `Alias` and `PrettyHostname`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +211,8 @@ impl std::error::Error for SystemError {
 struct MockState {
     pretty_hostname: Option<Box<str>>,
     static_hostname: Option<Box<str>>,
+    usb_gadget_product: Option<Box<str>>,
+    usb_gadget_product_path: Option<PathBuf>,
     restarted_units: Vec<Box<str>>,
     fault: Option<Box<str>>,
 }
@@ -244,6 +251,16 @@ impl SystemSetupMockCtrl {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .restarted_units
+            .clone()
+    }
+
+    /// Returns the last USB gadget `iProduct` string recorded by the mock backend.
+    #[must_use]
+    pub fn usb_gadget_product(&self) -> Option<Box<str>> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .usb_gadget_product
             .clone()
     }
 
@@ -293,6 +310,24 @@ impl SystemSetup {
         )
     }
 
+    /// Creates an in-memory mocked [`SystemSetup`] that also writes `iProduct`
+    /// to `usb_gadget_product_path` when it exists.
+    #[must_use]
+    pub fn new_mocked_with_usb_path(
+        usb_gadget_product_path: impl Into<PathBuf>,
+    ) -> (Self, SystemSetupMockCtrl) {
+        let state = Arc::new(Mutex::new(MockState {
+            usb_gadget_product_path: Some(usb_gadget_product_path.into()),
+            ..MockState::default()
+        }));
+        (
+            Self {
+                backend: Backend::Mock(Arc::clone(&state)),
+            },
+            SystemSetupMockCtrl { state },
+        )
+    }
+
     /// Synchronizes the appliance's Bluetooth alias, `systemd-hostnamed` pretty
     /// and static hostnames, and `upmpdcli.service` (via `%h` expansion).
     ///
@@ -321,17 +356,28 @@ impl SystemSetup {
                     }
                 }
                 bt.set_alias_for_adapter(target_adapter, device_name.as_str())?;
-                let mut guard = state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.pretty_hostname = Some(device_name.as_str().into());
-                guard.static_hostname = Some(static_hostname.as_str().into());
-                guard.restarted_units.push("upmpdcli.service".into());
+                let usb_path = {
+                    let mut guard = state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.pretty_hostname = Some(device_name.as_str().into());
+                    guard.static_hostname = Some(static_hostname.as_str().into());
+                    guard.usb_gadget_product = Some(device_name.as_str().into());
+                    guard.restarted_units.push("upmpdcli.service".into());
+                    guard.usb_gadget_product_path.clone()
+                };
+                if let Some(path) = usb_path {
+                    update_usb_gadget_product_best_effort(&path, device_name.as_str());
+                }
             }
             Backend::Dbus => {
                 let conn = apply_dbus_hostnames(&device_name, &static_hostname)?;
                 bt.set_alias_for_adapter(target_adapter, device_name.as_str())?;
                 restart_unit_best_effort(&conn, "upmpdcli.service");
+                update_usb_gadget_product_best_effort(
+                    Path::new(DEFAULT_UAC2_PRODUCT_PATH),
+                    device_name.as_str(),
+                );
             }
         }
 
@@ -430,6 +476,25 @@ fn restart_unit_best_effort(conn: &zbus::blocking::Connection, unit: &str) {
             unit,
             error = %err,
             "Failed to restart systemd unit after hostname update"
+        );
+    }
+}
+
+fn update_usb_gadget_product_best_effort(path: &Path, product_name: &str) {
+    if !path.exists() {
+        return;
+    }
+    if let Err(err) = std::fs::write(path, product_name) {
+        tracing::warn!(
+            path = %path.display(),
+            error = %err,
+            "Failed to update USB UAC2 gadget product string"
+        );
+    } else {
+        tracing::debug!(
+            path = %path.display(),
+            product_name,
+            "Updated USB UAC2 gadget product string"
         );
     }
 }

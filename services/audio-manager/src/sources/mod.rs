@@ -7,3 +7,4 @@ pub mod manager;
 pub mod mpd_volume_sync;
 pub mod registry;
 pub mod state_file;
+pub mod uac2_watch;

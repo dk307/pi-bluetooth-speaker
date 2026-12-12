@@ -44,7 +44,8 @@ export component TopStatusBar inherits Rectangle {
     // Stream badge visibility: shown when Bluetooth is connected OR when another
     // active source (e.g. MPD) has a stream codec/format to display.
     in property <bool> bt_connected: false;
-    in property <bool> show_codec_badge: root.bt_connected || (root.active_source_id != "bluetooth" && root.stream_codec != "");
+    in property <bool> show_codec_badge: (root.active_source_id == "bluetooth" && root.bt_connected)
+        || (root.active_source_id != "bluetooth" && root.stream_codec != "");
 
     // Display stream specs (sample rate & bit depth) only for codecs where specifications can vary
     in property <bool> show_stream_specs: !CodecSpecs.is-fixed-spec(root.stream_codec);
@@ -111,7 +112,9 @@ export component TopStatusBar inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             Image {
-                                source: @image-url("../../../assets/icons/music-note.svg");
+                                source: root.active_source_id == "usb"
+                                    ? @image-url("../../../assets/icons/usb.svg")
+                                    : @image-url("../../../assets/icons/music-note.svg");
                                 colorize: MaterialPalette.primary;
                                 width: 26px * TouchScale.widget_scale;
                                 height: 26px * TouchScale.widget_scale;
@@ -295,7 +298,8 @@ export component TopStatusBar inherits Rectangle {
         // "Waiting for Connection..." placeholder: hide the whole hit box so
         // the bar does not advertise a tappable device name. Other sources
         // (e.g. the music player) always show their title.
-        visible: root.active_source_id != "bluetooth" || root.bt_connected;
+        visible: root.track_or_device != ""
+            && (root.active_source_id != "bluetooth" || root.bt_connected);
 
         device_text := Text {
             width: parent.width;

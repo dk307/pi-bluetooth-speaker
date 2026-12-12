@@ -227,7 +227,7 @@ pub struct SourceRegistry {
 }
 
 impl SourceRegistry {
-    /// Default source list for the appliance (`bluetooth` + `rmpd`).
+    /// Default source list for the appliance (`bluetooth`, `rmpd`, and `usb`).
     #[must_use]
     pub fn default_definitions() -> Vec<SourceDefinition> {
         vec![
@@ -248,6 +248,16 @@ impl SourceRegistry {
                     port: MpdPort::default(),
                 },
             },
+            SourceDefinition {
+                id: SourceId(Box::from("usb")),
+                display_name: Box::from("USB Audio"),
+                priority: 60,
+                capture: CaptureSpec::AlsaDirect {
+                    device: Box::from("hw:UAC2Gadget,0"),
+                    default_rate_hz: DEFAULT_SOURCE_RATE_HZ,
+                },
+                control: ControlSpec::None,
+            },
         ]
     }
 
@@ -263,6 +273,7 @@ impl SourceRegistry {
 
         let mut by_id = HashMap::with_capacity(definitions.len());
         let mut by_subdevice = HashMap::new();
+        let mut seen_direct_devices: HashMap<String, SourceId> = HashMap::new();
         let mut seen_ids = HashSet::with_capacity(definitions.len());
 
         for (idx, def) in definitions.iter().enumerate() {
@@ -291,7 +302,8 @@ impl SourceRegistry {
                     device,
                     default_rate_hz,
                 } => {
-                    if device.trim().is_empty() {
+                    let trimmed_device = device.trim();
+                    if trimmed_device.is_empty() {
                         return Err(format!(
                             "source '{}' AlsaDirect capture device cannot be empty",
                             def.id
@@ -300,6 +312,14 @@ impl SourceRegistry {
                     if *default_rate_hz == 0 {
                         return Err(format!(
                             "source '{}' AlsaDirect default_rate_hz must be non-zero",
+                            def.id
+                        ));
+                    }
+                    if let Some(prev) =
+                        seen_direct_devices.insert(trimmed_device.to_owned(), def.id.clone())
+                    {
+                        return Err(format!(
+                            "AlsaDirect device '{trimmed_device}' assigned to both '{prev}' and '{}'",
                             def.id
                         ));
                     }
@@ -356,6 +376,18 @@ impl SourceRegistry {
             .collect();
         pairs.sort_unstable_by_key(|(sub, _)| *sub);
         pairs
+    }
+
+    /// Returns `(capture_device, SourceId)` pairs for all direct-ALSA sources in registry order.
+    #[must_use]
+    pub fn alsa_direct_sources(&self) -> Vec<(Box<str>, SourceId)> {
+        self.definitions
+            .iter()
+            .filter_map(|def| match &def.capture {
+                CaptureSpec::AlsaDirect { device, .. } => Some((device.clone(), def.id.clone())),
+                CaptureSpec::Loopback { .. } => None,
+            })
+            .collect()
     }
 
     /// Returns the source ID whose pause/yield control is the `bt-manager`

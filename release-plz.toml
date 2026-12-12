@@ -31,6 +31,12 @@ pr_branch_prefix = "release-plz-"
 name = "audio-manager"
 version_group = "appliance"
 
+# Temporary tag override until a shared vX.Y.Z tag includes boot-splash (see docs/releasing.md).
+[[package]]
+name = "boot-splash"
+version_group = "appliance"
+git_tag_name = "boot-splash-v{{ version }}"
+
 [[package]]
 name = "bt-manager"
 version_group = "appliance"
@@ -43,6 +49,7 @@ git_release_enable = true
 changelog_update = true
 changelog_include = [
     "audio-manager",
+    "boot-splash",
     "bt-manager",
     "screen-manager",
     "speaker-bluetooth",
@@ -51,6 +58,7 @@ changelog_include = [
     "speaker-diagnostics",
     "speaker-dsp",
     "speaker-hardware",
+    "speaker-hostname",
     "speaker-mpd",
     "speaker-title-breaker",
 ]
@@ -80,6 +88,12 @@ version_group = "appliance"
 [[package]]
 name = "speaker-hardware"
 version_group = "appliance"
+
+# Temporary tag override until a shared vX.Y.Z tag includes speaker-hostname (see docs/releasing.md).
+[[package]]
+name = "speaker-hostname"
+version_group = "appliance"
+git_tag_name = "speaker-hostname-v{{ version }}"
 
 [[package]]
 name = "speaker-mpd"

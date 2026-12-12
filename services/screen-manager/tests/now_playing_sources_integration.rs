@@ -791,3 +791,127 @@ fn mpd_stream_art_publishes_even_when_cache_put_fails() {
     running.store(false, Ordering::Relaxed);
     join_worker(Ok(handle), "mpd-monitor");
 }
+
+#[test]
+fn usb_audio_snapshot_and_shell_state_transitions() {
+    let disc = NowPlayingSnapshot::from_usb_audio("disconnected", 0, 24);
+    assert_eq!(disc.source, MediaSourceKind::UsbAudio);
+    assert_eq!(disc.title.as_ref(), "Connect USB-C Audio Source");
+    assert!(!disc.is_playing);
+    assert_eq!(disc.position_ms, screen_manager::ui::UNKNOWN_TIMELINE_MS);
+    assert_eq!(disc.duration_ms, screen_manager::ui::UNKNOWN_TIMELINE_MS);
+    assert!(disc.stream_info.is_none());
+    assert!(!disc.capabilities.can_play_pause);
+    assert_eq!(disc.artist.as_ref(), "");
+
+    let conn = NowPlayingSnapshot::from_usb_audio("connected", 0, 24);
+    assert_eq!(conn.title.as_ref(), "USB Audio Connected — Ready");
+    assert_eq!(conn.artist.as_ref(), "");
+    assert!(!conn.is_playing);
+    assert!(conn.stream_info.is_none());
+    assert!(conn.capabilities.can_play_pause);
+
+    let stream = NowPlayingSnapshot::from_usb_audio("streaming", 192_000, 24);
+    assert_eq!(stream.title.as_ref(), "USB Audio Active");
+    assert_eq!(stream.artist.as_ref(), "");
+    assert!(stream.is_playing);
+    assert!(stream.capabilities.can_play_pause);
+    assert!(stream.capabilities.can_next);
+    assert!(stream.capabilities.can_previous);
+    let info = stream.stream_info.as_ref().expect("stream metadata");
+    assert_eq!(info.codec.as_ref(), "UAC2");
+    assert_eq!(info.sample_rate.as_ref(), "192 kHz");
+    assert_eq!(info.bit_depth.as_ref(), "24-bit");
+    assert_eq!(info.format.as_ref(), "192 kHz • 24-bit • Stereo");
+    assert_eq!(info.detail.as_ref(), "USB Audio 2.0 (Async)");
+
+    let (shell, _fb) = make_shell();
+    shell.set_source_has_cover_art(&MediaSourceKind::Bluetooth, true);
+    shell.apply_audio_sources(&AudioSourcesState {
+        active_source: Some(Box::from(screen_manager::ui::SOURCE_ID_USB)),
+        pinned_source: None,
+        sources: vec![AudioSourceEntry {
+            id: Box::from(screen_manager::ui::SOURCE_ID_USB),
+            display_name: Box::from("USB Audio"),
+            state: Box::from("streaming"),
+            sample_rate_hz: 192_000,
+            is_active: true,
+        }],
+    });
+    assert_eq!(
+        shell.window().get_active_source_id().as_str(),
+        screen_manager::ui::SOURCE_ID_USB
+    );
+    assert!(!shell.window().get_has_cover_art());
+    assert_eq!(shell.window().get_stream_codec().as_str(), "UAC2");
+    assert_eq!(shell.window().get_stream_sample_rate().as_str(), "192 kHz");
+    assert!(shell.window().get_can_play_pause());
+    assert!(shell.window().get_can_next());
+    assert!(shell.window().get_can_previous());
+
+    // Live transition back to connected clears stream_info immediately.
+    shell.apply_audio_sources(&AudioSourcesState {
+        active_source: Some(Box::from(screen_manager::ui::SOURCE_ID_USB)),
+        pinned_source: None,
+        sources: vec![AudioSourceEntry {
+            id: Box::from(screen_manager::ui::SOURCE_ID_USB),
+            display_name: Box::from("USB Audio"),
+            state: Box::from("connected"),
+            sample_rate_hz: 0,
+            is_active: true,
+        }],
+    });
+    assert_eq!(
+        shell.window().get_track_title().as_str(),
+        "USB Audio Connected — Ready"
+    );
+    assert_eq!(shell.window().get_stream_codec().as_str(), "");
+}
+
+#[test]
+fn usb_audio_hid_keys_and_snapshot_edge_cases() {
+    // Verify Consumer Control HID press+release byte sequence.
+    let dir = speaker_common::diag::ScopedTempDir::new("usb-hid-test");
+    let hid_file = dir.path().join("hidg0");
+    std::fs::write(&hid_file, b"").expect("create mock hidg0");
+    screen_manager::ui::send_hid_media_key(&hid_file, screen_manager::ui::UsbHidKey::PlayPause)
+        .expect("send hid play/pause");
+    assert_eq!(
+        std::fs::read(&hid_file).expect("read hid"),
+        vec![0x01, 0x00]
+    );
+    screen_manager::ui::send_hid_media_key(&hid_file, screen_manager::ui::UsbHidKey::NextTrack)
+        .expect("send hid next");
+    assert_eq!(
+        std::fs::read(&hid_file).expect("read hid"),
+        vec![0x02, 0x00]
+    );
+    screen_manager::ui::send_hid_media_key(&hid_file, screen_manager::ui::UsbHidKey::PreviousTrack)
+        .expect("send hid prev");
+    assert_eq!(
+        std::fs::read(&hid_file).expect("read hid"),
+        vec![0x04, 0x00]
+    );
+    assert!(
+        screen_manager::ui::send_hid_media_key(
+            dir.path(),
+            screen_manager::ui::UsbHidKey::PlayPause
+        )
+        .is_err()
+    );
+    assert_eq!(
+        screen_manager::ui::MediaSourceKind::UsbAudio.display_name(),
+        "USB Audio"
+    );
+    assert_eq!(
+        screen_manager::ui::MediaSourceKind::UsbAudio.idle_title(),
+        "Connect USB-C Audio Source"
+    );
+    let snap_disc = screen_manager::ui::NowPlayingSnapshot::from_usb_audio("disconnected", 0, 24);
+    assert_eq!(snap_disc.title.as_ref(), "Connect USB-C Audio Source");
+    let snap_88 = screen_manager::ui::NowPlayingSnapshot::from_usb_audio("streaming", 88_200, 24);
+    assert_eq!(
+        snap_88.stream_info.as_ref().unwrap().sample_rate.as_ref(),
+        "88.2 kHz"
+    );
+}

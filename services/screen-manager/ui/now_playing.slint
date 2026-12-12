@@ -386,7 +386,9 @@ export component NowPlayingView inherits Rectangle {
                     height: 100%;
                     source: root.active_source_id == "rmpd"
                         ? @image-url("../../../assets/icons/mpd-cover-placeholder.svg")
-                        : @image-url("../../../assets/icons/cover-placeholder.svg");
+                        : (root.active_source_id == "usb"
+                            ? @image-url("../../../assets/icons/usb-cover-art.svg")
+                            : @image-url("../../../assets/icons/cover-placeholder.svg"));
                     colorize: MaterialPalette.primary;
                     image-fit: contain;
                     horizontal-alignment: center;

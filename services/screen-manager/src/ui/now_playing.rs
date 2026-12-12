@@ -15,6 +15,8 @@ use speaker_mpd::{MpdPlaybackState, MpdStatus, MpdTrack};
 pub const SOURCE_ID_BLUETOOTH: &str = "bluetooth";
 /// Canonical source ID for `rmpd` / Music Player Daemon.
 pub const SOURCE_ID_MPD: &str = "rmpd";
+/// Canonical source ID for USB OTG (UAC2) audio input.
+pub const SOURCE_ID_USB: &str = "usb";
 
 /// Sentinel used across `NowPlayingSnapshot` when position or duration is unknown.
 pub const UNKNOWN_TIMELINE_MS: u32 = u32::MAX;
@@ -27,6 +29,8 @@ pub enum MediaSourceKind {
     Bluetooth,
     /// Local/network MPD (`rmpd` via `speaker-mpd`).
     Mpd,
+    /// USB OTG Audio Class 2.0 (`hw:UAC2Gadget,0`).
+    UsbAudio,
     /// Future or custom source registered in `audio-manager`.
     Other(Box<str>),
 }
@@ -38,6 +42,7 @@ impl MediaSourceKind {
         match id.trim() {
             "" | SOURCE_ID_BLUETOOTH => Self::Bluetooth,
             SOURCE_ID_MPD => Self::Mpd,
+            SOURCE_ID_USB => Self::UsbAudio,
             other => Self::Other(Box::from(other)),
         }
     }
@@ -48,6 +53,7 @@ impl MediaSourceKind {
         match self {
             Self::Bluetooth => SOURCE_ID_BLUETOOTH,
             Self::Mpd => SOURCE_ID_MPD,
+            Self::UsbAudio => SOURCE_ID_USB,
             Self::Other(id) => id.as_ref(),
         }
     }
@@ -58,6 +64,7 @@ impl MediaSourceKind {
         match self {
             Self::Bluetooth => "Bluetooth",
             Self::Mpd => "Music Player",
+            Self::UsbAudio => "USB Audio",
             Self::Other(id) => id.as_ref(),
         }
     }
@@ -68,6 +75,7 @@ impl MediaSourceKind {
         match self {
             Self::Bluetooth => "Waiting for Bluetooth Connection...",
             Self::Mpd => "Music Player Idle",
+            Self::UsbAudio => "Connect USB-C Audio Source",
             Self::Other(_) => "Waiting for Audio Source...",
         }
     }
@@ -118,6 +126,19 @@ impl TransportCapabilities {
             can_seek: seekable,
             can_repeat: true,
             can_random: true,
+        }
+    }
+
+    /// Capabilities for passive USB OTG (UAC2) playback (Consumer Control HID media keys when connected).
+    #[must_use]
+    pub const fn usb_audio(connected: bool) -> Self {
+        Self {
+            can_play_pause: connected,
+            can_next: connected,
+            can_previous: connected,
+            can_seek: false,
+            can_repeat: false,
+            can_random: false,
         }
     }
 }
@@ -231,6 +252,49 @@ impl NowPlayingSnapshot {
     #[must_use]
     pub fn from_mpd(status: &MpdStatus) -> Self {
         Self::from_mpd_with_codec(status, None)
+    }
+
+    /// Builds a [`NowPlayingSnapshot`] for the USB OTG (UAC2) source.
+    ///
+    /// Always sets `position_ms` and `duration_ms` to [`UNKNOWN_TIMELINE_MS`]
+    /// so `now_playing.slint` hides the seek bar instead of rendering a `0:00` shimmer.
+    #[must_use]
+    pub fn from_usb_audio(state: &str, sample_rate_hz: u32, bit_depth_bits: u8) -> Self {
+        let is_streaming = state == "streaming" && sample_rate_hz > 0;
+        let is_connected = is_streaming || state == "connected";
+        let title = if is_streaming {
+            "USB Audio Active"
+        } else if is_connected {
+            "USB Audio Connected — Ready"
+        } else {
+            MediaSourceKind::UsbAudio.idle_title()
+        };
+        let stream_info = is_streaming.then(|| {
+            let sample_rate = format_rate_khz(sample_rate_hz);
+            let bit_depth: Box<str> = Box::from(format!("{bit_depth_bits}-bit"));
+            let format = Box::from(format!("{sample_rate} • {bit_depth} • Stereo"));
+            StreamMetadata {
+                codec: Box::from("UAC2"),
+                sample_rate,
+                bit_depth,
+                format,
+                detail: Box::from("USB Audio 2.0 (Async)"),
+                url: Box::from(""),
+            }
+        });
+        Self {
+            source: MediaSourceKind::UsbAudio,
+            source_label: Box::from(""),
+            title: Box::from(title),
+            artist: Box::from(""),
+            album: Box::from(""),
+            is_playing: is_streaming,
+            position_ms: UNKNOWN_TIMELINE_MS,
+            duration_ms: UNKNOWN_TIMELINE_MS,
+            capabilities: TransportCapabilities::usb_audio(is_connected),
+            modes: PlaybackModeState::default(),
+            stream_info,
+        }
     }
 
     /// Converts an MPD [`MpdStatus`] into a [`NowPlayingSnapshot`], overriding the
@@ -460,5 +524,72 @@ impl SourceCommandQueue {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .drain(..)
             .collect()
+    }
+}
+
+/// Default kernel USB HID gadget device node created by `hid.usb0`.
+pub const DEFAULT_HIDG_PATH: &str = "/dev/hidg0";
+
+/// USB HID Consumer Control media key bitmasks matching `uac2-gadget-setup.sh`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum UsbHidKey {
+    /// Consumer Usage `0xCD` (Play/Pause) — bit 0.
+    PlayPause = 0x01,
+    /// Consumer Usage `0xB5` (Scan Next Track) — bit 1.
+    NextTrack = 0x02,
+    /// Consumer Usage `0xB6` (Scan Previous Track) — bit 2.
+    PreviousTrack = 0x04,
+}
+
+impl UsbHidKey {
+    /// Returns the 1-byte HID input report bitmask for this key.
+    #[must_use]
+    pub const fn bitmask(self) -> u8 {
+        self as u8
+    }
+}
+
+/// Sends a press+release Consumer Control HID report to `hidg_path` (e.g. `/dev/hidg0`).
+///
+/// # Errors
+/// Returns an `io::Error` if opening or writing to `hidg_path` fails.
+pub fn send_hid_media_key(hidg_path: &std::path::Path, key: UsbHidKey) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new().write(true).open(hidg_path)?;
+    file.write_all(&[key.bitmask()])?;
+    file.flush()?;
+    file.write_all(&[0x00])?;
+    file.flush()
+}
+
+/// Dispatches a USB HID media key press+release off the UI render thread via a single
+/// serialized worker channel (bounding threads and preventing interleaved reports).
+pub fn dispatch_usb_hid_key(key: UsbHidKey) {
+    static TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<UsbHidKey>> =
+        std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<UsbHidKey>(16);
+        std::thread::spawn(move || {
+            let path = std::path::Path::new(DEFAULT_HIDG_PATH);
+            for key in rx {
+                if !path.exists() {
+                    tracing::debug!(
+                        ?key,
+                        "USB HID gadget /dev/hidg0 not present; ignoring media key"
+                    );
+                    continue;
+                }
+                if let Err(e) = send_hid_media_key(path, key) {
+                    tracing::warn!(?key, error = %e, "Failed to send USB HID media key");
+                } else {
+                    tracing::debug!(?key, "Sent USB HID media key");
+                }
+            }
+        });
+        tx
+    });
+    if tx.try_send(key).is_err() {
+        tracing::debug!(?key, "USB HID queue full; dropping media key");
     }
 }

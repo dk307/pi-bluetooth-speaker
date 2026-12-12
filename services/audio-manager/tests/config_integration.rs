@@ -19,9 +19,10 @@ fn default_config() {
         cfg.camilladsp_config_path,
         PathBuf::from("/etc/camilladsp/crossover.yml")
     );
-    assert_eq!(cfg.sources.len(), 2);
+    assert_eq!(cfg.sources.len(), 3);
     assert_eq!(cfg.sources[0].id.as_str(), "bluetooth");
     assert_eq!(cfg.sources[1].id.as_str(), "rmpd");
+    assert_eq!(cfg.sources[2].id.as_str(), "usb");
     assert_eq!(cfg.log_level, None);
 }
 
