@@ -41,8 +41,8 @@ struct FakeSources {
     fail_reads: Arc<AtomicBool>,
     /// Counts property-read attempts (failing ones included), giving tests a
     /// marker that the worker's signal-triggered refresh actually ran instead
-    /// of sleeping blindly. All three getters count because the worker proxy's
-    /// zbus property cache may serve an unchanged property without a bus call.
+    /// of sleeping blindly. Only genuine worker reads are counted: the fake's
+    /// invalidating signals never invoke a getter (see the interface impl).
     read_attempts: Arc<AtomicUsize>,
 }
 
@@ -115,22 +115,29 @@ impl FakeSources {
     }
 }
 
+// `emits_changed_signal = "invalidates"` is load-bearing for the marker
+// discipline below: an invalidating signal carries no value, so (a) emitting
+// it never calls a getter — `read_attempts` counts only genuine worker reads,
+// never the test's own trigger calls — and (b) the worker proxy's zbus cache
+// entry is dropped, forcing the signal-triggered refresh to make a real
+// `Get` call. With value-carrying signals the cache would serve the refresh
+// locally and an armed read failure would never reach the getter at all.
 #[zbus::interface(name = "org.speaker.AudioSources1")]
 impl FakeSources {
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "invalidates"))]
     fn active_source(&self) -> Result<String, zbus::fdo::Error> {
         self.read_attempts.fetch_add(1, Ordering::Relaxed);
         self.fail_read_if_armed()?;
         Ok(self.state.lock().unwrap().active.clone())
     }
 
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "invalidates"))]
     fn pinned_source(&self) -> String {
         self.read_attempts.fetch_add(1, Ordering::Relaxed);
         self.state.lock().unwrap().pinned.clone()
     }
 
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "invalidates"))]
     fn sources(&self) -> Vec<RawSourceTuple> {
         self.read_attempts.fetch_add(1, Ordering::Relaxed);
         self.state.lock().unwrap().sources.clone()
@@ -148,8 +155,8 @@ impl FakeSources {
                 "unknown source {id}"
             )));
         }
-        Self::active_source_changed(self, &emitter).await?;
-        Self::sources_changed(self, &emitter).await?;
+        Self::active_source_invalidate(self, &emitter).await?;
+        Self::sources_invalidate(self, &emitter).await?;
         Ok(())
     }
 
@@ -161,7 +168,7 @@ impl FakeSources {
         self.record(format!("PinSource:{pin}"));
         self.fail_if_armed()?;
         self.state.lock().unwrap().pinned = pin;
-        Self::pinned_source_changed(self, &emitter).await?;
+        Self::pinned_source_invalidate(self, &emitter).await?;
         Ok(())
     }
 
@@ -178,8 +185,8 @@ impl FakeSources {
                 "unknown source {id}"
             )));
         }
-        Self::active_source_changed(self, &emitter).await?;
-        Self::sources_changed(self, &emitter).await?;
+        Self::active_source_invalidate(self, &emitter).await?;
+        Self::sources_invalidate(self, &emitter).await?;
         Ok(())
     }
 
@@ -377,28 +384,31 @@ fn live_audio_sources_worker_publishes_commands_signals_and_errors() {
     // First, a signal whose property re-read fails must leave the last good
     // snapshot published (stale beats fabricated) and mark the state dirty.
     // The failure is scoped to `ActiveSource` (the first property the worker
-    // re-reads); a `PinnedSource` signal is used as the trigger because its
-    // emitter does not read `ActiveSource` while emitting.
+    // re-reads). The trigger re-announces the current active source via
+    // `SimulateExternalSelect`: with the fake's invalidating signals, that
+    // drops the worker cache entries so the refresh makes a genuine `Get`
+    // that actually fails (see the `emits_changed_signal` note on the fake).
     fail_reads.store(true, Ordering::Relaxed);
     let attempts_before_signal = read_attempts.load(Ordering::Relaxed);
     // Poll on the fake's read-attempt marker instead of a fixed sleep: it
-    // fires as soon as the worker's signal-triggered refresh has read a
-    // property, so the stale assertion below cannot race a slow worker tick.
-    // The trigger is re-fired each probe because a signal emitted before the
-    // `PropertiesChanged` subscription is armed would otherwise be lost;
-    // re-firing is idempotent (the same pin state is re-set and re-announced)
-    // and every attempt keeps reads failing, so no publish can occur.
+    // fires as soon as the worker's signal-triggered refresh has attempted a
+    // genuine property read, so the stale assertion below cannot race a slow
+    // worker tick. The trigger is re-fired each probe because a signal
+    // emitted before the `PropertiesChanged` subscription is armed would
+    // otherwise be lost; re-firing is idempotent (the same active source is
+    // re-selected and re-announced) and every attempt keeps reads failing,
+    // so no publish can occur.
     assert!(
         poll_until(Duration::from_secs(3), || {
             fake_proxy
-                .call::<_, _, ()>("PinSource", &(SOURCE_ID_BLUETOOTH,))
+                .call::<_, _, ()>("SimulateExternalSelect", &(SOURCE_ID_MPD,))
                 .unwrap();
             read_attempts.load(Ordering::Relaxed) > attempts_before_signal
         }),
         "timed out waiting for the worker to attempt the failing re-read"
     );
     let stale = current_snapshot(&shared).expect("last good snapshot remains published");
-    assert_eq!(stale.active_source.as_deref(), Some(SOURCE_ID_MPD));
+    assert_eq!(stale, commanded);
 
     fail_reads.store(false, Ordering::Relaxed);
     // Re-fire the external-change signal until the worker publishes it: a
