@@ -9,10 +9,10 @@ use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use diagnostics::backend::light_diag_from_reading;
 use diagnostics::{
     ActionOutcome, DiagnosticsAction, DiagnosticsBackend, DiagnosticsSnapshot, EncoderDiag,
     EncoderTelemetry, HealthStatus, LightDiag, LightTelemetry, SubsystemId,
+    light_diag_from_reading,
 };
 use slint::{ModelRc, SharedString, VecModel};
 use speaker_hardware::encoder::{EncoderDevice, RgbColor};
@@ -314,27 +314,23 @@ impl CachedLightAdapter {
                 error: Some("BH1750 sensor unavailable".into()),
             },
         };
-        if let Ok(mut guard) = self.state.lock() {
-            *guard = diag;
-        }
+        let mut guard = self.state.lock().unwrap_or_else(|p| {
+            tracing::warn!("CachedLightAdapter mutex poisoned; recovering");
+            p.into_inner()
+        });
+        *guard = diag;
     }
 }
 
 impl LightTelemetry for CachedLightAdapter {
     fn read_light(&self) -> LightDiag {
-        self.state.lock().map_or_else(
-            |_| LightDiag {
-                health: HealthStatus::Error,
-                lux: None,
-                foot_candles: None,
-                i2c_bus: 1,
-                i2c_address: "0x23".into(),
-                auto_brightness: false,
-                backlight_percent: None,
-                error: Some("Light cache lock poisoned".into()),
-            },
-            |g| g.clone(),
-        )
+        self.state
+            .lock()
+            .unwrap_or_else(|p| {
+                tracing::warn!("CachedLightAdapter mutex poisoned; recovering");
+                p.into_inner()
+            })
+            .clone()
     }
 }
 

@@ -52,16 +52,7 @@ impl SubsystemId {
     /// Parses a slug identifier back into a [`SubsystemId`].
     #[must_use]
     pub fn from_key(key: &str) -> Option<Self> {
-        match key {
-            "amp" => Some(Self::Amp),
-            "dsp" => Some(Self::Dsp),
-            "bluetooth" => Some(Self::Bluetooth),
-            "temperature" => Some(Self::Temperature),
-            "light" => Some(Self::Light),
-            "encoder" => Some(Self::Encoder),
-            "system" => Some(Self::System),
-            _ => None,
-        }
+        Self::ALL.iter().copied().find(|id| id.key() == key)
     }
 
     /// Human-readable display title for cards and app-bar headers.
@@ -927,6 +918,13 @@ pub enum DiagnosticsAction {
 }
 
 impl DiagnosticsAction {
+    /// All supported troubleshooting actions.
+    pub const ALL: [Self; 3] = [
+        Self::ClearAmpFaults,
+        Self::ResetDspClipped,
+        Self::RunEncoderLedTest,
+    ];
+
     /// Stable slug key for UI/web action dispatch.
     #[must_use]
     pub const fn key(self) -> &'static str {
@@ -940,12 +938,7 @@ impl DiagnosticsAction {
     /// Parses a slug key into a [`DiagnosticsAction`].
     #[must_use]
     pub fn from_key(key: &str) -> Option<Self> {
-        match key {
-            "clear_amp_faults" => Some(Self::ClearAmpFaults),
-            "reset_dsp_clipped" => Some(Self::ResetDspClipped),
-            "run_encoder_led_test" => Some(Self::RunEncoderLedTest),
-            _ => None,
-        }
+        Self::ALL.iter().copied().find(|a| a.key() == key)
     }
 }
 

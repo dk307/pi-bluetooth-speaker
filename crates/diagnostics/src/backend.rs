@@ -68,6 +68,7 @@ pub struct LiveDiagnosticsBackend {
     temp: TempSensor,
     light: Option<Arc<dyn LightTelemetry>>,
     encoder: Option<Arc<dyn EncoderTelemetry>>,
+    amp_proxy: Arc<tokio::sync::Mutex<Option<AudioManagerDiagProxy<'static>>>>,
 }
 
 impl std::fmt::Debug for LiveDiagnosticsBackend {
@@ -91,6 +92,7 @@ impl LiveDiagnosticsBackend {
             temp: TempSensor::new(),
             light,
             encoder,
+            amp_proxy: Arc::new(tokio::sync::Mutex::new(None)),
         }
     }
 
@@ -109,24 +111,43 @@ impl LiveDiagnosticsBackend {
             temp,
             light,
             encoder,
+            amp_proxy: Arc::new(tokio::sync::Mutex::new(None)),
         }
     }
 
-    async fn collect_amp(&self) -> AmpDiag {
-        let Ok(conn) = zbus::Connection::system().await else {
-            return AmpDiag::unavailable("System D-Bus unavailable");
-        };
-        let Ok(proxy) = AudioManagerDiagProxy::builder(&conn)
+    async fn get_amp_proxy(&self) -> Result<AudioManagerDiagProxy<'static>, Box<str>> {
+        let mut guard = self.amp_proxy.lock().await;
+        if let Some(proxy) = guard.as_ref() {
+            return Ok(proxy.clone());
+        }
+        let conn = zbus::Connection::system()
+            .await
+            .map_err(|e| Box::<str>::from(format!("System D-Bus unavailable: {e}")))?;
+        let proxy = AudioManagerDiagProxy::builder(&conn)
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()
             .await
-        else {
-            return AmpDiag::unavailable("audio-manager proxy failed");
+            .map_err(|e| Box::<str>::from(format!("audio-manager proxy failed: {e}")))?;
+        *guard = Some(proxy.clone());
+        Ok(proxy)
+    }
+
+    async fn reset_amp_proxy(&self) {
+        *self.amp_proxy.lock().await = None;
+    }
+
+    async fn collect_amp(&self) -> AmpDiag {
+        let proxy = match self.get_amp_proxy().await {
+            Ok(p) => p,
+            Err(msg) => return AmpDiag::unavailable(msg),
         };
         match proxy.get_diagnostics().await {
             Ok(json) => serde_json::from_str::<AmpDiag>(&json)
                 .unwrap_or_else(|e| AmpDiag::unavailable(format!("Invalid amp JSON: {e}"))),
-            Err(e) => AmpDiag::unavailable(format!("audio-manager unreachable: {e}")),
+            Err(e) => {
+                self.reset_amp_proxy().await;
+                AmpDiag::unavailable(format!("audio-manager unreachable: {e}"))
+            }
         }
     }
 
@@ -291,15 +312,19 @@ impl DiagnosticsBackend for LiveDiagnosticsBackend {
             self.collect_temp(),
             tokio::task::spawn_blocking(collect_system_diagnostics),
         );
-        let system = system_res.unwrap_or_else(|_| SystemDiag {
-            health: HealthStatus::Unavailable,
-            cpu_temp_c: None,
-            mem_used_mib: None,
-            mem_total_mib: None,
-            uptime_secs: None,
-            load_avg: None,
-            services: Vec::new(),
-        });
+        let system = match system_res {
+            Ok(system) => system,
+            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            Err(_) => SystemDiag {
+                health: HealthStatus::Unavailable,
+                cpu_temp_c: None,
+                mem_used_mib: None,
+                mem_total_mib: None,
+                uptime_secs: None,
+                load_avg: None,
+                services: Vec::new(),
+            },
+        };
         let light = self.collect_light();
         let encoder = self.collect_encoder();
 
@@ -318,31 +343,27 @@ impl DiagnosticsBackend for LiveDiagnosticsBackend {
     async fn run_action(&self, action: DiagnosticsAction) -> ActionOutcome {
         match action {
             DiagnosticsAction::ClearAmpFaults => {
-                let Ok(conn) = zbus::Connection::system().await else {
-                    return ActionOutcome {
-                        success: false,
-                        message: "System D-Bus unavailable".into(),
-                    };
-                };
-                let Ok(proxy) = AudioManagerDiagProxy::builder(&conn)
-                    .cache_properties(zbus::proxy::CacheProperties::No)
-                    .build()
-                    .await
-                else {
-                    return ActionOutcome {
-                        success: false,
-                        message: "audio-manager proxy failed".into(),
-                    };
+                let proxy = match self.get_amp_proxy().await {
+                    Ok(p) => p,
+                    Err(msg) => {
+                        return ActionOutcome {
+                            success: false,
+                            message: msg,
+                        };
+                    }
                 };
                 match proxy.clear_faults().await {
                     Ok(()) => ActionOutcome {
                         success: true,
                         message: "Amplifier faults cleared".into(),
                     },
-                    Err(e) => ActionOutcome {
-                        success: false,
-                        message: format!("Clear faults failed: {e}").into(),
-                    },
+                    Err(e) => {
+                        self.reset_amp_proxy().await;
+                        ActionOutcome {
+                            success: false,
+                            message: format!("Clear faults failed: {e}").into(),
+                        }
+                    }
                 }
             }
             DiagnosticsAction::ResetDspClipped => {
@@ -358,8 +379,15 @@ impl DiagnosticsBackend for LiveDiagnosticsBackend {
                 }
             }
             DiagnosticsAction::RunEncoderLedTest => {
-                if let Some(provider) = &self.encoder {
-                    provider.run_led_test()
+                if let Some(provider) = self.encoder.clone() {
+                    match tokio::task::spawn_blocking(move || provider.run_led_test()).await {
+                        Ok(outcome) => outcome,
+                        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+                        Err(_) => ActionOutcome {
+                            success: false,
+                            message: "Encoder LED test cancelled".into(),
+                        },
+                    }
                 } else {
                     ActionOutcome {
                         success: false,
@@ -381,7 +409,7 @@ pub fn light_diag_from_reading(
     backlight_percent: Option<u8>,
 ) -> LightDiag {
     match lux {
-        Ok(val) => LightDiag {
+        Ok(val) if val.is_finite() && val >= 0.0 => LightDiag {
             health: HealthStatus::Healthy,
             lux: Some(val),
             foot_candles: Some(foot_candles(val)),
@@ -390,6 +418,16 @@ pub fn light_diag_from_reading(
             auto_brightness,
             backlight_percent,
             error: None,
+        },
+        Ok(_) => LightDiag {
+            health: HealthStatus::Error,
+            lux: None,
+            foot_candles: None,
+            i2c_bus,
+            i2c_address: i2c_address.into(),
+            auto_brightness,
+            backlight_percent,
+            error: Some("Non-finite illuminance reading".into()),
         },
         Err(err) => LightDiag {
             health: HealthStatus::Error,
@@ -528,9 +566,11 @@ impl MockDiagnosticsBackend {
 
     /// Replaces or mutates the mock snapshot.
     pub fn update_snapshot(&self, f: impl FnOnce(&mut DiagnosticsSnapshot)) {
-        if let Ok(mut guard) = self.snapshot.lock() {
-            f(&mut guard);
-        }
+        let mut guard = self.snapshot.lock().unwrap_or_else(|p| {
+            tracing::warn!("MockDiagnosticsBackend snapshot mutex poisoned; recovering");
+            p.into_inner()
+        });
+        f(&mut guard);
     }
 
     /// Returns all actions dispatched to this mock.
@@ -538,7 +578,11 @@ impl MockDiagnosticsBackend {
     pub fn recorded_actions(&self) -> Vec<DiagnosticsAction> {
         self.actions
             .lock()
-            .map_or_else(|_| Vec::new(), |g| g.clone())
+            .unwrap_or_else(|p| {
+                tracing::warn!("MockDiagnosticsBackend actions mutex poisoned; recovering");
+                p.into_inner()
+            })
+            .clone()
     }
 }
 
@@ -547,13 +591,21 @@ impl DiagnosticsBackend for MockDiagnosticsBackend {
     async fn collect_snapshot(&self) -> DiagnosticsSnapshot {
         self.snapshot
             .lock()
-            .map_or_else(|_| Self::default_snapshot(), |g| g.clone())
+            .unwrap_or_else(|p| {
+                tracing::warn!("MockDiagnosticsBackend snapshot mutex poisoned; recovering");
+                p.into_inner()
+            })
+            .clone()
     }
 
     async fn run_action(&self, action: DiagnosticsAction) -> ActionOutcome {
-        if let Ok(mut actions) = self.actions.lock() {
-            actions.push(action);
-        }
+        self.actions
+            .lock()
+            .unwrap_or_else(|p| {
+                tracing::warn!("MockDiagnosticsBackend actions mutex poisoned; recovering");
+                p.into_inner()
+            })
+            .push(action);
         match action {
             DiagnosticsAction::ClearAmpFaults => {
                 self.update_snapshot(|s| {

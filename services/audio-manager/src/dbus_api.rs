@@ -22,7 +22,9 @@ pub struct AudioManagerInterface {
     state_file: StateFile,
     /// Phase 2 i2c mode: commands flow through the [`AmpController`] loop.
     commands: Option<tokio::sync::mpsc::Sender<AmpCommand>>,
-    /// Optional direct hardware handle for thread-safe register diagnostics.
+    /// Serialized diagnostics channel handled by [`AmpController::run`].
+    diag_requests: Option<tokio::sync::mpsc::Sender<tokio::sync::oneshot::Sender<AmpDiag>>>,
+    /// Fallback hardware handle for standalone unit tests without a controller loop.
     device: Option<Arc<AmpDevice>>,
 }
 
@@ -37,6 +39,7 @@ impl AudioManagerInterface {
             backend: Some(backend),
             state_file,
             commands: None,
+            diag_requests: None,
             device: None,
         }
     }
@@ -55,11 +58,22 @@ impl AudioManagerInterface {
             backend: None,
             state_file,
             commands: Some(commands),
+            diag_requests: None,
             device: None,
         }
     }
 
-    /// Attaches an [`AmpDevice`] handle for register-level diagnostics.
+    /// Attaches the serialized [`AmpController`] diagnostics channel.
+    #[must_use]
+    pub fn with_diag_channel(
+        mut self,
+        diag_requests: tokio::sync::mpsc::Sender<tokio::sync::oneshot::Sender<AmpDiag>>,
+    ) -> Self {
+        self.diag_requests = Some(diag_requests);
+        self
+    }
+
+    /// Attaches an [`AmpDevice`] handle for standalone tests without a controller loop.
     #[must_use]
     pub fn with_device(mut self, device: Arc<AmpDevice>) -> Self {
         self.device = Some(device);
@@ -213,6 +227,17 @@ impl AudioManagerInterface {
 
     /// Return a JSON-encoded [`AmpDiag`] snapshot for UI and web diagnostics.
     pub async fn get_diagnostics(&self) -> Result<String, ZBusError> {
+        if let Some(diag_tx) = &self.diag_requests {
+            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+            diag_tx.send(reply_tx).await.map_err(|_| {
+                ZBusError::Failed("amp controller diagnostics channel closed".into())
+            })?;
+            let diag = reply_rx.await.map_err(|_| {
+                ZBusError::Failed("amp controller dropped diagnostics reply".into())
+            })?;
+            return serde_json::to_string(&diag).map_err(|e| ZBusError::Failed(e.to_string()));
+        }
+
         let (volume_percent, muted) = {
             let state = self.state.lock().await;
             (state.level_percent(&PERCENT_TO_RAW), state.muted)

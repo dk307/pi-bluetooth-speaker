@@ -1,13 +1,10 @@
 use std::sync::Arc;
 
-use diagnostics::backend::light_diag_from_reading;
-use diagnostics::system::evaluate_system_health;
-use diagnostics::types::ServiceDiagStatus;
 use diagnostics::{
     ActionOutcome, AmpDiag, BtDiag, DiagnosticsAction, DiagnosticsBackend, DspDiag, EncoderDiag,
     EncoderTelemetry, HealthStatus, LightDiag, LightTelemetry, LiveDiagnosticsBackend,
-    MockDiagnosticsBackend, SubsystemId, format_uptime, parse_loadavg, parse_meminfo,
-    parse_uptime_secs,
+    MockDiagnosticsBackend, ServiceDiagStatus, SubsystemId, evaluate_system_health, format_uptime,
+    light_diag_from_reading, parse_loadavg, parse_meminfo, parse_uptime_secs,
 };
 use speaker_bluetooth::BluetoothDevice;
 use speaker_common::systemd::ServiceState;
@@ -75,6 +72,9 @@ fn procfs_parsers_handle_valid_and_invalid_inputs() {
         Some("0.24 / 0.18")
     );
     assert_eq!(parse_loadavg("bad 0.18"), None);
+    assert_eq!(parse_loadavg("NaN 0.18"), None);
+    assert_eq!(parse_loadavg("inf 0.18"), None);
+    assert_eq!(parse_loadavg("-0.5 0.18"), None);
 
     assert_eq!(format_uptime(45), "0m 45s");
     assert_eq!(format_uptime(3725), "1h 2m");
@@ -129,6 +129,10 @@ fn light_diag_helper_handles_ok_and_err() {
     let err = light_diag_from_reading(Err("I2C NACK".into()), 1, "0x23", false, None);
     assert_eq!(err.health, HealthStatus::Error);
     assert!(err.error.is_some());
+
+    let nan_err = light_diag_from_reading(Ok(f32::NAN), 1, "0x23", false, None);
+    assert_eq!(nan_err.health, HealthStatus::Error);
+    assert!(nan_err.lux.is_none());
 }
 
 #[test]

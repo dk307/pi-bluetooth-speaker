@@ -188,7 +188,6 @@ async fn run_i2c_mode(config: Config) -> anyhow::Result<()> {
     let persisted = load_persisted_state(&config.state_path);
 
     // 4. Boot bring-up: wake, probe-equivalent register init, reconcile.
-    let device_for_diag = Arc::clone(&device);
     let mut controller = AmpController::new(
         Arc::clone(&backend),
         device,
@@ -196,6 +195,7 @@ async fn run_i2c_mode(config: Config) -> anyhow::Result<()> {
         state_file.clone(),
         persisted,
     );
+    let diag_tx = controller.diag_sender();
     controller
         .boot_init(persisted)
         .await
@@ -229,7 +229,7 @@ async fn run_i2c_mode(config: Config) -> anyhow::Result<()> {
     let mirror = controller.mirror();
     let interface =
         AudioManagerInterface::with_commands(mirror.clone(), state_file.clone(), cmd_tx.clone())
-            .with_device(device_for_diag);
+            .with_diag_channel(diag_tx);
     connection
         .object_server()
         .at("/org/speaker/amp", interface)

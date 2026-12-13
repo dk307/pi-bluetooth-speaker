@@ -65,12 +65,14 @@ pub fn parse_uptime_secs(contents: &str) -> Option<u64> {
 #[must_use]
 pub fn parse_loadavg(contents: &str) -> Option<Box<str>> {
     let mut parts = contents.split_whitespace();
-    let one = parts.next()?;
-    let five = parts.next()?;
-    if one.parse::<f32>().is_err() || five.parse::<f32>().is_err() {
+    let one_s = parts.next()?;
+    let five_s = parts.next()?;
+    let one = one_s.parse::<f32>().ok()?;
+    let five = five_s.parse::<f32>().ok()?;
+    if !one.is_finite() || !five.is_finite() || one < 0.0 || five < 0.0 {
         return None;
     }
-    Some(format!("{one} / {five}").into())
+    Some(format!("{one_s} / {five_s}").into())
 }
 
 /// Formats uptime seconds into a concise human-readable duration (e.g. `"2d 4h 15m"`).
@@ -125,7 +127,13 @@ pub fn collect_system_diagnostics() -> SystemDiag {
         .and_then(|s| parse_loadavg(&s));
 
     let services = probe_core_services();
-    let health = evaluate_system_health(cpu_temp_c, &services);
+    let health = if services.is_empty() && cpu_temp_c.is_none() {
+        HealthStatus::Unavailable
+    } else if services.is_empty() {
+        evaluate_system_health(cpu_temp_c, &[]).max(HealthStatus::Warning)
+    } else {
+        evaluate_system_health(cpu_temp_c, &services)
+    };
 
     SystemDiag {
         health,
@@ -140,22 +148,10 @@ pub fn collect_system_diagnostics() -> SystemDiag {
 
 fn probe_core_services() -> Vec<ServiceDiagStatus> {
     let Ok(conn) = zbus::blocking::Connection::system() else {
-        return CORE_SERVICES
-            .iter()
-            .map(|&unit| ServiceDiagStatus {
-                unit: unit.into(),
-                state: ServiceState::Failed,
-            })
-            .collect();
+        return Vec::new();
     };
     let Ok(manager) = SystemdManagerProxyBlocking::new(&conn) else {
-        return CORE_SERVICES
-            .iter()
-            .map(|&unit| ServiceDiagStatus {
-                unit: unit.into(),
-                state: ServiceState::Failed,
-            })
-            .collect();
+        return Vec::new();
     };
 
     CORE_SERVICES

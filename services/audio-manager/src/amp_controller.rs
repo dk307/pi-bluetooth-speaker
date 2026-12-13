@@ -150,6 +150,9 @@ pub struct AmpController {
     level_tx: tokio::sync::watch::Sender<u8>,
     /// Pending debounced disk persistence deadline (`Some` when `state` is dirty).
     persist_deadline: Option<tokio::time::Instant>,
+    /// Serialized diagnostics request channel (handled inside [`Self::run`]).
+    diag_tx: mpsc::Sender<tokio::sync::oneshot::Sender<diagnostics::AmpDiag>>,
+    diag_rx: mpsc::Receiver<tokio::sync::oneshot::Sender<diagnostics::AmpDiag>>,
 }
 
 /// Critical faults that warrant a full `/ENABLE` reset recovery (plan
@@ -182,6 +185,7 @@ impl AmpController {
         let (level_tx, _) = tokio::sync::watch::channel(
             initial.level_percent(&speaker_hardware::amp::PERCENT_TO_RAW),
         );
+        let (diag_tx, diag_rx) = mpsc::channel(8);
         Self {
             backend,
             device,
@@ -200,6 +204,70 @@ impl AmpController {
             mirror: Arc::new(tokio::sync::Mutex::new(initial)),
             level_tx,
             persist_deadline: None,
+            diag_tx,
+            diag_rx,
+        }
+    }
+
+    /// Returns a sender for querying serialized amplifier diagnostics from [`Self::run`].
+    #[must_use]
+    pub fn diag_sender(&self) -> mpsc::Sender<tokio::sync::oneshot::Sender<diagnostics::AmpDiag>> {
+        self.diag_tx.clone()
+    }
+
+    async fn read_diagnostics_snapshot(&self) -> diagnostics::AmpDiag {
+        let volume_percent = self.state.level_percent(&PERCENT_TO_RAW);
+        let muted = self.state.muted;
+        let i2c_bus = self.device.i2c_bus();
+        let i2c_address: Box<str> = self.device.i2c_address().to_string().into();
+        match self.device.read_status_async().await {
+            Ok(status) => {
+                let live_faults: Vec<Box<str>> = status
+                    .live_errors
+                    .faults()
+                    .into_iter()
+                    .map(|f| f.name().into())
+                    .collect();
+                let latched_faults: Vec<Box<str>> = status
+                    .latched_errors
+                    .faults()
+                    .into_iter()
+                    .map(|f| f.name().into())
+                    .collect();
+                let health = if !live_faults.is_empty() {
+                    diagnostics::HealthStatus::Error
+                } else if !latched_faults.is_empty() {
+                    diagnostics::HealthStatus::Warning
+                } else {
+                    diagnostics::HealthStatus::Healthy
+                };
+                diagnostics::AmpDiag {
+                    health,
+                    volume_percent,
+                    muted,
+                    i2c_bus,
+                    i2c_address,
+                    power_mode: Some(status.pm_mon.to_string().into()),
+                    pm2_config: Some(status.pm2_config.to_string().into()),
+                    dcu_monitor: Some(status.dcu_monitor.to_string().into()),
+                    live_faults,
+                    latched_faults,
+                    error: None,
+                }
+            }
+            Err(e) => diagnostics::AmpDiag {
+                health: diagnostics::HealthStatus::Error,
+                volume_percent,
+                muted,
+                i2c_bus,
+                i2c_address,
+                power_mode: None,
+                pm2_config: None,
+                dcu_monitor: None,
+                live_faults: Vec::new(),
+                latched_faults: Vec::new(),
+                error: Some(e.summary().into()),
+            },
         }
     }
 
@@ -912,6 +980,10 @@ impl AmpController {
                     if let Err(e) = result {
                         warn!(error = %e, "Command handling failed; prior state preserved");
                     }
+                }
+                Some(reply) = self.diag_rx.recv() => {
+                    let diag = self.read_diagnostics_snapshot().await;
+                    let _ = reply.send(diag);
                 }
                 () = async {
                     if let Some(deadline) = self.persist_deadline {
