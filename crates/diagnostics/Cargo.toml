@@ -1,0 +1,36 @@
+[package]
+name = "diagnostics"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Shared device diagnostics models, collectors, and D-Bus proxies for screen-manager and web UIs"
+
+[dependencies]
+speaker-common = { workspace = true }
+speaker-hardware = { workspace = true }
+speaker-dsp = { workspace = true }
+speaker-bluetooth = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+zbus = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+
+[features]
+default = []
+test-util = [
+    "speaker-hardware/test-util",
+    "speaker-dsp/test-util",
+    "speaker-bluetooth/test-util",
+]
+
+[dev-dependencies]
+speaker-hardware = { workspace = true, features = ["test-util"] }
+speaker-dsp = { workspace = true, features = ["test-util"] }
+speaker-bluetooth = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

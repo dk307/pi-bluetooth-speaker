@@ -438,6 +438,7 @@ export component SettingsView inherits VerticalLayout {
     callback bluetooth_clicked();
     callback network_clicked();
     callback cd_clicked();
+    callback diagnostics_clicked();
     callback select_theme(int);
     callback cycle_theme();
     callback font_scale_changed(float);
@@ -509,6 +510,12 @@ export component SettingsView inherits VerticalLayout {
                 icon: @image-url("../../../assets/icons/disk.svg");
                 label: "CD Player";
                 clicked => { root.cd_clicked(); }
+            }
+
+            SettingsIconButton {
+                icon: @image-url("../../../assets/icons/equalizer.svg");
+                label: "Diagnostics";
+                clicked => { root.diagnostics_clicked(); }
             }
         }
     }

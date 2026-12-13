@@ -77,6 +77,7 @@ export component MainViewport inherits Rectangle {
     callback select_tab(int);
     callback open_bluetooth_devices();
     callback open_network_settings();
+    callback open_diagnostics();
     callback toggle_play_pause();
     callback next_track();
     callback previous_track();
@@ -237,6 +238,7 @@ export component MainViewport inherits Rectangle {
             advanced_settings: root.advanced_settings;
             bluetooth_clicked => { root.open_bluetooth_devices(); }
             network_clicked => { root.open_network_settings(); }
+            diagnostics_clicked => { root.open_diagnostics(); }
             cd_clicked => { root.select_tab(3); }
             select_theme(idx) => { root.select_theme(idx); }
             cycle_theme => { root.cycle_theme(); }

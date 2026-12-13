@@ -11,6 +11,8 @@ use crate::amp_backend::AmpBackend;
 use crate::amp_controller::{AmpCommand, AmpCommandKind};
 use crate::amp_state::AmpState;
 use crate::state_file::StateFile;
+use diagnostics::{AmpDiag, HealthStatus};
+use speaker_hardware::AmpDevice;
 use speaker_hardware::amp::PERCENT_TO_RAW;
 
 /// The D-Bus interface implementation.
@@ -20,6 +22,8 @@ pub struct AudioManagerInterface {
     state_file: StateFile,
     /// Phase 2 i2c mode: commands flow through the [`AmpController`] loop.
     commands: Option<tokio::sync::mpsc::Sender<AmpCommand>>,
+    /// Optional direct hardware handle for thread-safe register diagnostics.
+    device: Option<Arc<AmpDevice>>,
 }
 
 impl AudioManagerInterface {
@@ -33,6 +37,7 @@ impl AudioManagerInterface {
             backend: Some(backend),
             state_file,
             commands: None,
+            device: None,
         }
     }
 
@@ -50,7 +55,15 @@ impl AudioManagerInterface {
             backend: None,
             state_file,
             commands: Some(commands),
+            device: None,
         }
+    }
+
+    /// Attaches an [`AmpDevice`] handle for register-level diagnostics.
+    #[must_use]
+    pub fn with_device(mut self, device: Arc<AmpDevice>) -> Self {
+        self.device = Some(device);
+        self
     }
 
     /// Send a command and await the controller's hardware result.
@@ -196,6 +209,98 @@ impl AudioManagerInterface {
     pub async fn muted(&self) -> bool {
         let state = self.state.lock().await;
         state.muted
+    }
+
+    /// Return a JSON-encoded [`AmpDiag`] snapshot for UI and web diagnostics.
+    pub async fn get_diagnostics(&self) -> Result<String, ZBusError> {
+        let (volume_percent, muted) = {
+            let state = self.state.lock().await;
+            (state.level_percent(&PERCENT_TO_RAW), state.muted)
+        };
+
+        let diag = if let Some(dev) = &self.device {
+            let i2c_bus = dev.i2c_bus();
+            let i2c_address: Box<str> = dev.i2c_address().to_string().into();
+            match dev.read_status_async().await {
+                Ok(status) => {
+                    let live_faults: Vec<Box<str>> = status
+                        .live_errors
+                        .faults()
+                        .into_iter()
+                        .map(|f| f.name().into())
+                        .collect();
+                    let latched_faults: Vec<Box<str>> = status
+                        .latched_errors
+                        .faults()
+                        .into_iter()
+                        .map(|f| f.name().into())
+                        .collect();
+                    let health = if !live_faults.is_empty() {
+                        HealthStatus::Error
+                    } else if !latched_faults.is_empty() {
+                        HealthStatus::Warning
+                    } else {
+                        HealthStatus::Healthy
+                    };
+                    AmpDiag {
+                        health,
+                        volume_percent,
+                        muted,
+                        i2c_bus,
+                        i2c_address,
+                        power_mode: Some(status.pm_mon.to_string().into()),
+                        pm2_config: Some(status.pm2_config.to_string().into()),
+                        dcu_monitor: Some(status.dcu_monitor.to_string().into()),
+                        live_faults,
+                        latched_faults,
+                        error: None,
+                    }
+                }
+                Err(e) => AmpDiag {
+                    health: HealthStatus::Error,
+                    volume_percent,
+                    muted,
+                    i2c_bus,
+                    i2c_address,
+                    power_mode: None,
+                    pm2_config: None,
+                    dcu_monitor: None,
+                    live_faults: Vec::new(),
+                    latched_faults: Vec::new(),
+                    error: Some(e.summary().into()),
+                },
+            }
+        } else {
+            AmpDiag {
+                health: HealthStatus::Healthy,
+                volume_percent,
+                muted,
+                i2c_bus: 1,
+                i2c_address: "0x20".into(),
+                power_mode: None,
+                pm2_config: None,
+                dcu_monitor: None,
+                live_faults: Vec::new(),
+                latched_faults: Vec::new(),
+                error: None,
+            }
+        };
+
+        serde_json::to_string(&diag).map_err(|e| ZBusError::Failed(e.to_string()))
+    }
+
+    /// Clear latched amplifier faults on the hardware.
+    pub async fn clear_faults(&self) -> Result<(), ZBusError> {
+        if self.commands.is_some() {
+            return self.dispatch(AmpCommandKind::ClearFaults).await;
+        }
+        if let Some(dev) = &self.device {
+            return dev
+                .clear_latched_errors_async()
+                .await
+                .map_err(|e| ZBusError::Failed(e.summary()));
+        }
+        Err(ZBusError::Failed("amp device unavailable".into()))
     }
 }
 

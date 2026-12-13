@@ -81,6 +81,8 @@ pub enum AmpCommandKind {
     StreamStarting,
     /// Pipeline stopping; mute across the transition (no pop).
     StreamStopping,
+    /// Clear latched historical amplifier faults via `REG_EH_CLEAR`.
+    ClearFaults,
 }
 
 /// Command envelope with an optional reply channel for synchronous D-Bus
@@ -400,6 +402,10 @@ impl AmpController {
             }
             AmpCommandKind::StreamStarting => {
                 self.start_stream().await?;
+            }
+            AmpCommandKind::ClearFaults => {
+                self.device.clear_latched_errors_async().await?;
+                info!("ClearFaults applied");
             }
         }
         Ok(())

@@ -446,7 +446,31 @@ impl Session {
             }
         };
 
-        let sync_timer = Self::spawn_sync_timer(&shell, &shared, &commands, &bt_connected, encoder);
+        let encoder_notify = Arc::new(tokio::sync::Notify::new());
+        let (diag_cmd_tx, diag_ui_rx) = if mocked {
+            crate::ui::spawn_diagnostics_worker(
+                Arc::new(diagnostics::MockDiagnosticsBackend::new()),
+                Arc::clone(&encoder_notify),
+            )
+        } else {
+            let light_adapter = Arc::new(shell.light_diag_adapter());
+            let encoder_adapter = Arc::new(crate::ui::ScreenEncoderAdapter::new(encoder.clone()));
+            crate::ui::spawn_live_diagnostics_worker(
+                light_adapter,
+                encoder_adapter,
+                Arc::clone(&encoder_notify),
+            )
+        };
+        shell.wire_diagnostics(diag_cmd_tx, diag_ui_rx);
+
+        let sync_timer = Self::spawn_sync_timer(
+            &shell,
+            &shared,
+            &commands,
+            &bt_connected,
+            encoder,
+            encoder_notify,
+        );
 
         Self {
             bg_running,
@@ -467,6 +491,7 @@ impl Session {
         commands: &speaker_bluetooth::TransportCommandQueue,
         bt_connected: &Arc<AtomicBool>,
         encoder: Option<speaker_hardware::EncoderDevice>,
+        encoder_notify: Arc<tokio::sync::Notify>,
     ) -> Timer {
         let sync_timer = Timer::default();
         let shell_sync = Rc::clone(shell);
@@ -477,7 +502,17 @@ impl Session {
         let mut tracker = crate::ui::EncoderVolumeTracker::new();
         let mut warned = false;
         sync_timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
-            daemon::poll_encoder_input(encoder.as_ref(), &mut tracker, &shell_sync, &mut warned);
+            daemon::poll_encoder_input_with_notify(
+                encoder.as_ref(),
+                &mut tracker,
+                &shell_sync,
+                &mut warned,
+                || {
+                    if shell_sync.window().get_diagnostics_open() {
+                        encoder_notify.notify_one();
+                    }
+                },
+            );
             if !transport_wired.get() && connected_sync.load(Ordering::Acquire) {
                 transport_wired.set(true);
                 shell_sync.wire_bluetooth_transport(&commands_sync);

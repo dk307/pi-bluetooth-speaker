@@ -16,6 +16,7 @@ speaker-common = { path = "../../crates/common" }
 speaker-hardware = { path = "../../crates/hardware" }
 speaker-dsp = { path = "../../crates/dsp" }
 speaker-mpd = { path = "../../crates/mpd" }
+diagnostics = { workspace = true }
 camilladsp-schema = { workspace = true }
 async-trait = { workspace = true }
 futures-util = { workspace = true }
