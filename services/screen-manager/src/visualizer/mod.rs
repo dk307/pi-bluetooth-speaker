@@ -10,8 +10,7 @@ pub mod worker;
 
 pub use dsp_math::{
     AdaptiveWindowAgc, BallisticsParams, ERB_BAND_COUNT, ErbBandMapper, OrganicBallistics,
-    OrganicStepOutput, SpatialSmoothingKind, SpectrumBallistics, apply_spatial_smoothing,
-    apply_spatial_smoothing_kind,
+    OrganicStepOutput, SpatialSmoothingKind, apply_spatial_smoothing, apply_spatial_smoothing_kind,
 };
 pub use linear_gpu::{LINEAR_GPU_HEIGHT, LINEAR_GPU_WIDTH, LinearGpuShared};
 pub use linear_render::{

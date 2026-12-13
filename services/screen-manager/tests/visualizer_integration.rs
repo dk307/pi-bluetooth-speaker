@@ -10,8 +10,7 @@ use std::time::{Duration, Instant};
 use screen_manager::settings_catalog::{SettingId, apply_toggle};
 use screen_manager::ui::{AppShell, Framebuffer, MainWindow, ThemePreset, VisualizerUiState};
 use screen_manager::visualizer::dsp_math::{
-    ERB_BAND_COUNT, ErbBandMapper, SpectrumBallistics, erb_to_hz, hz_to_erb, normalize_dbfs,
-    smoothing_coeff,
+    ERB_BAND_COUNT, ErbBandMapper, erb_to_hz, hz_to_erb, normalize_dbfs, smoothing_coeff,
 };
 use screen_manager::visualizer::{VisualizerController, VisualizerMode, VisualizerOutput};
 use slint::Model;
@@ -67,34 +66,12 @@ fn erb_mapper_zero_empty_bands_and_pink_noise_tilt() {
 }
 
 #[test]
-fn spectrum_ballistics_frame_rate_independent_and_peak_hold() {
-    let mut b30 = SpectrumBallistics::new();
-    let mut b60 = SpectrumBallistics::new();
-    let target = [0.8_f32; ERB_BAND_COUNT];
-
+fn spectrum_math_smoothing_coeff_and_dbfs_normalization() {
     let dt30 = Duration::from_secs_f64(1.0 / 30.0);
     let dt60 = Duration::from_secs_f64(1.0 / 60.0);
-
-    let (bars30, _) = b30.step(&target, dt30);
-    let _ = b60.step(&target, dt60);
-    let (bars60, _) = b60.step(&target, dt60);
-    assert!((bars30[0] - bars60[0]).abs() < 1e-4);
-
     assert!((smoothing_coeff(dt30, 0.015) - 0.892).abs() < 0.01);
     assert!((smoothing_coeff(dt60, 0.015) - 0.671).abs() < 0.01);
     assert!((smoothing_coeff(dt30, 0.180) - 0.169).abs() < 0.01);
-
-    let mut ballistics = SpectrumBallistics::new();
-    let (bars, peaks) = ballistics.step(&[1.0; ERB_BAND_COUNT], Duration::from_millis(100));
-    let latched_peak = peaks[0];
-    assert!(latched_peak >= bars[0]);
-
-    let zero = [0.0; ERB_BAND_COUNT];
-    let (_, peaks_during_hold) = ballistics.step(&zero, Duration::from_millis(300));
-    assert!((peaks_during_hold[0] - latched_peak).abs() < 1e-5);
-
-    let (_, peaks_after_hold) = ballistics.step(&zero, Duration::from_millis(400));
-    assert!(peaks_after_hold[0] < latched_peak);
 }
 
 #[test]
@@ -361,7 +338,7 @@ fn visualizer_ui_framebuffer_rendering_and_navigation() {
 }
 
 #[test]
-fn visualizer_bridge_updates_24_band_vec_model() {
+fn visualizer_bridge_renders_radial_and_linear_images() {
     let fb = Framebuffer::new_mocked().0;
     let _fb_window = fb.init_platform().expect("init_platform");
     let window = MainWindow::new().expect("MainWindow builds");
@@ -374,22 +351,6 @@ fn visualizer_bridge_updates_24_band_vec_model() {
         echo_bars: [0.5; ERB_BAND_COUNT],
         ..VisualizerOutput::default()
     };
-    bridge.apply_output(&out);
-
-    let bands = window.get_viz_spectrum_bands();
-    assert_eq!(bands.row_count(), ERB_BAND_COUNT);
-    let first = bands.row_data(0).unwrap();
-    assert!((first.value - 0.6).abs() < 1e-5);
-    assert!((first.peak - 0.8).abs() < 1e-5);
-
-    // Sub-pixel change (< 0.002) is skipped to avoid unnecessary VecModel dirtying.
-    let jitter = VisualizerOutput {
-        spectrum_bars: [0.601; ERB_BAND_COUNT],
-        spectrum_peaks: [0.801; ERB_BAND_COUNT],
-        ..VisualizerOutput::default()
-    };
-    bridge.apply_output(&jitter);
-    assert!((bands.row_data(0).unwrap().value - 0.6).abs() < 1e-5);
 
     // Radial mode renders a 400x240 SharedPixelBuffer image with non-zero pixels.
     let settings = screen_manager::config::VisualizerSettings::default();
@@ -399,6 +360,16 @@ fn visualizer_bridge_updates_24_band_vec_model() {
     assert_eq!(radial_img.size().height, 240);
     let rgba = radial_img.to_rgba8_premultiplied().expect("rgba8 buffer");
     assert!(rgba.as_bytes().iter().any(|&b| b != 0));
+
+    // Linear mode renders a 376x212 SharedPixelBuffer image with non-zero pixels.
+    bridge.apply_for_mode(&window, VisualizerMode::LinearSpectrum, &settings, &out);
+    let linear_img = window.get_viz_linear_image();
+    assert_eq!(linear_img.size().width, 376);
+    assert_eq!(linear_img.size().height, 212);
+    let linear_rgba = linear_img
+        .to_rgba8_premultiplied()
+        .expect("linear rgba8 buffer");
+    assert!(linear_rgba.as_bytes().iter().any(|&b| b != 0));
 }
 
 #[test]

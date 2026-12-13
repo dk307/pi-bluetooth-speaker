@@ -1,11 +1,5 @@
 import { MaterialPalette } from "@material/material.slint";
 
-/// Per-band normalized level & peak-hold cap for the 24-band ERB spectrum.
-export struct SpectrumBandItem {
-    value: float,
-    peak: float,
-}
-
 /// Full-screen `800×480` music visualizer overlay.
 ///
 /// Supports:
@@ -20,7 +14,6 @@ export component VisualizerOverlay inherits Rectangle {
 
     // 0 = Liquid Halo, 1 = Nebula Ring, 2 = Circular Bars, 3 = Spectrum Bars
     in property <int> visualizer_mode: 0;
-    in property <[SpectrumBandItem]> spectrum_bands;
     in property <image> radial_image;
     in property <image> linear_image;
     in property <bool> has_cover_art: false;

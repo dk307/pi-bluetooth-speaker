@@ -20,19 +20,6 @@ pub const DISPLAY_MIN_DBFS: f32 = -60.0;
 /// Maximum dBFS ceiling mapped to `1.0` normalized height.
 pub const DISPLAY_MAX_DBFS: f32 = 0.0;
 
-/// Fast spectrum attack time constant (`15 ms` per spec §3.1).
-const SPECTRUM_ATTACK_TAU_SECS: f32 = 0.015;
-
-/// Fluid spectrum decay time constant (`180 ms` per spec §3.1).
-const SPECTRUM_DECAY_TAU_SECS: f32 = 0.180;
-
-/// Peak-hold latch duration (`500 ms` per spec §3.1: 450–600 ms).
-const PEAK_HOLD_DURATION: Duration = Duration::from_millis(500);
-
-/// Linear dB-space peak-cap decay rate in normalized `0.0..=1.0` units per second
-/// (`0.50 / s` = `30 dB/s` over the 60 dB display range).
-const PEAK_DECAY_PER_SEC: f32 = 0.50;
-
 /// Converts frequency in Hz to the Glasberg–Moore ERB-rate scale:
 /// `ERB(f) = 21.4 * log10(0.00437 * f + 1)`.
 #[must_use]
@@ -256,81 +243,6 @@ impl ErbBandMapper {
                 *range = (start, end);
             }
         }
-    }
-}
-
-/// Frame-rate-independent ballistics & peak-hold processor for 24 spectrum bands.
-#[derive(Debug, Clone)]
-pub struct SpectrumBallistics {
-    bars: [f32; ERB_BAND_COUNT],
-    peaks: [f32; ERB_BAND_COUNT],
-    peak_hold_remaining: [Duration; ERB_BAND_COUNT],
-}
-
-impl Default for SpectrumBallistics {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SpectrumBallistics {
-    /// Creates a zero-initialized ballistics processor.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            bars: [0.0; ERB_BAND_COUNT],
-            peaks: [0.0; ERB_BAND_COUNT],
-            peak_hold_remaining: [Duration::ZERO; ERB_BAND_COUNT],
-        }
-    }
-
-    /// Resets all bars and peak caps to zero.
-    pub fn reset(&mut self) {
-        self.bars = [0.0; ERB_BAND_COUNT];
-        self.peaks = [0.0; ERB_BAND_COUNT];
-        self.peak_hold_remaining = [Duration::ZERO; ERB_BAND_COUNT];
-    }
-
-    /// Advances bars and peak-hold caps by `dt` toward `targets`, returning `(bars, peaks)`.
-    pub fn step(
-        &mut self,
-        targets: &[f32; ERB_BAND_COUNT],
-        dt: Duration,
-    ) -> ([f32; ERB_BAND_COUNT], [f32; ERB_BAND_COUNT]) {
-        let attack_alpha = smoothing_coeff(dt, SPECTRUM_ATTACK_TAU_SECS);
-        let decay_alpha = smoothing_coeff(dt, SPECTRUM_DECAY_TAU_SECS);
-
-        for (i, &raw_target) in targets.iter().enumerate().take(ERB_BAND_COUNT) {
-            let target = if raw_target.is_finite() {
-                raw_target.clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let current = self.bars[i];
-            let alpha = if target >= current {
-                attack_alpha
-            } else {
-                decay_alpha
-            };
-            let next_bar = (current + alpha * (target - current)).clamp(0.0, 1.0);
-            self.bars[i] = next_bar;
-
-            if next_bar >= self.peaks[i] {
-                self.peaks[i] = next_bar;
-                self.peak_hold_remaining[i] = PEAK_HOLD_DURATION;
-            } else if let Some(rem) = self.peak_hold_remaining[i].checked_sub(dt)
-                && !rem.is_zero()
-            {
-                self.peak_hold_remaining[i] = rem;
-            } else {
-                let excess_dt = dt.saturating_sub(self.peak_hold_remaining[i]);
-                self.peak_hold_remaining[i] = Duration::ZERO;
-                let peak_drop = PEAK_DECAY_PER_SEC * excess_dt.as_secs_f32().max(0.0);
-                self.peaks[i] = (self.peaks[i] - peak_drop).max(next_bar);
-            }
-        }
-
-        (self.bars, self.peaks)
     }
 }
 

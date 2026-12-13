@@ -3,12 +3,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::ComponentHandle;
 
 use crate::config::{
     LinearPeakStyle, LinearStyle, LinearVizConfig, RadialStyle, RadialVizConfig, VisualizerSettings,
 };
-use crate::ui::{MainWindow, MaterialPalette, SpectrumBandItem};
+use crate::ui::{MainWindow, MaterialPalette};
 use crate::visualizer::dsp_math::ERB_BAND_COUNT;
 use crate::visualizer::linear_gpu::GlLinearResources;
 use crate::visualizer::radial_gpu::GlRadialResources;
@@ -25,9 +25,8 @@ const RADIAL_DEADBAND: f32 = 0.002;
 /// Minimum normalized bar/peak delta (~0.42 px linear) before pushing a `LinearSpectrum` update.
 const LINEAR_DEADBAND: f32 = 0.001;
 
-/// Holds the pre-allocated 24-band [`VecModel`] and GPU/CPU Radial & Linear visualizer renderers.
+/// Holds the GPU/CPU Radial & Linear visualizer renderers and dirty-tracking state.
 pub struct VisualizerUiState {
-    spectrum_bands: Rc<VecModel<SpectrumBandItem>>,
     radial_renderer: RefCell<RadialFftRenderer>,
     radial_gpu: Rc<RefCell<RadialGpuShared>>,
     radial_gpu_bound: Cell<bool>,
@@ -55,8 +54,8 @@ pub struct VisualizerUiState {
 impl std::fmt::Debug for VisualizerUiState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VisualizerUiState")
-            .field("band_count", &self.spectrum_bands.row_count())
             .field("radial_initialized", &self.radial_initialized.get())
+            .field("linear_initialized", &self.linear_initialized.get())
             .finish_non_exhaustive()
     }
 }
@@ -68,18 +67,10 @@ impl Default for VisualizerUiState {
 }
 
 impl VisualizerUiState {
-    /// Pre-allocates the 24-band spectrum `VecModel` and the Radial LUT/GPU state.
+    /// Initializes the Radial and Linear GPU/CPU renderers.
     #[must_use]
     pub fn new() -> Self {
-        let spectrum_bands = Rc::new(VecModel::from(vec![
-            SpectrumBandItem {
-                value: 0.0,
-                peak: 0.0,
-            };
-            ERB_BAND_COUNT
-        ]));
         Self {
-            spectrum_bands,
             radial_renderer: RefCell::new(RadialFftRenderer::new()),
             radial_gpu: Rc::new(RefCell::new(RadialGpuShared::new())),
             radial_gpu_bound: Cell::new(false),
@@ -105,9 +96,8 @@ impl VisualizerUiState {
         }
     }
 
-    /// Binds the pre-allocated spectrum model and initial Radial/Linear images to `window`.
+    /// Binds the rendering notifier and initial Radial/Linear images to `window`.
     pub fn bind_to_window(&self, window: &MainWindow) {
-        window.set_viz_spectrum_bands(ModelRc::from(Rc::clone(&self.spectrum_bands)));
         let radial_ref = Rc::clone(&self.radial_gpu);
         let linear_ref = Rc::clone(&self.linear_gpu);
         let mut gl_radial: Option<GlRadialResources> = None;
@@ -232,33 +222,6 @@ impl VisualizerUiState {
                 self.render_linear_to_window(window, &params, cfg);
             }
             self.last_linear_had_motion.set(continuous_motion);
-        }
-    }
-
-    /// Pushes a [`VisualizerOutput`] frame to `spectrum_bands`, skipping sub-pixel changes
-    /// against the last *rendered* values.
-    pub fn apply_output(&self, out: &VisualizerOutput) {
-        let mut prev_bars = self.last_linear_bars.get();
-        let mut prev_peaks = self.last_linear_peaks.get();
-        let mut any_changed = false;
-
-        for i in 0..ERB_BAND_COUNT {
-            let v = out.spectrum_bars[i];
-            let p = out.spectrum_peaks[i];
-            if value_changed(prev_bars[i], v, LINEAR_DEADBAND)
-                || value_changed(prev_peaks[i], p, LINEAR_DEADBAND)
-            {
-                self.spectrum_bands
-                    .set_row_data(i, SpectrumBandItem { value: v, peak: p });
-                prev_bars[i] = v;
-                prev_peaks[i] = p;
-                any_changed = true;
-            }
-        }
-
-        if any_changed {
-            self.last_linear_bars.set(prev_bars);
-            self.last_linear_peaks.set(prev_peaks);
         }
     }
 

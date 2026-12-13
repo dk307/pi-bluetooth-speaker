@@ -54,7 +54,7 @@ pub use framebuffer::{Bgrx8888Pixel, Framebuffer, FramebufferError, FramebufferM
 pub use generated::{
     AmbientWaveSprites, AppTheme, BootCheckLine, BtDeviceRow, MainWindow, MarqueeCompose,
     MaterialPalette, MaterialStyleMetrics, SettingControlKind, SettingRowItem, SourceRowItem,
-    SpectrumBandItem, SplashScreen, TouchScale, VirtualKeyboard, WifiNetworkRow,
+    SplashScreen, TouchScale, VirtualKeyboard, WifiNetworkRow,
 };
 #[doc(inline)]
 pub use network_controller::{

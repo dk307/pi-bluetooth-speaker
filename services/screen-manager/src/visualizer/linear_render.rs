@@ -308,7 +308,9 @@ fn build_column_profiles(params: &LinearFrameParams, width_f: f32) -> ColumnProf
                 let band = slot_to_band(slot, params.layout);
                 front[x] = (params.bars[band] + breath).clamp(0.0, 1.0);
                 echo[x] = (params.echo_bars[band] + breath * 0.7).clamp(0.0, 1.0);
-                if matches!(params.peak_style, LinearPeakStyle::PeakLine) {
+                if matches!(params.style, LinearStyle::Pillars)
+                    && matches!(params.peak_style, LinearPeakStyle::PeakLine)
+                {
                     peak[x] = eval_catmull_rom_slot(&params.peaks, params.layout, s);
                     peak_alpha[x] = eval_catmull_rom_slot(&params.peak_alphas, params.layout, s);
                 } else {
