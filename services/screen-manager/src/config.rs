@@ -1536,28 +1536,28 @@ impl LinearVizConfig {
     /// Returns the curated configuration for `preset` (`Custom` returns `LiquidHorizon` defaults).
     #[must_use]
     pub const fn for_preset(preset: LinearPreset) -> Self {
+        const BASE: LinearVizConfig = LinearVizConfig {
+            preset: LinearPreset::LiquidHorizon,
+            style: LinearStyle::SilkWave,
+            layout: LinearLayout::CenterBass,
+            horizon: HorizonMode::Reflex,
+            agc_mode: AgcMode::Normal,
+            reactivity_pct: 65,
+            smoothness_pct: 70,
+            vibrancy_pct: 105,
+            glow_pct: 70,
+            beat_accent_pct: 55,
+            reflex_ratio_pct: 28,
+            peak_style: LinearPeakStyle::Off,
+            led_pitch: LedPitch::Fine8,
+            show_grid: false,
+            idle_breath: true,
+        };
         match preset {
-            LinearPreset::LiquidHorizon | LinearPreset::Custom => Self {
-                preset: LinearPreset::LiquidHorizon,
-                style: LinearStyle::SilkWave,
-                layout: LinearLayout::CenterBass,
-                horizon: HorizonMode::Reflex,
-                agc_mode: AgcMode::Normal,
-                reactivity_pct: 65,
-                smoothness_pct: 70,
-                vibrancy_pct: 105,
-                glow_pct: 70,
-                beat_accent_pct: 55,
-                reflex_ratio_pct: 28,
-                peak_style: LinearPeakStyle::Off,
-                led_pitch: LedPitch::Fine8,
-                show_grid: false,
-                idle_breath: true,
-            },
+            LinearPreset::LiquidHorizon | LinearPreset::Custom => BASE,
             LinearPreset::NorthernAurora => Self {
                 preset: LinearPreset::NorthernAurora,
                 style: LinearStyle::Aurora,
-                layout: LinearLayout::CenterBass,
                 horizon: HorizonMode::Symmetric,
                 agc_mode: AgcMode::Lazy,
                 reactivity_pct: 50,
@@ -1565,33 +1565,23 @@ impl LinearVizConfig {
                 vibrancy_pct: 95,
                 glow_pct: 88,
                 beat_accent_pct: 45,
-                reflex_ratio_pct: 28,
-                peak_style: LinearPeakStyle::Off,
-                led_pitch: LedPitch::Fine8,
-                show_grid: false,
-                idle_breath: true,
+                ..BASE
             },
             LinearPreset::LuminousPillars => Self {
                 preset: LinearPreset::LuminousPillars,
                 style: LinearStyle::Pillars,
                 layout: LinearLayout::ClassicLR,
-                horizon: HorizonMode::Reflex,
-                agc_mode: AgcMode::Normal,
                 reactivity_pct: 75,
                 smoothness_pct: 45,
                 vibrancy_pct: 115,
                 glow_pct: 65,
-                beat_accent_pct: 55,
                 reflex_ratio_pct: 22,
                 peak_style: LinearPeakStyle::GravityEmber,
-                led_pitch: LedPitch::Fine8,
-                show_grid: false,
-                idle_breath: true,
+                ..BASE
             },
             LinearPreset::CenterPulse => Self {
                 preset: LinearPreset::CenterPulse,
                 style: LinearStyle::Pillars,
-                layout: LinearLayout::CenterBass,
                 horizon: HorizonMode::Symmetric,
                 agc_mode: AgcMode::Vivid,
                 reactivity_pct: 85,
@@ -1599,11 +1589,8 @@ impl LinearVizConfig {
                 vibrancy_pct: 130,
                 glow_pct: 80,
                 beat_accent_pct: 75,
-                reflex_ratio_pct: 28,
                 peak_style: LinearPeakStyle::GravityEmber,
-                led_pitch: LedPitch::Fine8,
-                show_grid: false,
-                idle_breath: true,
+                ..BASE
             },
             LinearPreset::StudioLed => Self {
                 preset: LinearPreset::StudioLed,
@@ -1618,9 +1605,9 @@ impl LinearVizConfig {
                 beat_accent_pct: 35,
                 reflex_ratio_pct: 0,
                 peak_style: LinearPeakStyle::FadeCap,
-                led_pitch: LedPitch::Fine8,
                 show_grid: true,
                 idle_breath: false,
+                ..BASE
             },
         }
     }

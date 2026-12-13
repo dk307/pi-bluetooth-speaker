@@ -394,6 +394,23 @@ pub struct BallisticsParams {
     pub wrap_ring: bool,
 }
 
+impl BallisticsParams {
+    /// Builds physics parameters from a [`RadialStyle`] and [`RadialVizConfig`].
+    #[must_use]
+    pub fn for_radial(style: RadialStyle, cfg: &RadialVizConfig) -> Self {
+        Self {
+            reactivity: cfg.reactivity(),
+            smoothness: cfg.smoothness(),
+            idle_breath: cfg.idle_breath,
+            smoothing_kind: match style {
+                RadialStyle::Wave | RadialStyle::Aura => SpatialSmoothingKind::Gaussian,
+                RadialStyle::Petals | RadialStyle::Bars => SpatialSmoothingKind::Monstercat,
+            },
+            wrap_ring: matches!(cfg.symmetry, SymmetryMode::Radial360),
+        }
+    }
+}
+
 /// Output snapshot produced by [`OrganicBallistics::step`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrganicStepOutput {
@@ -491,17 +508,12 @@ impl OrganicBallistics {
         cfg: &RadialVizConfig,
         is_silent: bool,
     ) -> OrganicStepOutput {
-        let params = BallisticsParams {
-            reactivity: cfg.reactivity(),
-            smoothness: cfg.smoothness(),
-            idle_breath: cfg.idle_breath,
-            smoothing_kind: match style {
-                RadialStyle::Wave | RadialStyle::Aura => SpatialSmoothingKind::Gaussian,
-                RadialStyle::Petals | RadialStyle::Bars => SpatialSmoothingKind::Monstercat,
-            },
-            wrap_ring: matches!(cfg.symmetry, SymmetryMode::Radial360),
-        };
-        self.step_with_params(targets, dt, params, is_silent)
+        self.step_with_params(
+            targets,
+            dt,
+            BallisticsParams::for_radial(style, cfg),
+            is_silent,
+        )
     }
 
     /// Advances organic physics by `dt` toward `targets` using explicit [`BallisticsParams`].

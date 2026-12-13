@@ -880,8 +880,12 @@ pub(crate) fn handle_notifier_event(
 
 /// Exercises `RenderingSetup` → `BeforeRendering` (full & half res) → `RenderingTeardown`
 /// against a caller-provided OpenGL context (test helper).
+///
+/// # Safety
+/// Caller must have an active OpenGL ES 3.1 context current on this thread and
+/// `get_proc_address` must resolve valid GL entry points for that context.
 #[cfg(feature = "test-util")]
-pub fn exercise_gpu_notifier_with_proc_addr(
+pub unsafe fn exercise_gpu_notifier_with_proc_addr(
     shared: &Rc<RefCell<LinearGpuShared>>,
     get_proc_address: &dyn Fn(&core::ffi::CStr) -> *const core::ffi::c_void,
 ) {

@@ -608,7 +608,7 @@ fn radial_gpu_shader_and_fbo_lifecycle_via_surfaceless_egl() {
         let linear_shared = Rc::new(RefCell::new(
             screen_manager::visualizer::LinearGpuShared::new(),
         ));
-        screen_manager::visualizer::linear_gpu::exercise_gpu_notifier_with_proc_addr(
+        screen_manager::visualizer::exercise_linear_gpu_notifier_with_proc_addr(
             &linear_shared,
             &proc_addr,
         );

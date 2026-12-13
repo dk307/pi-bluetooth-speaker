@@ -11,7 +11,7 @@ use speaker_dsp::{
 use tokio::sync::mpsc;
 
 pub use crate::config::VisualizerMode;
-use crate::config::{LinearStyle, RadialStyle, SymmetryMode, VisualizerSettings};
+use crate::config::{LinearStyle, VisualizerSettings};
 
 use super::dsp_math::{
     AdaptiveWindowAgc, BallisticsParams, ERB_BAND_COUNT, ErbBandMapper, OrganicBallistics,
@@ -277,19 +277,9 @@ impl VisualizerController {
         if let Some(radial_cfg) = self.settings.radial_config(self.mode)
             && let Some(style) = self.mode.radial_style_for(radial_cfg.bar_shape)
         {
-            let params = BallisticsParams {
-                reactivity: radial_cfg.reactivity(),
-                smoothness: radial_cfg.smoothness(),
-                idle_breath: radial_cfg.idle_breath,
-                smoothing_kind: match style {
-                    RadialStyle::Wave | RadialStyle::Aura => SpatialSmoothingKind::Gaussian,
-                    RadialStyle::Petals | RadialStyle::Bars => SpatialSmoothingKind::Monstercat,
-                },
-                wrap_ring: matches!(radial_cfg.symmetry, SymmetryMode::Radial360),
-            };
             return (
                 radial_cfg.agc_mode,
-                params,
+                BallisticsParams::for_radial(style, &radial_cfg),
                 radial_cfg.rotation_deg_s(),
                 radial_cfg.beat_accent(),
             );
