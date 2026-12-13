@@ -59,6 +59,14 @@ fn screen_encoder_adapter_reads_mocked_and_none() {
     assert_eq!(diag.cw_count, 3);
     assert_eq!(diag.press_count, 1);
     assert!(diag.switch_pressed);
+
+    assert!(adapter.run_led_test().success);
+
+    enc_ctrl.set_fault(Some("GPIO read fault".into()));
+    let err_diag = adapter.read_encoder();
+    assert_eq!(err_diag.health, HealthStatus::Error);
+    assert!(err_diag.error.is_some());
+    assert!(!adapter.run_led_test().success);
 }
 
 #[test]

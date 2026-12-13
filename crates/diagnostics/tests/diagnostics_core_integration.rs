@@ -229,8 +229,53 @@ async fn live_backend_with_mocked_devices_and_adapters() {
         .await;
     assert!(led_outcome.success);
 
+    let reset_outcome = backend.run_action(DiagnosticsAction::ResetDspClipped).await;
+    assert!(reset_outcome.success || !reset_outcome.message.is_empty());
+
     let json = serde_json::to_string(&snap).expect("snapshot serializes to JSON");
     let roundtrip: diagnostics::DiagnosticsSnapshot =
         serde_json::from_str(&json).expect("snapshot deserializes");
     assert_eq!(roundtrip.light.lux, Some(250.0));
+}
+
+#[tokio::test]
+async fn live_backend_covers_warning_error_and_unattached_paths() {
+    let (dsp, dsp_ctrl) = DspDevice::new_mocked();
+    let (bt, _bt_ctrl) = BluetoothDevice::new_mocked();
+    let (temp, temp_ctrl) = TempSensor::new_mocked();
+
+    dsp_ctrl.set_service_state(ServiceState::Active);
+    dsp_ctrl.set_clipped_samples(3);
+    let sid = speaker_hardware::temp::SensorId::parse("28-00000abc1234").expect("sensor id");
+    temp_ctrl.set_temperature(
+        sid.clone(),
+        speaker_hardware::temp::Temperature::from_celsius(65.0).expect("temp"),
+    );
+
+    let backend = LiveDiagnosticsBackend::with_devices(dsp, bt, temp, None, None);
+    let snap = backend.collect_snapshot().await;
+    assert_eq!(snap.dsp.health, HealthStatus::Warning);
+    assert_eq!(snap.temperature.health, HealthStatus::Warning);
+    assert_eq!(snap.light.health, HealthStatus::Unavailable);
+    assert_eq!(snap.encoder.health, HealthStatus::Unavailable);
+    assert!(
+        !backend
+            .run_action(DiagnosticsAction::RunEncoderLedTest)
+            .await
+            .success
+    );
+
+    dsp_ctrl.set_service_state(ServiceState::Failed);
+    temp_ctrl.set_temperature(
+        sid,
+        speaker_hardware::temp::Temperature::from_celsius(75.0).expect("temp"),
+    );
+    let snap_err = backend.collect_snapshot().await;
+    assert_eq!(snap_err.dsp.health, HealthStatus::Error);
+    assert_eq!(snap_err.temperature.health, HealthStatus::Error);
+
+    temp_ctrl.set_io_error("1-wire read failed");
+    let snap_io = backend.collect_snapshot().await;
+    assert_eq!(snap_io.temperature.health, HealthStatus::Error);
+    assert!(snap_io.temperature.error.is_some());
 }

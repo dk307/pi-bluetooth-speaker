@@ -2,10 +2,13 @@
 
 use std::sync::Arc;
 
+use audio_manager::amp_controller::{AmpCommand, AmpController};
+use audio_manager::amp_gpio::AmpGpio;
 use audio_manager::{AmpState, AudioManagerInterface, MockAmpBackend, StateFile};
 use diagnostics::{AmpDiag, HealthStatus};
 use speaker_hardware::{AmpDevice, AmpErrorFlags};
 use tempfile::tempdir;
+use tokio::sync::mpsc;
 
 #[tokio::test]
 async fn get_diagnostics_without_device_returns_state_only() {
@@ -50,4 +53,63 @@ async fn get_diagnostics_and_clear_faults_with_mocked_device() {
     let diag_ok: AmpDiag = serde_json::from_str(&json_ok).expect("parse AmpDiag");
     assert_eq!(diag_ok.health, HealthStatus::Healthy);
     assert_eq!(diag_ok.latched_faults, Vec::<Box<str>>::new());
+}
+
+#[tokio::test]
+async fn controller_diag_channel_serializes_diagnostics_and_clear_faults() {
+    let dir = tempdir().expect("tempdir");
+    let state_file = StateFile::new(dir.path().join("amp-state.json"));
+    let (backend, _backend_ctrl) = MockAmpBackend::new_mocked();
+    let (gpio, _gpio_mock) = AmpGpio::new_mocked();
+    let (device, amp_mock) = AmpDevice::new_mocked();
+
+    let controller = AmpController::new(
+        Arc::new(backend),
+        Arc::new(device),
+        gpio,
+        state_file.clone(),
+        AmpState::default(),
+    );
+    let mirror = controller.mirror();
+    let diag_tx = controller.diag_sender();
+    let (cmd_tx, cmd_rx) = mpsc::channel::<AmpCommand>(8);
+    let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>(1);
+
+    let task = tokio::spawn(controller.run(cmd_rx, None, shutdown_rx, false));
+    let iface =
+        AudioManagerInterface::with_commands(mirror, state_file, cmd_tx).with_diag_channel(diag_tx);
+
+    let diag_ok: AmpDiag =
+        serde_json::from_str(&iface.get_diagnostics().await.expect("get_diagnostics"))
+            .expect("parse AmpDiag");
+    assert_eq!(diag_ok.health, HealthStatus::Healthy);
+
+    amp_mock.set_latched_errors(AmpErrorFlags::from_bits(0x40));
+    let diag_warn: AmpDiag =
+        serde_json::from_str(&iface.get_diagnostics().await.expect("get_diagnostics"))
+            .expect("parse AmpDiag");
+    assert_eq!(diag_warn.health, HealthStatus::Warning);
+
+    amp_mock.set_live_errors(AmpErrorFlags::from_bits(0x04));
+    let diag_err: AmpDiag =
+        serde_json::from_str(&iface.get_diagnostics().await.expect("get_diagnostics"))
+            .expect("parse AmpDiag");
+    assert_eq!(diag_err.health, HealthStatus::Error);
+
+    iface.clear_faults().await.expect("clear_faults");
+    amp_mock.set_live_errors(AmpErrorFlags::NONE);
+    let diag_cleared: AmpDiag =
+        serde_json::from_str(&iface.get_diagnostics().await.expect("get_diagnostics"))
+            .expect("parse AmpDiag");
+    assert_eq!(diag_cleared.health, HealthStatus::Healthy);
+
+    amp_mock.set_fault(Some("I2C NACK".into()));
+    let diag_io_err: AmpDiag =
+        serde_json::from_str(&iface.get_diagnostics().await.expect("get_diagnostics"))
+            .expect("parse AmpDiag");
+    assert_eq!(diag_io_err.health, HealthStatus::Error);
+    assert!(diag_io_err.error.is_some());
+
+    shutdown_tx.send(()).await.expect("shutdown");
+    task.await.expect("controller task");
 }
