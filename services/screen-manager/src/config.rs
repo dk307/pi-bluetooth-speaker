@@ -1203,6 +1203,558 @@ where
     Ok(patch.apply_to(RadialVizConfig::circular_bars_default()))
 }
 
+fn step_in_slice<T: Copy + PartialEq>(items: &[T], current: T, delta: i32) -> T {
+    let step = if delta < 0 { -1_isize } else { 1_isize };
+    let idx = items.iter().position(|&v| v == current).unwrap_or(0);
+    let next = (idx.cast_signed() + step).rem_euclid(items.len().cast_signed());
+    items[next.cast_unsigned()]
+}
+
+/// Curated one-tap presets for [`VisualizerMode::LinearSpectrum`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(i32)]
+pub enum LinearPreset {
+    /// Dual-layer Catmull-Rom silk mountains with 28% horizon reflection.
+    #[default]
+    #[serde(rename = "liquid_horizon")]
+    LiquidHorizon = 0,
+    /// Three softly drifting ambient aurora curtains.
+    #[serde(rename = "northern_aurora")]
+    NorthernAurora = 1,
+    /// Rounded SDF capsule pillars with smooth horizon fillets and gravity peak embers.
+    #[serde(rename = "luminous_pillars")]
+    LuminousPillars = 2,
+    /// High-energy 48-slot center-bass mirrored pillars.
+    #[serde(rename = "center_pulse")]
+    CenterPulse = 3,
+    /// Aligned procedural LED matrix with ghost cells and grid.
+    #[serde(rename = "studio_led")]
+    StudioLed = 4,
+    /// User-customized combination of linear visualizer parameters.
+    #[serde(rename = "custom")]
+    Custom = 5,
+}
+
+impl LinearPreset {
+    const CURATED: [Self; 5] = [
+        Self::LiquidHorizon,
+        Self::NorthernAurora,
+        Self::LuminousPillars,
+        Self::CenterPulse,
+        Self::StudioLed,
+    ];
+
+    /// Returns the human-readable preset name.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::LiquidHorizon => "Liquid Horizon",
+            Self::NorthernAurora => "Northern Aurora",
+            Self::LuminousPillars => "Luminous Pillars",
+            Self::CenterPulse => "Center Pulse",
+            Self::StudioLed => "Studio LED",
+            Self::Custom => "Custom",
+        }
+    }
+
+    /// Steps through the 5 curated presets by `delta` (`+1` or `-1`).
+    #[must_use]
+    pub fn step(self, delta: i32) -> Self {
+        if matches!(self, Self::Custom) {
+            if delta >= 0 {
+                Self::CURATED[0]
+            } else {
+                Self::CURATED[Self::CURATED.len() - 1]
+            }
+        } else {
+            step_in_slice(&Self::CURATED, self, delta)
+        }
+    }
+}
+
+/// Visual rendering style for [`VisualizerMode::LinearSpectrum`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(i32)]
+pub enum LinearStyle {
+    /// Dual-layer Catmull-Rom mountain wave with luminous ridge and soft echo.
+    #[default]
+    #[serde(rename = "silk_wave")]
+    SilkWave = 0,
+    /// Rounded 2D SDF capsule pillars blended into the horizon baseline.
+    #[serde(rename = "pillars")]
+    Pillars = 1,
+    /// Ambient vertical light curtains with slow harmonic drift.
+    #[serde(rename = "aurora")]
+    Aurora = 2,
+    /// Aligned procedural LED bricks with subtle ghost cells.
+    #[serde(rename = "led_matrix")]
+    LedMatrix = 3,
+}
+
+impl LinearStyle {
+    const ALL: [Self; 4] = [Self::SilkWave, Self::Pillars, Self::Aurora, Self::LedMatrix];
+
+    /// Returns the human-readable style name.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::SilkWave => "Silk Wave",
+            Self::Pillars => "Pillars",
+            Self::Aurora => "Aurora",
+            Self::LedMatrix => "LED Matrix",
+        }
+    }
+
+    /// Steps through styles by `delta` (`+1` or `-1`).
+    #[must_use]
+    pub fn step(self, delta: i32) -> Self {
+        step_in_slice(&Self::ALL, self, delta)
+    }
+}
+
+/// Horizontal frequency mapping for [`VisualizerMode::LinearSpectrum`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(i32)]
+pub enum LinearLayout {
+    /// 48-slot bilateral mirror with sub-bass anchored at horizontal center.
+    #[default]
+    #[serde(rename = "center_bass")]
+    CenterBass = 0,
+    /// Traditional 24-band left-to-right `30 Hz .. 18 kHz` layout.
+    #[serde(rename = "classic_lr")]
+    ClassicLR = 1,
+}
+
+impl LinearLayout {
+    /// Returns the human-readable layout name.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::CenterBass => "Center Bass",
+            Self::ClassicLR => "Classic L-R",
+        }
+    }
+
+    /// Toggles between [`Self::CenterBass`] and [`Self::ClassicLR`].
+    #[must_use]
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::CenterBass => Self::ClassicLR,
+            Self::ClassicLR => Self::CenterBass,
+        }
+    }
+}
+
+/// Vertical baseline topology for [`VisualizerMode::LinearSpectrum`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(i32)]
+pub enum HorizonMode {
+    /// Horizon line with downward water-like mirror reflection (`reflex_ratio_pct`).
+    #[default]
+    #[serde(rename = "reflex")]
+    Reflex = 0,
+    /// Centered 50% / 50% symmetric vertical soundwave.
+    #[serde(rename = "symmetric")]
+    Symmetric = 1,
+    /// Full-height 100% bottom-up meter.
+    #[serde(rename = "grounded")]
+    Grounded = 2,
+}
+
+impl HorizonMode {
+    const ALL: [Self; 3] = [Self::Reflex, Self::Symmetric, Self::Grounded];
+
+    /// Returns the human-readable horizon mode name.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Reflex => "Reflex",
+            Self::Symmetric => "Symmetric",
+            Self::Grounded => "Grounded",
+        }
+    }
+
+    /// Steps through horizon modes by `delta` (`+1` or `-1`).
+    #[must_use]
+    pub fn step(self, delta: i32) -> Self {
+        step_in_slice(&Self::ALL, self, delta)
+    }
+}
+
+/// Peak indicator style for [`VisualizerMode::LinearSpectrum`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(i32)]
+pub enum LinearPeakStyle {
+    /// Glowing floating pill ember with gravity drop and age/proximity fade.
+    #[default]
+    #[serde(rename = "gravity_ember")]
+    GravityEmber = 0,
+    /// Crisp horizontal peak cap with age/proximity fade.
+    #[serde(rename = "fade_cap")]
+    FadeCap = 1,
+    /// Continuous glowing peak-envelope contour line.
+    #[serde(rename = "peak_line")]
+    PeakLine = 2,
+    /// Peak indicators disabled.
+    #[serde(rename = "off")]
+    Off = 3,
+}
+
+impl LinearPeakStyle {
+    const ALL: [Self; 4] = [Self::GravityEmber, Self::FadeCap, Self::PeakLine, Self::Off];
+
+    /// Returns the human-readable peak style name.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::GravityEmber => "Gravity Ember",
+            Self::FadeCap => "Fade Cap",
+            Self::PeakLine => "Peak Line",
+            Self::Off => "Off",
+        }
+    }
+
+    /// Steps through peak styles by `delta` (`+1` or `-1`).
+    #[must_use]
+    pub fn step(self, delta: i32) -> Self {
+        step_in_slice(&Self::ALL, self, delta)
+    }
+}
+
+/// Integer-aligned LED cell pitch in pixels over the `424 px` bar area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum LedPitch {
+    /// `8 px` pitch (`6 px` lit + `2 px` gap = `53` segments, `1 px` top/bottom margin).
+    #[default]
+    #[serde(rename = "8px")]
+    Fine8 = 8,
+    /// `10 px` pitch (`7 px` lit + `3 px` gap = `42` segments, `3.5 px` top/bottom margin).
+    #[serde(rename = "10px")]
+    Classic10 = 10,
+    /// `12 px` pitch (`9 px` lit + `3 px` gap = `35` segments, `3.5 px` top/bottom margin).
+    #[serde(rename = "12px")]
+    Bold12 = 12,
+}
+
+impl LedPitch {
+    const ALL: [Self; 3] = [Self::Fine8, Self::Classic10, Self::Bold12];
+
+    /// Pitch in pixels (`8`, `10`, or `12`).
+    #[must_use]
+    pub const fn px(self) -> u8 {
+        self as u8
+    }
+
+    /// Lit brick height in pixels (`6`, `7`, or `9`).
+    #[must_use]
+    pub const fn lit_px(self) -> u8 {
+        match self {
+            Self::Fine8 => 6,
+            Self::Classic10 => 7,
+            Self::Bold12 => 9,
+        }
+    }
+
+    /// Number of integer-aligned segments fitting inside `424 px`.
+    #[must_use]
+    pub const fn segment_count(self) -> u8 {
+        match self {
+            Self::Fine8 => 53,
+            Self::Classic10 => 42,
+            Self::Bold12 => 35,
+        }
+    }
+
+    /// Returns the human-readable LED pitch label.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Fine8 => "8 px",
+            Self::Classic10 => "10 px",
+            Self::Bold12 => "12 px",
+        }
+    }
+
+    /// Steps through LED pitches by `delta` (`+1` or `-1`).
+    #[must_use]
+    pub fn step(self, delta: i32) -> Self {
+        step_in_slice(&Self::ALL, self, delta)
+    }
+}
+
+/// Per-visualizer customization settings for [`VisualizerMode::LinearSpectrum`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct LinearVizConfig {
+    /// Active preset (`Custom` when individual settings diverge from curated presets).
+    pub preset: LinearPreset,
+    /// Linear geometry style (`SilkWave`, `Pillars`, `Aurora`, `LedMatrix`).
+    pub style: LinearStyle,
+    /// Horizontal frequency mapping (`CenterBass` or `ClassicLR`).
+    pub layout: LinearLayout,
+    /// Vertical baseline topology (`Reflex`, `Symmetric`, `Grounded`).
+    pub horizon: HorizonMode,
+    /// Auto-gain envelope mode.
+    #[serde(rename = "auto_gain")]
+    pub agc_mode: AgcMode,
+    /// Motion reactivity in percent (`0..=100`).
+    #[serde(rename = "reactivity_percent")]
+    pub reactivity_pct: u8,
+    /// Inter-band spatial smoothing in percent (`0..=100`).
+    #[serde(rename = "smoothness_percent")]
+    pub smoothness_pct: u8,
+    /// OKLCH chroma vibrancy in percent (`0..=150`).
+    #[serde(rename = "color_vibrancy_percent")]
+    pub vibrancy_pct: u8,
+    /// Single-pass analytical outer glow in percent (`0..=100`).
+    #[serde(rename = "glow_intensity_percent")]
+    pub glow_pct: u8,
+    /// Log-spectral-flux beat accent strength in percent (`0..=100`).
+    #[serde(rename = "beat_pulse_percent")]
+    pub beat_accent_pct: u8,
+    /// Downward horizon reflection ratio in percent (`0..=45`, used when `horizon == Reflex`).
+    #[serde(rename = "reflex_ratio_percent")]
+    pub reflex_ratio_pct: u8,
+    /// Peak-hold indicator style.
+    pub peak_style: LinearPeakStyle,
+    /// Procedural LED cell pitch (`8`, `10`, or `12` px).
+    pub led_pitch: LedPitch,
+    /// Subtle horizontal reference grid lines.
+    pub show_grid: bool,
+    /// Calm `0.25 Hz` living breath animation below the silence threshold.
+    #[serde(rename = "idle_breathing")]
+    pub idle_breath: bool,
+}
+
+impl Default for LinearVizConfig {
+    fn default() -> Self {
+        Self::for_preset(LinearPreset::LiquidHorizon)
+    }
+}
+
+impl LinearVizConfig {
+    /// Returns the curated configuration for `preset` (`Custom` returns `LiquidHorizon` defaults).
+    #[must_use]
+    pub const fn for_preset(preset: LinearPreset) -> Self {
+        const BASE: LinearVizConfig = LinearVizConfig {
+            preset: LinearPreset::LiquidHorizon,
+            style: LinearStyle::SilkWave,
+            layout: LinearLayout::CenterBass,
+            horizon: HorizonMode::Reflex,
+            agc_mode: AgcMode::Normal,
+            reactivity_pct: 65,
+            smoothness_pct: 70,
+            vibrancy_pct: 105,
+            glow_pct: 70,
+            beat_accent_pct: 55,
+            reflex_ratio_pct: 28,
+            peak_style: LinearPeakStyle::Off,
+            led_pitch: LedPitch::Fine8,
+            show_grid: false,
+            idle_breath: true,
+        };
+        match preset {
+            LinearPreset::LiquidHorizon | LinearPreset::Custom => BASE,
+            LinearPreset::NorthernAurora => Self {
+                preset: LinearPreset::NorthernAurora,
+                style: LinearStyle::Aurora,
+                horizon: HorizonMode::Symmetric,
+                agc_mode: AgcMode::Lazy,
+                reactivity_pct: 50,
+                smoothness_pct: 90,
+                vibrancy_pct: 95,
+                glow_pct: 88,
+                beat_accent_pct: 45,
+                ..BASE
+            },
+            LinearPreset::LuminousPillars => Self {
+                preset: LinearPreset::LuminousPillars,
+                style: LinearStyle::Pillars,
+                layout: LinearLayout::ClassicLR,
+                reactivity_pct: 75,
+                smoothness_pct: 45,
+                vibrancy_pct: 115,
+                glow_pct: 65,
+                reflex_ratio_pct: 22,
+                peak_style: LinearPeakStyle::GravityEmber,
+                ..BASE
+            },
+            LinearPreset::CenterPulse => Self {
+                preset: LinearPreset::CenterPulse,
+                style: LinearStyle::Pillars,
+                horizon: HorizonMode::Symmetric,
+                agc_mode: AgcMode::Vivid,
+                reactivity_pct: 85,
+                smoothness_pct: 35,
+                vibrancy_pct: 130,
+                glow_pct: 80,
+                beat_accent_pct: 75,
+                peak_style: LinearPeakStyle::GravityEmber,
+                ..BASE
+            },
+            LinearPreset::StudioLed => Self {
+                preset: LinearPreset::StudioLed,
+                style: LinearStyle::LedMatrix,
+                layout: LinearLayout::ClassicLR,
+                horizon: HorizonMode::Grounded,
+                agc_mode: AgcMode::Lazy,
+                reactivity_pct: 70,
+                smoothness_pct: 15,
+                vibrancy_pct: 90,
+                glow_pct: 30,
+                beat_accent_pct: 35,
+                reflex_ratio_pct: 0,
+                peak_style: LinearPeakStyle::FadeCap,
+                show_grid: true,
+                idle_breath: false,
+                ..BASE
+            },
+        }
+    }
+
+    /// Validates all numeric fields against their allowed domain bounds.
+    ///
+    /// # Errors
+    /// Returns [`ConfigError`] if any percentage is out of range.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let checks = [
+            ("reactivity_pct", i32::from(self.reactivity_pct), 0, 100),
+            ("smoothness_pct", i32::from(self.smoothness_pct), 0, 100),
+            ("vibrancy_pct", i32::from(self.vibrancy_pct), 0, 150),
+            ("glow_pct", i32::from(self.glow_pct), 0, 100),
+            ("beat_accent_pct", i32::from(self.beat_accent_pct), 0, 100),
+            ("reflex_ratio_pct", i32::from(self.reflex_ratio_pct), 0, 45),
+        ];
+        for (field, val, min, max) in checks {
+            if !(min..=max).contains(&val) {
+                return Err(ConfigError::invalid(format!(
+                    "invalid visualizer.spectrum_bars.{field}: {val} (expected {min}..={max})"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Clamps all numeric fields to their valid domain ranges.
+    #[must_use]
+    pub const fn sanitized(self) -> Self {
+        const fn clamp_u8(v: u8, max: u8) -> u8 {
+            if v > max { max } else { v }
+        }
+        Self {
+            preset: self.preset,
+            style: self.style,
+            layout: self.layout,
+            horizon: self.horizon,
+            agc_mode: self.agc_mode,
+            reactivity_pct: clamp_u8(self.reactivity_pct, 100),
+            smoothness_pct: clamp_u8(self.smoothness_pct, 100),
+            vibrancy_pct: clamp_u8(self.vibrancy_pct, 150),
+            glow_pct: clamp_u8(self.glow_pct, 100),
+            beat_accent_pct: clamp_u8(self.beat_accent_pct, 100),
+            reflex_ratio_pct: clamp_u8(self.reflex_ratio_pct, 45),
+            peak_style: self.peak_style,
+            led_pitch: self.led_pitch,
+            show_grid: self.show_grid,
+            idle_breath: self.idle_breath,
+        }
+    }
+
+    /// Normalized reactivity (`0.0..=1.0`).
+    #[must_use]
+    pub fn reactivity(self) -> f32 {
+        f32::from(self.reactivity_pct.min(100)) / 100.0
+    }
+
+    /// Normalized spatial smoothness (`0.0..=1.0`).
+    #[must_use]
+    pub fn smoothness(self) -> f32 {
+        f32::from(self.smoothness_pct.min(100)) / 100.0
+    }
+
+    /// Normalized OKLCH vibrancy (`0.0..=1.5`).
+    #[must_use]
+    pub fn vibrancy(self) -> f32 {
+        f32::from(self.vibrancy_pct.min(150)) / 100.0
+    }
+
+    /// Normalized outer glow strength (`0.0..=1.0`).
+    #[must_use]
+    pub fn glow(self) -> f32 {
+        f32::from(self.glow_pct.min(100)) / 100.0
+    }
+
+    /// Normalized beat accent strength (`0.0..=1.0`).
+    #[must_use]
+    pub fn beat_accent(self) -> f32 {
+        f32::from(self.beat_accent_pct.min(100)) / 100.0
+    }
+
+    /// Downward horizon reflection ratio (`0.0..=0.45`).
+    #[must_use]
+    pub fn reflex_ratio(self) -> f32 {
+        f32::from(self.reflex_ratio_pct.min(45)) / 100.0
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct LinearVizConfigPatch {
+    preset: Option<LinearPreset>,
+    style: Option<LinearStyle>,
+    layout: Option<LinearLayout>,
+    horizon: Option<HorizonMode>,
+    #[serde(rename = "auto_gain")]
+    agc_mode: Option<AgcMode>,
+    #[serde(rename = "reactivity_percent")]
+    reactivity_pct: Option<u8>,
+    #[serde(rename = "smoothness_percent")]
+    smoothness_pct: Option<u8>,
+    #[serde(rename = "color_vibrancy_percent")]
+    vibrancy_pct: Option<u8>,
+    #[serde(rename = "glow_intensity_percent")]
+    glow_pct: Option<u8>,
+    #[serde(rename = "beat_pulse_percent")]
+    beat_accent_pct: Option<u8>,
+    #[serde(rename = "reflex_ratio_percent")]
+    reflex_ratio_pct: Option<u8>,
+    peak_style: Option<LinearPeakStyle>,
+    led_pitch: Option<LedPitch>,
+    show_grid: Option<bool>,
+    #[serde(rename = "idle_breathing")]
+    idle_breath: Option<bool>,
+}
+
+impl<'de> Deserialize<'de> for LinearVizConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let patch = LinearVizConfigPatch::deserialize(deserializer)?;
+        let preset = patch.preset.unwrap_or_default();
+        let mut base = Self::for_preset(preset);
+        base.preset = preset;
+        base.style = patch.style.unwrap_or(base.style);
+        base.layout = patch.layout.unwrap_or(base.layout);
+        base.horizon = patch.horizon.unwrap_or(base.horizon);
+        base.agc_mode = patch.agc_mode.unwrap_or(base.agc_mode);
+        base.reactivity_pct = patch.reactivity_pct.unwrap_or(base.reactivity_pct);
+        base.smoothness_pct = patch.smoothness_pct.unwrap_or(base.smoothness_pct);
+        base.vibrancy_pct = patch.vibrancy_pct.unwrap_or(base.vibrancy_pct);
+        base.glow_pct = patch.glow_pct.unwrap_or(base.glow_pct);
+        base.beat_accent_pct = patch.beat_accent_pct.unwrap_or(base.beat_accent_pct);
+        base.reflex_ratio_pct = patch.reflex_ratio_pct.unwrap_or(base.reflex_ratio_pct);
+        base.peak_style = patch.peak_style.unwrap_or(base.peak_style);
+        base.led_pitch = patch.led_pitch.unwrap_or(base.led_pitch);
+        base.show_grid = patch.show_grid.unwrap_or(base.show_grid);
+        base.idle_breath = patch.idle_breath.unwrap_or(base.idle_breath);
+        if preset != LinearPreset::Custom && base != Self::for_preset(preset) {
+            base.preset = LinearPreset::Custom;
+        }
+        Ok(base)
+    }
+}
+
 /// Shared DSP parameters and per-visualizer customization profiles persisted in [`CoreConfig`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1225,6 +1777,8 @@ pub struct VisualizerSettings {
     /// Settings for [`VisualizerMode::CircularBars`].
     #[serde(deserialize_with = "deserialize_circular_bars")]
     pub circular_bars: RadialVizConfig,
+    /// Settings for [`VisualizerMode::LinearSpectrum`].
+    pub spectrum_bars: LinearVizConfig,
 }
 
 impl Default for VisualizerSettings {
@@ -1235,6 +1789,7 @@ impl Default for VisualizerSettings {
             liquid_halo: RadialVizConfig::liquid_halo_default(),
             nebula_ring: RadialVizConfig::nebula_ring_default(),
             circular_bars: RadialVizConfig::circular_bars_default(),
+            spectrum_bars: LinearVizConfig::default(),
         }
     }
 }
@@ -1287,6 +1842,7 @@ impl VisualizerSettings {
         self.liquid_halo.validate("liquid_halo")?;
         self.nebula_ring.validate("nebula_ring")?;
         self.circular_bars.validate("circular_bars")?;
+        self.spectrum_bars.validate()?;
         Ok(())
     }
 
@@ -1373,10 +1929,6 @@ where
 /// inhabit this struct.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent persisted boolean settings on CoreConfig"
-)]
 pub struct CoreConfig {
     /// Theme preset override applied on startup; `None` keeps the built-in default.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1401,8 +1953,6 @@ pub struct CoreConfig {
     pub auto_brightness_enabled: bool,
     /// Last user-selected brightness percent while in manual mode (`0..=100`).
     pub brightness_manual_percent: ManualBrightnessPercent,
-    /// Whether the retro segmented LED slit mask overlays the 24-band spectrum.
-    pub spectrum_led_mask: bool,
     /// Force 60 FPS on music visualizations (`false` = 33 Hz / 30 ms, `true` = 60 Hz / 16 ms).
     pub visualizer_force_60fps: bool,
     /// Whether to automatically open the visualizer after playback starts.
@@ -1597,7 +2147,6 @@ impl Default for CoreConfig {
             font_scale: FontScale::default(),
             auto_brightness_enabled: true,
             brightness_manual_percent: ManualBrightnessPercent::DEFAULT,
-            spectrum_led_mask: true,
             visualizer_force_60fps: false,
             visualizer_auto_start: true,
             visualizer_auto_start_secs: VisualizerAutoStartSecs::default(),

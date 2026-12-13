@@ -11,10 +11,11 @@ use speaker_dsp::{
 use tokio::sync::mpsc;
 
 pub use crate::config::VisualizerMode;
-use crate::config::VisualizerSettings;
+use crate::config::{LinearStyle, VisualizerSettings};
 
 use super::dsp_math::{
-    AdaptiveWindowAgc, ERB_BAND_COUNT, ErbBandMapper, OrganicBallistics, SpectrumBallistics,
+    AdaptiveWindowAgc, BallisticsParams, ERB_BAND_COUNT, ErbBandMapper, OrganicBallistics,
+    SpatialSmoothingKind,
 };
 
 /// Interpolation window matching the 40 Hz `CamillaDSP` spectrum cadence (`25 ms`).
@@ -30,6 +31,8 @@ pub struct VisualizerOutput {
     pub spectrum_bars: [f32; ERB_BAND_COUNT],
     /// 24-band peak-hold cap/ember positions (`0.0..=1.0`).
     pub spectrum_peaks: [f32; ERB_BAND_COUNT],
+    /// Per-band peak ember opacity (`0.0..=1.0`) from age + bar-proximity fade.
+    pub peak_alphas: [f32; ERB_BAND_COUNT],
     /// Slower-decaying 24-band echo ribbon heights (`0.0..=1.0`).
     pub echo_bars: [f32; ERB_BAND_COUNT],
     /// Low-mid percussive onset pulse (`0.0..=1.0`).
@@ -47,6 +50,7 @@ impl Default for VisualizerOutput {
         Self {
             spectrum_bars: [0.0; ERB_BAND_COUNT],
             spectrum_peaks: [0.0; ERB_BAND_COUNT],
+            peak_alphas: [0.0; ERB_BAND_COUNT],
             echo_bars: [0.0; ERB_BAND_COUNT],
             beat_pulse: 0.0,
             idle_mix: 0.0,
@@ -72,15 +76,13 @@ pub struct VisualizerController {
     mode: VisualizerMode,
     settings: VisualizerSettings,
     erb_mapper: ErbBandMapper,
-    ballistics: SpectrumBallistics,
     agc: AdaptiveWindowAgc,
     organic: OrganicBallistics,
-    last_spectrum_targets: [f32; ERB_BAND_COUNT],
-    prev_radial_targets: [f32; ERB_BAND_COUNT],
-    curr_radial_targets: [f32; ERB_BAND_COUNT],
-    radial_target_arrived: Option<Instant>,
+    prev_targets: [f32; ERB_BAND_COUNT],
+    curr_targets: [f32; ERB_BAND_COUNT],
+    target_arrived: Option<Instant>,
     last_agc_update: Option<Instant>,
-    radial_is_silent: bool,
+    is_silent: bool,
     elapsed_secs: f64,
     rotation_rad: f32,
     last_tick: Option<Instant>,
@@ -116,15 +118,13 @@ impl VisualizerController {
             mode: VisualizerMode::default(),
             settings: VisualizerSettings::default(),
             erb_mapper: ErbBandMapper::new(),
-            ballistics: SpectrumBallistics::new(),
             agc: AdaptiveWindowAgc::new(),
             organic: OrganicBallistics::new(),
-            last_spectrum_targets: [0.0; ERB_BAND_COUNT],
-            prev_radial_targets: [0.0; ERB_BAND_COUNT],
-            curr_radial_targets: [0.0; ERB_BAND_COUNT],
-            radial_target_arrived: None,
+            prev_targets: [0.0; ERB_BAND_COUNT],
+            curr_targets: [0.0; ERB_BAND_COUNT],
+            target_arrived: None,
             last_agc_update: None,
-            radial_is_silent: true,
+            is_silent: true,
             elapsed_secs: 0.0,
             rotation_rad: 0.0,
             last_tick: None,
@@ -155,13 +155,11 @@ impl VisualizerController {
         self.active = next_active;
         self.force_60fps = force_60fps;
         self.last_tick = None;
-        self.last_spectrum_targets = [0.0; ERB_BAND_COUNT];
-        self.prev_radial_targets = [0.0; ERB_BAND_COUNT];
-        self.curr_radial_targets = [0.0; ERB_BAND_COUNT];
-        self.radial_target_arrived = None;
+        self.prev_targets = [0.0; ERB_BAND_COUNT];
+        self.curr_targets = [0.0; ERB_BAND_COUNT];
+        self.target_arrived = None;
         self.last_agc_update = None;
-        self.radial_is_silent = true;
-        self.ballistics.reset();
+        self.is_silent = true;
         self.agc.reset();
         self.organic.reset();
         self.elapsed_secs = 0.0;
@@ -195,104 +193,109 @@ impl VisualizerController {
             .min(Duration::from_millis(100));
         self.last_tick = Some(now);
 
-        if let Some(radial_cfg) = self.settings.radial_config(self.mode)
-            && let Some(style) = self.mode.radial_style_for(radial_cfg.bar_shape)
-        {
-            if let Some(spec) = self.spectrum_slot.take() {
-                let agc_dt = self
-                    .last_agc_update
-                    .map_or(Duration::from_millis(25), |prev| {
-                        now.saturating_duration_since(prev)
-                    })
-                    .clamp(Duration::from_millis(1), Duration::from_millis(250));
-                self.last_agc_update = Some(now);
+        let (agc_mode, ballistics_params, rot_deg_s, beat_accent) = self.mode_ballistics_params();
 
-                let bands_db = self.erb_mapper.map_to_bands_db(
-                    &spec.frequencies,
-                    &spec.magnitudes,
-                    self.settings.tilt_db_per_oct(),
-                );
-                let (next_targets, is_silent) = self.agc.process(
-                    &bands_db,
-                    agc_dt,
-                    radial_cfg.agc_mode,
-                    self.settings.silence_gate_dbfs(),
-                );
-                // Anchor prev_radial_targets at the currently interpolated value so jittery
-                // DSP arrivals never snap backward or forward.
-                let pre_t = self.radial_target_arrived.map_or(1.0, |arrived| {
-                    (now.saturating_duration_since(arrived).as_secs_f32() / DSP_INTERP_WINDOW_SECS)
-                        .clamp(0.0, 1.0)
-                });
-                for (i, prev) in self.prev_radial_targets.iter_mut().enumerate() {
-                    let a = *prev;
-                    let b = self.curr_radial_targets[i];
-                    *prev = a + (b - a) * pre_t;
-                }
-                self.curr_radial_targets = next_targets;
-                self.radial_target_arrived = Some(now);
-                self.radial_is_silent = is_silent;
-            }
+        if let Some(spec) = self.spectrum_slot.take() {
+            let agc_dt = self
+                .last_agc_update
+                .map_or(Duration::from_millis(25), |prev| {
+                    now.saturating_duration_since(prev)
+                })
+                .clamp(Duration::from_millis(1), Duration::from_millis(250));
+            self.last_agc_update = Some(now);
 
-            // 1-frame linear target interpolation over the 25 ms (40 Hz) DSP cadence.
-            let interp_t = self.radial_target_arrived.map_or(1.0, |arrived| {
+            let bands_db = self.erb_mapper.map_to_bands_db(
+                &spec.frequencies,
+                &spec.magnitudes,
+                self.settings.tilt_db_per_oct(),
+            );
+            let (next_targets, is_silent) = self.agc.process(
+                &bands_db,
+                agc_dt,
+                agc_mode,
+                self.settings.silence_gate_dbfs(),
+            );
+            // Anchor prev_targets at the currently interpolated value so jittery
+            // DSP arrivals never snap backward or forward.
+            let pre_t = self.target_arrived.map_or(1.0, |arrived| {
                 (now.saturating_duration_since(arrived).as_secs_f32() / DSP_INTERP_WINDOW_SECS)
                     .clamp(0.0, 1.0)
             });
-            let mut interp_targets = [0.0_f32; ERB_BAND_COUNT];
-            for (i, dst) in interp_targets.iter_mut().enumerate().take(ERB_BAND_COUNT) {
-                let a = self.prev_radial_targets[i];
-                let b = self.curr_radial_targets[i];
-                *dst = a + (b - a) * interp_t;
+            for (i, prev) in self.prev_targets.iter_mut().enumerate() {
+                let a = *prev;
+                let b = self.curr_targets[i];
+                *prev = a + (b - a) * pre_t;
             }
-
-            let step = self.organic.step(
-                &interp_targets,
-                dt,
-                style,
-                &radial_cfg,
-                self.radial_is_silent,
-            );
-
-            let dt_secs = dt.as_secs_f32();
-            self.elapsed_secs =
-                (self.elapsed_secs + f64::from(dt_secs)).rem_euclid(CLOCK_WRAP_SECS);
-            let rot_deg_s = radial_cfg.rotation_deg_s();
-            let beat_nudge = if rot_deg_s.abs() > 0.01 {
-                rot_deg_s.signum() * step.beat_pulse * radial_cfg.beat_accent() * 12.0
-            } else {
-                0.0
-            };
-            let delta_rad = (rot_deg_s + beat_nudge).to_radians() * dt_secs;
-            self.rotation_rad = (self.rotation_rad + delta_rad).rem_euclid(std::f32::consts::TAU);
-
-            return VisualizerOutput {
-                spectrum_bars: step.bars,
-                spectrum_peaks: step.peaks,
-                echo_bars: step.echo_bars,
-                beat_pulse: step.beat_pulse,
-                idle_mix: step.idle_mix,
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "wrapped to 20*TAU (~125.66s) for f32 precision"
-                )]
-                elapsed_secs: self.elapsed_secs as f32,
-                rotation_rad: self.rotation_rad,
-            };
+            self.curr_targets = next_targets;
+            self.target_arrived = Some(now);
+            self.is_silent = is_silent;
         }
 
-        // LinearSpectrum: keep legacy ERB + fixed-window + SpectrumBallistics path intact.
-        if let Some(spec) = self.spectrum_slot.take() {
-            self.last_spectrum_targets = self
-                .erb_mapper
-                .map_to_bands(&spec.frequencies, &spec.magnitudes);
+        // 1-frame linear target interpolation over the 25 ms (40 Hz) DSP cadence.
+        let interp_t = self.target_arrived.map_or(1.0, |arrived| {
+            (now.saturating_duration_since(arrived).as_secs_f32() / DSP_INTERP_WINDOW_SECS)
+                .clamp(0.0, 1.0)
+        });
+        let mut interp_targets = [0.0_f32; ERB_BAND_COUNT];
+        for (i, dst) in interp_targets.iter_mut().enumerate() {
+            let a = self.prev_targets[i];
+            let b = self.curr_targets[i];
+            *dst = a + (b - a) * interp_t;
         }
-        let (bars, peaks) = self.ballistics.step(&self.last_spectrum_targets, dt);
+
+        let step =
+            self.organic
+                .step_with_params(&interp_targets, dt, ballistics_params, self.is_silent);
+
+        let dt_secs = dt.as_secs_f32();
+        self.elapsed_secs = (self.elapsed_secs + f64::from(dt_secs)).rem_euclid(CLOCK_WRAP_SECS);
+        let beat_nudge = if rot_deg_s.abs() > 0.01 {
+            rot_deg_s.signum() * step.beat_pulse * beat_accent * 12.0
+        } else {
+            0.0
+        };
+        let delta_rad = (rot_deg_s + beat_nudge).to_radians() * dt_secs;
+        self.rotation_rad = (self.rotation_rad + delta_rad).rem_euclid(std::f32::consts::TAU);
+
         VisualizerOutput {
-            spectrum_bars: bars,
-            spectrum_peaks: peaks,
-            ..VisualizerOutput::default()
+            spectrum_bars: step.bars,
+            spectrum_peaks: step.peaks,
+            peak_alphas: step.peak_alphas,
+            echo_bars: step.echo_bars,
+            beat_pulse: step.beat_pulse,
+            idle_mix: step.idle_mix,
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "wrapped to 20*TAU (~125.66s) for f32 precision"
+            )]
+            elapsed_secs: self.elapsed_secs as f32,
+            rotation_rad: self.rotation_rad,
         }
+    }
+
+    fn mode_ballistics_params(&self) -> (crate::config::AgcMode, BallisticsParams, f32, f32) {
+        if let Some(radial_cfg) = self.settings.radial_config(self.mode)
+            && let Some(style) = self.mode.radial_style_for(radial_cfg.bar_shape)
+        {
+            return (
+                radial_cfg.agc_mode,
+                BallisticsParams::for_radial(style, &radial_cfg),
+                radial_cfg.rotation_deg_s(),
+                radial_cfg.beat_accent(),
+            );
+        }
+        let linear_cfg = self.settings.spectrum_bars.sanitized();
+        let params = BallisticsParams {
+            reactivity: linear_cfg.reactivity(),
+            smoothness: linear_cfg.smoothness(),
+            idle_breath: linear_cfg.idle_breath,
+            smoothing_kind: match linear_cfg.style {
+                LinearStyle::SilkWave | LinearStyle::Aurora => SpatialSmoothingKind::Gaussian,
+                LinearStyle::Pillars | LinearStyle::LedMatrix => SpatialSmoothingKind::Monstercat,
+            },
+            wrap_ring: false,
+        };
+        (linear_cfg.agc_mode, params, 0.0, linear_cfg.beat_accent())
     }
 
     /// Stops any active stream and joins the background worker thread cleanly.

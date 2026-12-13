@@ -1335,10 +1335,10 @@ fn ui_shell_generic_settings_callbacks_clamp_and_sync_models() {
     );
     assert_eq!(viz_rows.row_data(3).unwrap().id.as_str(), "visualizer_tilt");
     let spectrum_rows = shell.window().get_viz_spectrum_bars_settings();
-    assert_eq!(spectrum_rows.row_count(), 1);
+    assert_eq!(spectrum_rows.row_count(), 15);
     assert_eq!(
         spectrum_rows.row_data(0).unwrap().id.as_str(),
-        "spectrum_led_mask"
+        "viz_spectrum_bars_preset"
     );
 
     let adv_rows = shell.window().get_advanced_settings();

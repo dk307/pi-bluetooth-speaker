@@ -20,19 +20,6 @@ pub const DISPLAY_MIN_DBFS: f32 = -60.0;
 /// Maximum dBFS ceiling mapped to `1.0` normalized height.
 pub const DISPLAY_MAX_DBFS: f32 = 0.0;
 
-/// Fast spectrum attack time constant (`15 ms` per spec §3.1).
-const SPECTRUM_ATTACK_TAU_SECS: f32 = 0.015;
-
-/// Fluid spectrum decay time constant (`180 ms` per spec §3.1).
-const SPECTRUM_DECAY_TAU_SECS: f32 = 0.180;
-
-/// Peak-hold latch duration (`500 ms` per spec §3.1: 450–600 ms).
-const PEAK_HOLD_DURATION: Duration = Duration::from_millis(500);
-
-/// Linear dB-space peak-cap decay rate in normalized `0.0..=1.0` units per second
-/// (`0.50 / s` = `30 dB/s` over the 60 dB display range).
-const PEAK_DECAY_PER_SEC: f32 = 0.50;
-
 /// Converts frequency in Hz to the Glasberg–Moore ERB-rate scale:
 /// `ERB(f) = 21.4 * log10(0.00437 * f + 1)`.
 #[must_use]
@@ -259,81 +246,6 @@ impl ErbBandMapper {
     }
 }
 
-/// Frame-rate-independent ballistics & peak-hold processor for 24 spectrum bands.
-#[derive(Debug, Clone)]
-pub struct SpectrumBallistics {
-    bars: [f32; ERB_BAND_COUNT],
-    peaks: [f32; ERB_BAND_COUNT],
-    peak_hold_remaining: [Duration; ERB_BAND_COUNT],
-}
-
-impl Default for SpectrumBallistics {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SpectrumBallistics {
-    /// Creates a zero-initialized ballistics processor.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            bars: [0.0; ERB_BAND_COUNT],
-            peaks: [0.0; ERB_BAND_COUNT],
-            peak_hold_remaining: [Duration::ZERO; ERB_BAND_COUNT],
-        }
-    }
-
-    /// Resets all bars and peak caps to zero.
-    pub fn reset(&mut self) {
-        self.bars = [0.0; ERB_BAND_COUNT];
-        self.peaks = [0.0; ERB_BAND_COUNT];
-        self.peak_hold_remaining = [Duration::ZERO; ERB_BAND_COUNT];
-    }
-
-    /// Advances bars and peak-hold caps by `dt` toward `targets`, returning `(bars, peaks)`.
-    pub fn step(
-        &mut self,
-        targets: &[f32; ERB_BAND_COUNT],
-        dt: Duration,
-    ) -> ([f32; ERB_BAND_COUNT], [f32; ERB_BAND_COUNT]) {
-        let attack_alpha = smoothing_coeff(dt, SPECTRUM_ATTACK_TAU_SECS);
-        let decay_alpha = smoothing_coeff(dt, SPECTRUM_DECAY_TAU_SECS);
-
-        for (i, &raw_target) in targets.iter().enumerate().take(ERB_BAND_COUNT) {
-            let target = if raw_target.is_finite() {
-                raw_target.clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let current = self.bars[i];
-            let alpha = if target >= current {
-                attack_alpha
-            } else {
-                decay_alpha
-            };
-            let next_bar = (current + alpha * (target - current)).clamp(0.0, 1.0);
-            self.bars[i] = next_bar;
-
-            if next_bar >= self.peaks[i] {
-                self.peaks[i] = next_bar;
-                self.peak_hold_remaining[i] = PEAK_HOLD_DURATION;
-            } else if let Some(rem) = self.peak_hold_remaining[i].checked_sub(dt)
-                && !rem.is_zero()
-            {
-                self.peak_hold_remaining[i] = rem;
-            } else {
-                let excess_dt = dt.saturating_sub(self.peak_hold_remaining[i]);
-                self.peak_hold_remaining[i] = Duration::ZERO;
-                let peak_drop = PEAK_DECAY_PER_SEC * excess_dt.as_secs_f32().max(0.0);
-                self.peaks[i] = (self.peaks[i] - peak_drop).max(next_bar);
-            }
-        }
-
-        (self.bars, self.peaks)
-    }
-}
-
 /// Squelch-gated dual-envelope Automatic Gain Control (AGC) operating natively in dBFS.
 #[derive(Debug, Clone)]
 pub struct AdaptiveWindowAgc {
@@ -458,6 +370,47 @@ impl AdaptiveWindowAgc {
     }
 }
 
+/// Inter-band spatial smoothing kernel for [`OrganicBallistics`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpatialSmoothingKind {
+    /// 5-tap Gaussian blur (`[0.06, 0.24, 0.40, 0.24, 0.06]`) for continuous waves & aurora.
+    Gaussian,
+    /// Monstercat envelope (`1 / 1.5^|i-j|`) preserving 100% of peak heights for pillars & bars.
+    Monstercat,
+}
+
+/// Shared physics parameters for [`OrganicBallistics::step_with_params`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BallisticsParams {
+    /// Motion reactivity (`0.0..=1.0`).
+    pub reactivity: f32,
+    /// Inter-band spatial smoothing blend (`0.0..=1.0`).
+    pub smoothness: f32,
+    /// Enable calm `0.25 Hz` idle-breathing envelope when silent.
+    pub idle_breath: bool,
+    /// Spatial smoothing kernel.
+    pub smoothing_kind: SpatialSmoothingKind,
+    /// Wrap smoothing across band `0` ↔ `23` (used by `SymmetryMode::Radial360`).
+    pub wrap_ring: bool,
+}
+
+impl BallisticsParams {
+    /// Builds physics parameters from a [`RadialStyle`] and [`RadialVizConfig`].
+    #[must_use]
+    pub fn for_radial(style: RadialStyle, cfg: &RadialVizConfig) -> Self {
+        Self {
+            reactivity: cfg.reactivity(),
+            smoothness: cfg.smoothness(),
+            idle_breath: cfg.idle_breath,
+            smoothing_kind: match style {
+                RadialStyle::Wave | RadialStyle::Aura => SpatialSmoothingKind::Gaussian,
+                RadialStyle::Petals | RadialStyle::Bars => SpatialSmoothingKind::Monstercat,
+            },
+            wrap_ring: matches!(cfg.symmetry, SymmetryMode::Radial360),
+        }
+    }
+}
+
 /// Output snapshot produced by [`OrganicBallistics::step`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrganicStepOutput {
@@ -467,6 +420,8 @@ pub struct OrganicStepOutput {
     pub echo_bars: [f32; ERB_BAND_COUNT],
     /// Peak-hold cap/ember positions (`0.0..=1.0`).
     pub peaks: [f32; ERB_BAND_COUNT],
+    /// Per-band peak ember opacity (`0.0..=1.0`) from age + bar-proximity fade.
+    pub peak_alphas: [f32; ERB_BAND_COUNT],
     /// Low-mid percussive onset pulse (`0.0..=1.0`).
     pub beat_pulse: f32,
     /// Smooth idle-breathing mix factor (`0.0..=1.0`).
@@ -481,7 +436,9 @@ pub struct OrganicBallistics {
     fall_vel: [f32; ERB_BAND_COUNT],
     echo_bars: [f32; ERB_BAND_COUNT],
     peaks: [f32; ERB_BAND_COUNT],
-    peak_hold_remaining: [Duration; ERB_BAND_COUNT],
+    peak_vel: [f32; ERB_BAND_COUNT],
+    peak_age_secs: [f32; ERB_BAND_COUNT],
+    peak_alphas: [f32; ERB_BAND_COUNT],
     prev_targets: [f32; ERB_BAND_COUNT],
     flux_ema: f32,
     beat_pulse: f32,
@@ -500,6 +457,14 @@ impl OrganicBallistics {
     const FLUX_EMA_TAU_SECS: f32 = 1.2;
     const BEAT_DECAY_TAU_SECS: f32 = 0.14;
     const IDLE_MIX_TAU_SECS: f32 = 1.0;
+    /// Peak-hold latch duration (`350 ms`) before parabolic gravity drop begins.
+    const PEAK_HOLD_SECS: f32 = 0.350;
+    /// Parabolic downward peak acceleration (`2.6 s^-2` in normalized `0..1` height).
+    const PEAK_GRAVITY: f32 = 2.6;
+    /// Age fade-out window (`750 ms` after hold expiry, matching audioMotion `peakFadeTime`).
+    const PEAK_FADE_TIME_SECS: f32 = 0.750;
+    /// Normalized bar-proximity range (`0.03` = ~12.7 px on 424 px) over which resting caps fade out.
+    const PEAK_PROXIMITY_FADE_RANGE: f32 = 0.03;
 
     /// Creates a zero-initialized organic ballistics processor.
     #[must_use]
@@ -509,7 +474,9 @@ impl OrganicBallistics {
             fall_vel: [0.0; ERB_BAND_COUNT],
             echo_bars: [0.0; ERB_BAND_COUNT],
             peaks: [0.0; ERB_BAND_COUNT],
-            peak_hold_remaining: [Duration::ZERO; ERB_BAND_COUNT],
+            peak_vel: [0.0; ERB_BAND_COUNT],
+            peak_age_secs: [0.0; ERB_BAND_COUNT],
+            peak_alphas: [0.0; ERB_BAND_COUNT],
             prev_targets: [0.0; ERB_BAND_COUNT],
             flux_ema: 0.02,
             beat_pulse: 0.0,
@@ -523,14 +490,16 @@ impl OrganicBallistics {
         self.fall_vel = [0.0; ERB_BAND_COUNT];
         self.echo_bars = [0.0; ERB_BAND_COUNT];
         self.peaks = [0.0; ERB_BAND_COUNT];
-        self.peak_hold_remaining = [Duration::ZERO; ERB_BAND_COUNT];
+        self.peak_vel = [0.0; ERB_BAND_COUNT];
+        self.peak_age_secs = [0.0; ERB_BAND_COUNT];
+        self.peak_alphas = [0.0; ERB_BAND_COUNT];
         self.prev_targets = [0.0; ERB_BAND_COUNT];
         self.flux_ema = 0.02;
         self.beat_pulse = 0.0;
         self.idle_mix = 0.0;
     }
 
-    /// Advances organic physics by `dt` toward `targets`.
+    /// Advances organic physics by `dt` toward `targets` for a radial visualizer config.
     pub fn step(
         &mut self,
         targets: &[f32; ERB_BAND_COUNT],
@@ -539,9 +508,25 @@ impl OrganicBallistics {
         cfg: &RadialVizConfig,
         is_silent: bool,
     ) -> OrganicStepOutput {
+        self.step_with_params(
+            targets,
+            dt,
+            BallisticsParams::for_radial(style, cfg),
+            is_silent,
+        )
+    }
+
+    /// Advances organic physics by `dt` toward `targets` using explicit [`BallisticsParams`].
+    pub fn step_with_params(
+        &mut self,
+        targets: &[f32; ERB_BAND_COUNT],
+        dt: Duration,
+        params: BallisticsParams,
+        is_silent: bool,
+    ) -> OrganicStepOutput {
         let dt_secs = dt.as_secs_f32().clamp(0.0, 0.1);
-        let react = cfg.reactivity();
-        let smoothness = cfg.smoothness();
+        let react = params.reactivity.clamp(0.0, 1.0);
+        let smoothness = params.smoothness.clamp(0.0, 1.0);
         // Reactivity scales attack speed (0.60×..1.40×) and gravity (0.65×..2.00×).
         let attack_scale = 1.40 - 0.80 * react;
         let gravity_scale = 0.65 + 1.35 * react;
@@ -569,7 +554,7 @@ impl OrganicBallistics {
             self.beat_pulse = self.beat_pulse.max(excess.clamp(0.0, 1.0));
         }
 
-        let idle_target = if is_silent && cfg.idle_breath {
+        let idle_target = if is_silent && params.idle_breath {
             1.0
         } else {
             0.0
@@ -619,38 +604,57 @@ impl OrganicBallistics {
             };
         }
 
-        let smoothed_bars = apply_spatial_smoothing(&self.bars, style, cfg.symmetry, smoothness);
-        let smoothed_echo = apply_spatial_smoothing(
+        let smoothed_bars = apply_spatial_smoothing_kind(
+            &self.bars,
+            params.smoothing_kind,
+            params.wrap_ring,
+            smoothness,
+        );
+        let smoothed_echo = apply_spatial_smoothing_kind(
             &self.echo_bars,
-            style,
-            cfg.symmetry,
+            params.smoothing_kind,
+            params.wrap_ring,
             (smoothness + 0.2).min(1.0),
         );
 
-        // Track peak-hold caps/embers against the rendered (smoothed) bars so Monstercat
-        // neighbor lifting never buries a peak marker inside its own bar.
-        for (i, &bar_val) in smoothed_bars.iter().enumerate() {
-            if bar_val >= self.peaks[i] {
-                self.peaks[i] = bar_val;
-                self.peak_hold_remaining[i] = PEAK_HOLD_DURATION;
-            } else if let Some(rem) = self.peak_hold_remaining[i].checked_sub(dt)
-                && !rem.is_zero()
-            {
-                self.peak_hold_remaining[i] = rem;
-            } else {
-                let excess_dt = dt.saturating_sub(self.peak_hold_remaining[i]);
-                self.peak_hold_remaining[i] = Duration::ZERO;
-                let peak_drop = PEAK_DECAY_PER_SEC * excess_dt.as_secs_f32().max(0.0);
-                self.peaks[i] = (self.peaks[i] - peak_drop).max(bar_val);
-            }
-        }
+        self.update_gravity_peaks(&smoothed_bars, dt_secs);
 
         OrganicStepOutput {
             bars: smoothed_bars,
             echo_bars: smoothed_echo,
             peaks: self.peaks,
+            peak_alphas: self.peak_alphas,
             beat_pulse: self.beat_pulse,
             idle_mix: self.idle_mix,
+        }
+    }
+
+    /// Updates gravity-driven peak-hold embers against `smoothed_bars`.
+    fn update_gravity_peaks(&mut self, smoothed_bars: &[f32; ERB_BAND_COUNT], dt_secs: f32) {
+        for (i, &bar_val) in smoothed_bars.iter().enumerate() {
+            if bar_val >= self.peaks[i] {
+                self.peaks[i] = bar_val;
+                self.peak_vel[i] = 0.0;
+                self.peak_age_secs[i] = 0.0;
+                self.peak_alphas[i] = 0.0;
+            } else {
+                self.peak_age_secs[i] += dt_secs;
+                if self.peak_age_secs[i] > Self::PEAK_HOLD_SECS {
+                    self.peak_vel[i] += Self::PEAK_GRAVITY * dt_secs;
+                    let next_peak = (self.peaks[i] - self.peak_vel[i] * dt_secs).max(bar_val);
+                    if next_peak <= bar_val {
+                        self.peaks[i] = bar_val;
+                        self.peak_vel[i] = 0.0;
+                    } else {
+                        self.peaks[i] = next_peak;
+                    }
+                }
+                let age_excess = (self.peak_age_secs[i] - Self::PEAK_HOLD_SECS).max(0.0);
+                let age_fade = (1.0 - age_excess / Self::PEAK_FADE_TIME_SECS).clamp(0.0, 1.0);
+                let prox_fade =
+                    ((self.peaks[i] - bar_val) / Self::PEAK_PROXIMITY_FADE_RANGE).clamp(0.0, 1.0);
+                self.peak_alphas[i] = age_fade * prox_fade;
+            }
         }
     }
 }
@@ -666,15 +670,30 @@ pub fn apply_spatial_smoothing(
     symmetry: SymmetryMode,
     smoothness: f32,
 ) -> [f32; ERB_BAND_COUNT] {
+    let kind = match style {
+        RadialStyle::Wave | RadialStyle::Aura => SpatialSmoothingKind::Gaussian,
+        RadialStyle::Petals | RadialStyle::Bars => SpatialSmoothingKind::Monstercat,
+    };
+    let wrap_ring = matches!(symmetry, SymmetryMode::Radial360);
+    apply_spatial_smoothing_kind(raw, kind, wrap_ring, smoothness)
+}
+
+/// Applies the requested [`SpatialSmoothingKind`] with optional ring wraparound.
+#[must_use]
+pub fn apply_spatial_smoothing_kind(
+    raw: &[f32; ERB_BAND_COUNT],
+    kind: SpatialSmoothingKind,
+    wrap_ring: bool,
+    smoothness: f32,
+) -> [f32; ERB_BAND_COUNT] {
     let s = smoothness.clamp(0.0, 1.0);
     if s <= 1e-4 {
         return *raw;
     }
 
-    let wrap_ring = matches!(symmetry, SymmetryMode::Radial360);
     let mut filtered = [0.0_f32; ERB_BAND_COUNT];
-    match style {
-        RadialStyle::Wave | RadialStyle::Aura => {
+    match kind {
+        SpatialSmoothingKind::Gaussian => {
             const KERNEL: [f32; 5] = [0.06, 0.24, 0.40, 0.24, 0.06];
             let n = ERB_BAND_COUNT.cast_signed();
             for (i, dst) in filtered.iter_mut().enumerate() {
@@ -692,7 +711,7 @@ pub fn apply_spatial_smoothing(
                 *dst = acc;
             }
         }
-        RadialStyle::Petals | RadialStyle::Bars => {
+        SpatialSmoothingKind::Monstercat => {
             // Monstercat envelope: max_j(bar[j] / 1.5^|i-j|) retains 100% peak height.
             const INV_POW: [f32; 5] = [1.0, 1.0 / 1.5, 1.0 / 2.25, 1.0 / 3.375, 1.0 / 5.0625];
             for (i, dst) in filtered.iter_mut().enumerate() {

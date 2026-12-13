@@ -528,7 +528,6 @@ impl AppShell {
         ));
         window.set_auto_brightness_enabled(config.auto_brightness_enabled);
         window.set_brightness_value(f32::from(config.brightness_manual_percent.value()));
-        window.set_viz_spectrum_led_mask(config.spectrum_led_mask);
         window.set_viz_force_60fps(config.visualizer_force_60fps);
         window.set_viz_auto_start(config.visualizer_auto_start);
         window.set_viz_auto_start_secs(Self::slint_i32(
@@ -1059,7 +1058,6 @@ impl AppShell {
                 .unwrap_or_default(),
             auto_brightness_enabled: window.get_auto_brightness_enabled(),
             brightness_manual_percent: Self::brightness_percent_from_window(window),
-            spectrum_led_mask: window.get_viz_spectrum_led_mask(),
             visualizer_force_60fps: window.get_viz_force_60fps(),
             visualizer_auto_start: window.get_viz_auto_start(),
             visualizer_auto_start_secs: Self::visualizer_auto_start_secs_from_window(window),
@@ -2754,7 +2752,7 @@ impl AppShell {
             if mode.is_radial() {
                 config.visualizer.reset_radial_mode(mode);
             } else {
-                config.spectrum_led_mask = true;
+                config.visualizer.spectrum_bars = crate::config::LinearVizConfig::default();
             }
             Self::sync_visualizer_settings_state(
                 &viz_settings_ref,

@@ -10,8 +10,7 @@ use std::time::{Duration, Instant};
 use screen_manager::settings_catalog::{SettingId, apply_toggle};
 use screen_manager::ui::{AppShell, Framebuffer, MainWindow, ThemePreset, VisualizerUiState};
 use screen_manager::visualizer::dsp_math::{
-    ERB_BAND_COUNT, ErbBandMapper, SpectrumBallistics, erb_to_hz, hz_to_erb, normalize_dbfs,
-    smoothing_coeff,
+    ERB_BAND_COUNT, ErbBandMapper, erb_to_hz, hz_to_erb, normalize_dbfs, smoothing_coeff,
 };
 use screen_manager::visualizer::{VisualizerController, VisualizerMode, VisualizerOutput};
 use slint::Model;
@@ -67,50 +66,42 @@ fn erb_mapper_zero_empty_bands_and_pink_noise_tilt() {
 }
 
 #[test]
-fn spectrum_ballistics_frame_rate_independent_and_peak_hold() {
-    let mut b30 = SpectrumBallistics::new();
-    let mut b60 = SpectrumBallistics::new();
-    let target = [0.8_f32; ERB_BAND_COUNT];
-
+fn spectrum_math_smoothing_coeff_and_dbfs_normalization() {
     let dt30 = Duration::from_secs_f64(1.0 / 30.0);
     let dt60 = Duration::from_secs_f64(1.0 / 60.0);
-
-    let (bars30, _) = b30.step(&target, dt30);
-    let _ = b60.step(&target, dt60);
-    let (bars60, _) = b60.step(&target, dt60);
-    assert!((bars30[0] - bars60[0]).abs() < 1e-4);
-
     assert!((smoothing_coeff(dt30, 0.015) - 0.892).abs() < 0.01);
     assert!((smoothing_coeff(dt60, 0.015) - 0.671).abs() < 0.01);
     assert!((smoothing_coeff(dt30, 0.180) - 0.169).abs() < 0.01);
-
-    let mut ballistics = SpectrumBallistics::new();
-    let (bars, peaks) = ballistics.step(&[1.0; ERB_BAND_COUNT], Duration::from_millis(100));
-    let latched_peak = peaks[0];
-    assert!(latched_peak >= bars[0]);
-
-    let zero = [0.0; ERB_BAND_COUNT];
-    let (_, peaks_during_hold) = ballistics.step(&zero, Duration::from_millis(300));
-    assert!((peaks_during_hold[0] - latched_peak).abs() < 1e-5);
-
-    let (_, peaks_after_hold) = ballistics.step(&zero, Duration::from_millis(400));
-    assert!(peaks_after_hold[0] < latched_peak);
 }
 
 #[test]
 fn settings_catalog_spectrum_style_and_fps_toggles() {
-    use screen_manager::config::{CoreConfig, VisualizerAutoStartSecs};
-    use screen_manager::settings_catalog::{SettingTier, apply_step, find_setting, row_state};
+    use screen_manager::config::{CoreConfig, LinearLayout, LinearPreset, VisualizerAutoStartSecs};
+    use screen_manager::settings_catalog::{
+        LinearParam, SettingTier, apply_step, find_setting, row_state,
+    };
 
     let mut cfg = CoreConfig::default();
-    assert!(cfg.spectrum_led_mask);
+    assert_eq!(
+        cfg.visualizer.spectrum_bars.preset,
+        LinearPreset::LiquidHorizon
+    );
+    assert_eq!(
+        cfg.visualizer.spectrum_bars.layout,
+        LinearLayout::CenterBass
+    );
     assert!(!cfg.visualizer_force_60fps);
     assert!(cfg.visualizer_auto_start);
     assert_eq!(cfg.visualizer_auto_start_secs.value(), 5);
     assert_eq!(cfg.default_visualizer, VisualizerMode::LiquidHalo);
 
-    assert!(apply_toggle(&mut cfg, SettingId::SpectrumLedMask, false));
-    assert!(!cfg.spectrum_led_mask);
+    assert!(apply_toggle(
+        &mut cfg,
+        SettingId::Linear(LinearParam::Layout),
+        true
+    ));
+    assert_eq!(cfg.visualizer.spectrum_bars.layout, LinearLayout::ClassicLR);
+    assert_eq!(cfg.visualizer.spectrum_bars.preset, LinearPreset::Custom);
     assert!(apply_toggle(&mut cfg, SettingId::VisualizerFps, true));
     assert!(cfg.visualizer_force_60fps);
 
@@ -127,7 +118,7 @@ fn settings_catalog_spectrum_style_and_fps_toggles() {
         SettingTier::Visualizer
     );
     assert_eq!(
-        find_setting(SettingId::SpectrumLedMask).tier,
+        find_setting(SettingId::Linear(LinearParam::Preset)).tier,
         SettingTier::VizSpectrumBars
     );
 
@@ -347,7 +338,7 @@ fn visualizer_ui_framebuffer_rendering_and_navigation() {
 }
 
 #[test]
-fn visualizer_bridge_updates_24_band_vec_model() {
+fn visualizer_bridge_renders_radial_and_linear_images() {
     let fb = Framebuffer::new_mocked().0;
     let _fb_window = fb.init_platform().expect("init_platform");
     let window = MainWindow::new().expect("MainWindow builds");
@@ -360,22 +351,6 @@ fn visualizer_bridge_updates_24_band_vec_model() {
         echo_bars: [0.5; ERB_BAND_COUNT],
         ..VisualizerOutput::default()
     };
-    bridge.apply_output(&out);
-
-    let bands = window.get_viz_spectrum_bands();
-    assert_eq!(bands.row_count(), ERB_BAND_COUNT);
-    let first = bands.row_data(0).unwrap();
-    assert!((first.value - 0.6).abs() < 1e-5);
-    assert!((first.peak - 0.8).abs() < 1e-5);
-
-    // Sub-pixel change (< 0.002) is skipped to avoid unnecessary VecModel dirtying.
-    let jitter = VisualizerOutput {
-        spectrum_bars: [0.601; ERB_BAND_COUNT],
-        spectrum_peaks: [0.801; ERB_BAND_COUNT],
-        ..VisualizerOutput::default()
-    };
-    bridge.apply_output(&jitter);
-    assert!((bands.row_data(0).unwrap().value - 0.6).abs() < 1e-5);
 
     // Radial mode renders a 400x240 SharedPixelBuffer image with non-zero pixels.
     let settings = screen_manager::config::VisualizerSettings::default();
@@ -385,6 +360,16 @@ fn visualizer_bridge_updates_24_band_vec_model() {
     assert_eq!(radial_img.size().height, 240);
     let rgba = radial_img.to_rgba8_premultiplied().expect("rgba8 buffer");
     assert!(rgba.as_bytes().iter().any(|&b| b != 0));
+
+    // Linear mode renders a 376x212 SharedPixelBuffer image with non-zero pixels.
+    bridge.apply_for_mode(&window, VisualizerMode::LinearSpectrum, &settings, &out);
+    let linear_img = window.get_viz_linear_image();
+    assert_eq!(linear_img.size().width, 376);
+    assert_eq!(linear_img.size().height, 212);
+    let linear_rgba = linear_img
+        .to_rgba8_premultiplied()
+        .expect("linear rgba8 buffer");
+    assert!(linear_rgba.as_bytes().iter().any(|&b| b != 0));
 }
 
 #[test]
@@ -609,16 +594,23 @@ fn radial_gpu_shader_and_fbo_lifecycle_via_surfaceless_egl() {
         let shared = Rc::new(RefCell::new(
             screen_manager::visualizer::RadialGpuShared::new(),
         ));
+        let proc_addr = |name: &CStr| {
+            let p = libc::dlsym(gles_lib, name.as_ptr());
+            if p.is_null() {
+                (egl.get_proc)(name.as_ptr())
+            } else {
+                p
+            }
+        };
         screen_manager::visualizer::radial_gpu::exercise_gpu_notifier_with_proc_addr(
-            &shared,
-            &|name: &CStr| {
-                let p = libc::dlsym(gles_lib, name.as_ptr());
-                if p.is_null() {
-                    (egl.get_proc)(name.as_ptr())
-                } else {
-                    p
-                }
-            },
+            &shared, &proc_addr,
+        );
+        let linear_shared = Rc::new(RefCell::new(
+            screen_manager::visualizer::LinearGpuShared::new(),
+        ));
+        screen_manager::visualizer::exercise_linear_gpu_notifier_with_proc_addr(
+            &linear_shared,
+            &proc_addr,
         );
         (egl.make_current)(
             dpy,
@@ -870,6 +862,10 @@ fn radial_cpu_1d_polar_renderer_covers_all_styles_and_symmetries() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "integration test covering all 4 visualizer subscreens"
+)]
 fn per_visualizer_settings_subscreens_and_reset_to_defaults() {
     use screen_manager::config::{AgcMode, CoreConfig, SymmetryMode};
     use screen_manager::settings_catalog::{
@@ -887,7 +883,7 @@ fn per_visualizer_settings_subscreens_and_reset_to_defaults() {
     assert!(shell.window().get_viz_circular_bars_settings().row_count() >= 11);
     assert_eq!(
         shell.window().get_viz_spectrum_bars_settings().row_count(),
-        1
+        15
     );
 
     // CircularBars supports toggling BarShape between Classic and Organic Petals.
@@ -946,13 +942,17 @@ fn per_visualizer_settings_subscreens_and_reset_to_defaults() {
         screen_manager::config::RadialVizConfig::liquid_halo_default()
     );
 
-    // Resetting Spectrum Bars (mode 3) restores LED mask to true.
+    // Resetting Spectrum Bars (mode 3) restores LinearVizConfig defaults.
     shell
         .window()
-        .invoke_setting_toggle("spectrum_led_mask".into(), false);
-    assert!(!shell.current_config().spectrum_led_mask);
+        .invoke_setting_toggle("viz_spectrum_bars_show_grid".into(), true);
+    assert!(shell.current_config().visualizer.spectrum_bars.show_grid);
     shell.window().invoke_reset_visualizer_settings(3);
-    assert!(shell.current_config().spectrum_led_mask);
+    assert!(!shell.current_config().visualizer.spectrum_bars.show_grid);
+    assert_eq!(
+        shell.current_config().visualizer.spectrum_bars,
+        screen_manager::config::LinearVizConfig::default()
+    );
 
     // VisualizerSettings::validate rejects out-of-range fields on config load.
     let mut bad_viz = screen_manager::config::VisualizerSettings::default();
@@ -1066,7 +1066,18 @@ fn apply_for_mode_covers_all_modes_and_dirty_checks() {
     bridge.apply_for_mode(&window, VisualizerMode::CircularBars, &settings, &out);
 
     bridge.apply_for_mode(&window, VisualizerMode::LinearSpectrum, &settings, &out);
-    assert!((window.get_viz_spectrum_bands().row_data(0).unwrap().value - 0.5).abs() < 1e-5);
+    assert_eq!(
+        window.get_viz_linear_image().size(),
+        [
+            screen_manager::visualizer::LINEAR_BUF_WIDTH,
+            screen_manager::visualizer::LINEAR_BUF_HEIGHT,
+        ]
+        .into()
+    );
+    // Subsequent identical frame skips re-rendering; changing linear config triggers redraw.
+    bridge.apply_for_mode(&window, VisualizerMode::LinearSpectrum, &settings, &out);
+    settings.spectrum_bars.style = screen_manager::config::LinearStyle::Aurora;
+    bridge.apply_for_mode(&window, VisualizerMode::LinearSpectrum, &settings, &out);
 }
 
 #[test]
@@ -1153,5 +1164,248 @@ fn settings_catalog_full_matrix_and_config_validation() {
         let _ = bad.validate("test").unwrap_err();
         bad = bad.sanitized();
         bad.validate("test").expect("sanitized config is valid");
+    }
+}
+
+#[test]
+fn linear_viz_config_presets_and_validation() {
+    use screen_manager::config::{LinearPreset, LinearVizConfig};
+
+    for preset in [
+        LinearPreset::LiquidHorizon,
+        LinearPreset::NorthernAurora,
+        LinearPreset::LuminousPillars,
+        LinearPreset::CenterPulse,
+        LinearPreset::StudioLed,
+    ] {
+        let cfg = LinearVizConfig::for_preset(preset);
+        cfg.validate().expect("curated preset is valid");
+        assert_eq!(cfg.preset, preset);
+        assert_ne!(preset.display_name(), "");
+        assert_ne!(preset.step(1).display_name(), "");
+    }
+
+    for mut bad in [
+        LinearVizConfig {
+            reactivity_pct: 101,
+            ..LinearVizConfig::default()
+        },
+        LinearVizConfig {
+            smoothness_pct: 101,
+            ..LinearVizConfig::default()
+        },
+        LinearVizConfig {
+            vibrancy_pct: 151,
+            ..LinearVizConfig::default()
+        },
+        LinearVizConfig {
+            glow_pct: 101,
+            ..LinearVizConfig::default()
+        },
+        LinearVizConfig {
+            beat_accent_pct: 101,
+            ..LinearVizConfig::default()
+        },
+        LinearVizConfig {
+            reflex_ratio_pct: 46,
+            ..LinearVizConfig::default()
+        },
+    ] {
+        let _ = bad.validate().unwrap_err();
+        bad = bad.sanitized();
+        bad.validate().expect("sanitized linear config is valid");
+    }
+}
+
+#[test]
+fn linear_settings_catalog_roundtrip() {
+    use screen_manager::config::{
+        CoreConfig, HorizonMode, LedPitch, LinearLayout, LinearPeakStyle, LinearPreset, LinearStyle,
+    };
+    use screen_manager::settings_catalog::{
+        LinearParam, apply_step, apply_toggle, find_setting, row_state,
+    };
+
+    let mut cfg = CoreConfig::default();
+    assert!(apply_step(
+        &mut cfg,
+        SettingId::Linear(LinearParam::Preset),
+        1
+    ));
+    assert_eq!(
+        cfg.visualizer.spectrum_bars.preset,
+        LinearPreset::NorthernAurora
+    );
+    assert_eq!(cfg.visualizer.spectrum_bars.style, LinearStyle::Aurora);
+
+    // Modifying an individual parameter switches preset to Custom.
+    assert!(apply_step(
+        &mut cfg,
+        SettingId::Linear(LinearParam::Style),
+        1
+    ));
+    assert_eq!(cfg.visualizer.spectrum_bars.preset, LinearPreset::Custom);
+    assert_eq!(cfg.visualizer.spectrum_bars.style, LinearStyle::LedMatrix);
+
+    assert!(apply_step(
+        &mut cfg,
+        SettingId::Linear(LinearParam::Horizon),
+        1
+    ));
+    assert_eq!(cfg.visualizer.spectrum_bars.horizon, HorizonMode::Grounded);
+
+    assert!(apply_step(
+        &mut cfg,
+        SettingId::Linear(LinearParam::PeakStyle),
+        1
+    ));
+    assert_eq!(
+        cfg.visualizer.spectrum_bars.peak_style,
+        LinearPeakStyle::GravityEmber
+    );
+
+    assert!(apply_step(
+        &mut cfg,
+        SettingId::Linear(LinearParam::LedPitch),
+        1
+    ));
+    assert_eq!(cfg.visualizer.spectrum_bars.led_pitch, LedPitch::Classic10);
+    assert!(apply_step(
+        &mut cfg,
+        SettingId::Linear(LinearParam::AgcMode),
+        1
+    ));
+
+    for param in [
+        LinearParam::Reactivity,
+        LinearParam::Smoothness,
+        LinearParam::Vibrancy,
+        LinearParam::Glow,
+        LinearParam::BeatAccent,
+        LinearParam::ReflexRatio,
+    ] {
+        assert!(apply_step(&mut cfg, SettingId::Linear(param), 1));
+        let _ = row_state(&cfg, find_setting(SettingId::Linear(param)));
+    }
+    assert!(apply_toggle(
+        &mut cfg,
+        SettingId::Linear(LinearParam::Layout),
+        true
+    ));
+
+    // Partial JSON with only `preset` inherits that preset's curated defaults.
+    let partial: screen_manager::config::LinearVizConfig =
+        serde_json::from_str(r#"{"preset": "studio_led"}"#).expect("partial preset JSON");
+    assert_eq!(
+        partial,
+        screen_manager::config::LinearVizConfig::for_preset(LinearPreset::StudioLed)
+    );
+    assert!(apply_toggle(
+        &mut cfg,
+        SettingId::Linear(LinearParam::ShowGrid),
+        true
+    ));
+    assert!(cfg.visualizer.spectrum_bars.show_grid);
+    assert!(apply_toggle(
+        &mut cfg,
+        SettingId::Linear(LinearParam::IdleBreath),
+        false
+    ));
+    assert!(!cfg.visualizer.spectrum_bars.idle_breath);
+
+    let preset_row = row_state(&cfg, find_setting(SettingId::Linear(LinearParam::Preset)));
+    assert_eq!(preset_row.value_text.as_str(), "Custom");
+    assert_eq!(LinearLayout::CenterBass.toggled(), LinearLayout::ClassicLR);
+}
+
+#[test]
+fn organic_ballistics_gravity_peaks_hold_drop_and_fade() {
+    use screen_manager::config::{RadialStyle, RadialVizConfig};
+    use screen_manager::visualizer::OrganicBallistics;
+
+    let mut ballistics = OrganicBallistics::new();
+    let cfg = RadialVizConfig {
+        smoothness_pct: 0,
+        idle_breath: false,
+        ..RadialVizConfig::circular_bars_default()
+    };
+    let mut kick = [0.0_f32; ERB_BAND_COUNT];
+    kick[0] = 0.95;
+
+    let dt = Duration::from_millis(16);
+    for _ in 0..8 {
+        let _ = ballistics.step(&kick, dt, RadialStyle::Bars, &cfg, false);
+    }
+    let zeros = [0.0_f32; ERB_BAND_COUNT];
+
+    // During 350 ms hold: peak stays latched while bar drops.
+    let mut hold_step = ballistics.step(&zeros, dt, RadialStyle::Bars, &cfg, false);
+    for _ in 0..10 {
+        hold_step = ballistics.step(&zeros, dt, RadialStyle::Bars, &cfg, false);
+    }
+    assert!(hold_step.peaks[0] > 0.7);
+    assert!(hold_step.peak_alphas[0] > 0.9);
+
+    // After hold + 750 ms fade: peak drops via gravity and fades to 0 alpha.
+    let mut settled = hold_step;
+    for _ in 0..70 {
+        settled = ballistics.step(&zeros, dt, RadialStyle::Bars, &cfg, false);
+    }
+    assert!(settled.peaks[0] < 0.1);
+    assert!(settled.peak_alphas[0] < 0.05);
+}
+
+#[test]
+fn linear_cpu_renderer_produces_pixels_for_all_styles_and_topologies() {
+    use screen_manager::config::{
+        HorizonMode, LedPitch, LinearLayout, LinearPeakStyle, LinearStyle,
+    };
+    use screen_manager::visualizer::{
+        LINEAR_BUF_HEIGHT, LINEAR_BUF_WIDTH, LinearFrameParams, LinearSpectrumRenderer,
+    };
+
+    let mut renderer = LinearSpectrumRenderer::new();
+    let mut bars = [0.25_f32; ERB_BAND_COUNT];
+    bars[0] = 0.95;
+    bars[12] = 0.65;
+    bars[23] = 0.40;
+    let peaks = [0.85_f32; ERB_BAND_COUNT];
+    let peak_alphas = [0.90_f32; ERB_BAND_COUNT];
+
+    for style in [
+        LinearStyle::SilkWave,
+        LinearStyle::Pillars,
+        LinearStyle::Aurora,
+        LinearStyle::LedMatrix,
+    ] {
+        for (layout, horizon) in [
+            (LinearLayout::CenterBass, HorizonMode::Reflex),
+            (LinearLayout::ClassicLR, HorizonMode::Symmetric),
+            (LinearLayout::ClassicLR, HorizonMode::Grounded),
+        ] {
+            let params = LinearFrameParams {
+                bars,
+                echo_bars: bars,
+                peaks,
+                peak_alphas,
+                style,
+                layout,
+                horizon,
+                peak_style: LinearPeakStyle::GravityEmber,
+                led_pitch: LedPitch::Classic10,
+                show_grid: true,
+                idle_mix: 0.3,
+                beat_pulse: 0.4,
+                elapsed_secs: 1.5,
+                ..LinearFrameParams::default()
+            };
+            let img = renderer.render_frame(&params);
+            assert_eq!(img.size(), [LINEAR_BUF_WIDTH, LINEAR_BUF_HEIGHT].into());
+            let rgba = img.to_rgba8().expect("CPU buffer converts to rgba8");
+            assert!(
+                rgba.as_bytes().iter().any(|&b| b > 0),
+                "expected non-empty pixels for {style:?} / {layout:?} / {horizon:?}"
+            );
+        }
     }
 }
