@@ -521,7 +521,8 @@ fn render_silk_wave_px(
         blue += f32::from(er[2]) * ea;
         alpha = alpha.max(ea);
     } else if ctx.glow_k > 0.01 && !below {
-        let g_echo = sample_glow_lut(ctx.glow_lut, elev - h_echo) * 0.20 * ctx.glow_k;
+        let g_echo =
+            sample_glow_lut(ctx.glow_lut, (elev - h_echo) * (6.0 / 8.0)) * 0.20 * ctx.glow_k;
         let er = ctx.lut.sample_u8(echo_v);
         red += f32::from(er[0]) * g_echo;
         green += f32::from(er[1]) * g_echo;
@@ -607,7 +608,7 @@ fn render_pillar_px(
         blue = f32::from(rgb[2]) * cov;
         alpha = cov;
     } else if ctx.glow_k > 0.01 && (!below || ctx.is_symmetric) {
-        let gl = sample_glow_lut(ctx.glow_lut, dist) * 0.42 * ctx.glow_k;
+        let gl = sample_glow_lut(ctx.glow_lut, dist * (6.0 / 4.5)) * 0.42 * ctx.glow_k;
         let rgb = ctx.lut.sample_u8(front_v);
         red = f32::from(rgb[0]) * gl;
         green = f32::from(rgb[1]) * gl;
@@ -842,10 +843,17 @@ fn premul_pixel(red: f32, green: f32, blue: f32, alpha: f32) -> Rgba8Pixel {
         clippy::cast_sign_loss,
         reason = "clamped to 0..=255 before cast"
     )]
+    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let max_rgb = f32::from(a);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 0..=max_rgb <= 255 before cast"
+    )]
     Rgba8Pixel {
-        r: red.clamp(0.0, 255.0).round() as u8,
-        g: green.clamp(0.0, 255.0).round() as u8,
-        b: blue.clamp(0.0, 255.0).round() as u8,
-        a: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+        r: red.clamp(0.0, max_rgb).round() as u8,
+        g: green.clamp(0.0, max_rgb).round() as u8,
+        b: blue.clamp(0.0, max_rgb).round() as u8,
+        a,
     }
 }

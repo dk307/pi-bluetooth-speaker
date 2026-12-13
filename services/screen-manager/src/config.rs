@@ -1747,48 +1747,20 @@ impl<'de> Deserialize<'de> for LinearVizConfig {
         let preset = patch.preset.unwrap_or_default();
         let mut base = Self::for_preset(preset);
         base.preset = preset;
-        if let Some(v) = patch.style {
-            base.style = v;
-        }
-        if let Some(v) = patch.layout {
-            base.layout = v;
-        }
-        if let Some(v) = patch.horizon {
-            base.horizon = v;
-        }
-        if let Some(v) = patch.agc_mode {
-            base.agc_mode = v;
-        }
-        if let Some(v) = patch.reactivity_pct {
-            base.reactivity_pct = v;
-        }
-        if let Some(v) = patch.smoothness_pct {
-            base.smoothness_pct = v;
-        }
-        if let Some(v) = patch.vibrancy_pct {
-            base.vibrancy_pct = v;
-        }
-        if let Some(v) = patch.glow_pct {
-            base.glow_pct = v;
-        }
-        if let Some(v) = patch.beat_accent_pct {
-            base.beat_accent_pct = v;
-        }
-        if let Some(v) = patch.reflex_ratio_pct {
-            base.reflex_ratio_pct = v;
-        }
-        if let Some(v) = patch.peak_style {
-            base.peak_style = v;
-        }
-        if let Some(v) = patch.led_pitch {
-            base.led_pitch = v;
-        }
-        if let Some(v) = patch.show_grid {
-            base.show_grid = v;
-        }
-        if let Some(v) = patch.idle_breath {
-            base.idle_breath = v;
-        }
+        base.style = patch.style.unwrap_or(base.style);
+        base.layout = patch.layout.unwrap_or(base.layout);
+        base.horizon = patch.horizon.unwrap_or(base.horizon);
+        base.agc_mode = patch.agc_mode.unwrap_or(base.agc_mode);
+        base.reactivity_pct = patch.reactivity_pct.unwrap_or(base.reactivity_pct);
+        base.smoothness_pct = patch.smoothness_pct.unwrap_or(base.smoothness_pct);
+        base.vibrancy_pct = patch.vibrancy_pct.unwrap_or(base.vibrancy_pct);
+        base.glow_pct = patch.glow_pct.unwrap_or(base.glow_pct);
+        base.beat_accent_pct = patch.beat_accent_pct.unwrap_or(base.beat_accent_pct);
+        base.reflex_ratio_pct = patch.reflex_ratio_pct.unwrap_or(base.reflex_ratio_pct);
+        base.peak_style = patch.peak_style.unwrap_or(base.peak_style);
+        base.led_pitch = patch.led_pitch.unwrap_or(base.led_pitch);
+        base.show_grid = patch.show_grid.unwrap_or(base.show_grid);
+        base.idle_breath = patch.idle_breath.unwrap_or(base.idle_breath);
         if preset != LinearPreset::Custom && base != Self::for_preset(preset) {
             base.preset = LinearPreset::Custom;
         }
