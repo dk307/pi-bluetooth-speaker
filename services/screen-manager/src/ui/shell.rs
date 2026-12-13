@@ -3051,13 +3051,22 @@ impl AppShell {
             let Some(action) = diagnostics::DiagnosticsAction::from_key(action_key.as_str()) else {
                 return;
             };
+            let sent = cmds_act.borrow().as_ref().is_some_and(|tx| {
+                tx.send(crate::ui::DiagnosticsCommand::RunAction(action))
+                    .is_ok()
+            });
+            if !sent {
+                if let Some(w) = win_act.upgrade() {
+                    w.set_diag_action_busy(false);
+                    w.set_diag_status_is_error(true);
+                    w.set_diag_status_banner("Diagnostics worker unavailable".into());
+                }
+                return;
+            }
             if let Some(w) = win_act.upgrade() {
                 w.set_diag_action_busy(true);
                 w.set_diag_status_banner("Running action…".into());
                 w.set_diag_status_is_error(false);
-            }
-            if let Some(tx) = cmds_act.borrow().as_ref() {
-                let _ = tx.send(crate::ui::DiagnosticsCommand::RunAction(action));
             }
         });
     }

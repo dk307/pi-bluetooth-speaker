@@ -17,7 +17,7 @@ async fn get_diagnostics_without_device_returns_state_only() {
 
     let json = iface.get_diagnostics().await.expect("get_diagnostics");
     let diag: AmpDiag = serde_json::from_str(&json).expect("parse AmpDiag");
-    assert_eq!(diag.health, HealthStatus::Healthy);
+    assert_eq!(diag.health, HealthStatus::Unavailable);
     assert!(diag.power_mode.is_none());
     assert!(iface.clear_faults().await.is_err());
 }

@@ -64,7 +64,7 @@ pub fn format_now_hms() -> Box<str> {
 #[derive(Clone)]
 pub struct LiveDiagnosticsBackend {
     dsp: DspDevice,
-    bluetooth: Option<BluetoothDevice>,
+    bluetooth: Arc<tokio::sync::Mutex<Option<BluetoothDevice>>>,
     temp: TempSensor,
     light: Option<Arc<dyn LightTelemetry>>,
     encoder: Option<Arc<dyn EncoderTelemetry>>,
@@ -86,9 +86,16 @@ impl LiveDiagnosticsBackend {
         light: Option<Arc<dyn LightTelemetry>>,
         encoder: Option<Arc<dyn EncoderTelemetry>>,
     ) -> Self {
+        let bt = match BluetoothDevice::new().await {
+            Ok(dev) => Some(dev),
+            Err(e) => {
+                tracing::warn!(error = %e.summary(), "Initial Bluetooth D-Bus connect failed; will retry lazily");
+                None
+            }
+        };
         Self {
             dsp: DspDevice::new(),
-            bluetooth: BluetoothDevice::new().await.ok(),
+            bluetooth: Arc::new(tokio::sync::Mutex::new(bt)),
             temp: TempSensor::new(),
             light,
             encoder,
@@ -107,7 +114,7 @@ impl LiveDiagnosticsBackend {
     ) -> Self {
         Self {
             dsp,
-            bluetooth: Some(bluetooth),
+            bluetooth: Arc::new(tokio::sync::Mutex::new(Some(bluetooth))),
             temp,
             light,
             encoder,
@@ -184,8 +191,19 @@ impl LiveDiagnosticsBackend {
     }
 
     async fn collect_bt(&self) -> BtDiag {
-        let Some(bt) = &self.bluetooth else {
-            return BtDiag::unavailable("Bluetooth D-Bus client unavailable");
+        let bt = {
+            let mut guard = self.bluetooth.lock().await;
+            if let Some(dev) = guard.as_ref() {
+                dev.clone()
+            } else {
+                match BluetoothDevice::new().await {
+                    Ok(dev) => {
+                        *guard = Some(dev.clone());
+                        dev
+                    }
+                    Err(e) => return BtDiag::unavailable(e.summary()),
+                }
+            }
         };
         match bt.status_async().await {
             Ok(status) => {

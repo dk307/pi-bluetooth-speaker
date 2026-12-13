@@ -297,17 +297,9 @@ impl AudioManagerInterface {
             }
         } else {
             AmpDiag {
-                health: HealthStatus::Healthy,
                 volume_percent,
                 muted,
-                i2c_bus: 1,
-                i2c_address: "0x20".into(),
-                power_mode: None,
-                pm2_config: None,
-                dcu_monitor: None,
-                live_faults: Vec::new(),
-                latched_faults: Vec::new(),
-                error: None,
+                ..AmpDiag::unavailable("no amplifier diagnostics source attached")
             }
         };
 

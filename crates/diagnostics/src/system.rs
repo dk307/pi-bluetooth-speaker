@@ -29,9 +29,15 @@ pub fn parse_meminfo(contents: &str) -> Option<(u64, u64)> {
 
     for line in contents.lines() {
         if let Some(rest) = line.strip_prefix("MemTotal:") {
-            total_kib = rest.split_whitespace().next()?.parse::<u64>().ok();
+            total_kib = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<u64>().ok());
         } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-            avail_kib = rest.split_whitespace().next()?.parse::<u64>().ok();
+            avail_kib = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<u64>().ok());
         }
         if total_kib.is_some() && avail_kib.is_some() {
             break;
