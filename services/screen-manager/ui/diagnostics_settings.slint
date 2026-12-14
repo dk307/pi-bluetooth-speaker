@@ -81,7 +81,7 @@ component DiagSummaryCard inherits Rectangle {
             source: root.item.id == "amp" ? @image-url("../../../assets/icons/volume-3.svg")
                   : root.item.id == "dsp" ? @image-url("../../../assets/icons/equalizer.svg")
                   : root.item.id == "bluetooth" ? @image-url("../../../assets/icons/bluetooth.svg")
-                  : root.item.id == "light" ? @image-url("../../../assets/icons/brightness.svg")
+                  : root.item.id == "hardware" ? @image-url("../../../assets/icons/diagnostics.svg")
                   : root.item.id == "system" ? @image-url("../../../assets/icons/disk.svg")
                   : @image-url("../../../assets/icons/config.svg");
             colorize: MaterialPalette.primary;
@@ -291,7 +291,7 @@ export component DiagnosticsSettingsScreen inherits Rectangle {
 
                         if root.selected_subsystem == "amp"
                             || root.selected_subsystem == "dsp"
-                            || root.selected_subsystem == "encoder" : HorizontalLayout {
+                            || root.selected_subsystem == "hardware" : HorizontalLayout {
                             spacing: MaterialStyleMetrics.spacing_12;
 
                             if root.selected_subsystem == "amp" : FilledButton {
@@ -306,7 +306,7 @@ export component DiagnosticsSettingsScreen inherits Rectangle {
                                 clicked => { root.run_action("reset_dsp_clipped"); }
                             }
 
-                            if root.selected_subsystem == "encoder" : FilledButton {
+                            if root.selected_subsystem == "hardware" : FilledButton {
                                 text: "Test RGB LEDs";
                                 enabled: !root.action_busy;
                                 clicked => { root.run_action("run_encoder_led_test"); }

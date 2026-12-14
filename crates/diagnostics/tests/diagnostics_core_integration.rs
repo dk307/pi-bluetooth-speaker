@@ -152,7 +152,7 @@ fn light_diag_helper_handles_ok_and_err() {
 fn subsystem_summaries_and_detail_rows_cover_all_variants() {
     let snap = MockDiagnosticsBackend::default_snapshot();
     let summaries = snap.summaries();
-    assert_eq!(summaries.len(), 7);
+    assert_eq!(summaries.len(), 5);
     for s in &summaries {
         assert_eq!(s.health, HealthStatus::Healthy);
         let rows = snap.detail_rows(s.id);

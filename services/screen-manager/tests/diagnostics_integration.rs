@@ -35,10 +35,15 @@ fn cached_light_adapter_updates_from_brightness_snapshots() {
     assert!(ok.auto_brightness);
     assert_eq!(ok.backlight_percent, Some(70));
 
-    adapter.update(None, false, 40);
+    adapter.update(None, true, 40);
     let unavail = adapter.read_light();
     assert_eq!(unavail.health, HealthStatus::Unavailable);
     assert_eq!(unavail.backlight_percent, Some(40));
+
+    adapter.update(None, false, 40);
+    let manual = adapter.read_light();
+    assert_eq!(manual.health, HealthStatus::Healthy);
+    assert_eq!(manual.backlight_percent, Some(40));
 }
 
 #[test]
@@ -85,13 +90,13 @@ fn shell_opens_drills_down_and_closes_diagnostics() {
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while std::time::Instant::now() < deadline {
         shell.drain_diagnostics_updates();
-        if w.get_diag_summaries().row_count() == 7 {
+        if w.get_diag_summaries().row_count() == 5 {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    assert_eq!(w.get_diag_summaries().row_count(), 7);
+    assert_eq!(w.get_diag_summaries().row_count(), 5);
     assert_eq!(w.get_diag_updated_at().as_str(), "12:00:00");
 
     // Drill down into Amp and verify detail rows project immediately.

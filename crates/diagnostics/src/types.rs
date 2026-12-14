@@ -13,25 +13,19 @@ pub enum SubsystemId {
     Dsp,
     /// Bluetooth adapter, paired/connected devices, and A2DP/AVRCP pipeline.
     Bluetooth,
-    /// 1-Wire DS18B20 chassis/ambient temperature sensors.
-    Temperature,
-    /// BH1750 I2C ambient light sensor and PWM backlight state.
-    Light,
-    /// EC12 rotary encoder quadrature/switch/RGB LED state.
-    Encoder,
+    /// Physical hardware sensors (temperature, ambient light, rotary encoder).
+    Hardware,
     /// Host `SoC` thermal, RAM, uptime/load, and systemd service states.
     System,
 }
 
 impl SubsystemId {
-    /// All seven subsystems in canonical UI display order.
-    pub const ALL: [Self; 7] = [
+    /// All five subsystems in canonical UI display order.
+    pub const ALL: [Self; 5] = [
         Self::Amp,
         Self::Dsp,
         Self::Bluetooth,
-        Self::Temperature,
-        Self::Light,
-        Self::Encoder,
+        Self::Hardware,
         Self::System,
     ];
 
@@ -42,9 +36,7 @@ impl SubsystemId {
             Self::Amp => "amp",
             Self::Dsp => "dsp",
             Self::Bluetooth => "bluetooth",
-            Self::Temperature => "temperature",
-            Self::Light => "light",
-            Self::Encoder => "encoder",
+            Self::Hardware => "hardware",
             Self::System => "system",
         }
     }
@@ -62,9 +54,7 @@ impl SubsystemId {
             Self::Amp => "Amplifier",
             Self::Dsp => "CamillaDSP",
             Self::Bluetooth => "Bluetooth",
-            Self::Temperature => "Temperature",
-            Self::Light => "Light Sensor",
-            Self::Encoder => "Rotary Encoder",
+            Self::Hardware => "Hardware Sensors",
             Self::System => "System & Services",
         }
     }
@@ -92,7 +82,7 @@ impl HealthStatus {
             Self::Healthy => "OK",
             Self::Warning => "WARN",
             Self::Error => "FAULT",
-            Self::Unavailable => "N/A",
+            Self::Unavailable => "Offline",
         }
     }
 }
@@ -595,8 +585,8 @@ impl TempDiag {
         };
         let subtitle = format!("{} sensor(s)", self.sensors.len()).into();
         SubsystemSummary {
-            id: SubsystemId::Temperature,
-            title: SubsystemId::Temperature.title().into(),
+            id: SubsystemId::Hardware,
+            title: SubsystemId::Hardware.title().into(),
             summary,
             subtitle,
             health: self.health,
@@ -656,10 +646,12 @@ impl LightDiag {
     pub fn to_summary(&self) -> SubsystemSummary {
         let summary = if let Some(lux) = self.lux {
             format!("{lux:.1} lx").into()
+        } else if !self.auto_brightness {
+            "Manual Mode".into()
         } else if let Some(err) = &self.error {
             err.clone()
         } else {
-            "Unavailable".into()
+            "Offline".into()
         };
         let subtitle = match (self.auto_brightness, self.backlight_percent) {
             (true, Some(pct)) => format!("Auto · Backlight {pct}%").into(),
@@ -668,8 +660,8 @@ impl LightDiag {
             (false, None) => format!("I2C {} @ {}", self.i2c_bus, self.i2c_address).into(),
         };
         SubsystemSummary {
-            id: SubsystemId::Light,
-            title: SubsystemId::Light.title().into(),
+            id: SubsystemId::Hardware,
+            title: SubsystemId::Hardware.title().into(),
             summary,
             subtitle,
             health: self.health,
@@ -753,8 +745,8 @@ impl EncoderDiag {
         )
         .into();
         SubsystemSummary {
-            id: SubsystemId::Encoder,
-            title: SubsystemId::Encoder.title().into(),
+            id: SubsystemId::Hardware,
+            title: SubsystemId::Hardware.title().into(),
             summary,
             subtitle,
             health: self.health,
@@ -898,18 +890,63 @@ pub struct DiagnosticsSnapshot {
 }
 
 impl DiagnosticsSnapshot {
-    /// Returns overview summaries for all 7 subsystems in canonical order.
+    /// Returns overview summaries for all 5 subsystems in canonical order.
     #[must_use]
-    pub fn summaries(&self) -> [SubsystemSummary; 7] {
+    pub fn summaries(&self) -> [SubsystemSummary; 5] {
         [
             self.amp.to_summary(),
             self.dsp.to_summary(),
             self.bluetooth.to_summary(),
-            self.temperature.to_summary(),
-            self.light.to_summary(),
-            self.encoder.to_summary(),
+            self.hardware_summary(),
             self.system.to_summary(),
         ]
+    }
+
+    /// Builds the combined overview summary for Temperature, Light Sensor, and Rotary Encoder.
+    #[must_use]
+    pub fn hardware_summary(&self) -> SubsystemSummary {
+        let temp_part = self
+            .temperature
+            .sensors
+            .first()
+            .map_or_else(|| "Temp —".to_owned(), |s| format!("{:.1} °C", s.celsius));
+        let light_part = self.light.lux.map_or_else(
+            || {
+                if self.light.auto_brightness {
+                    "Light —".to_owned()
+                } else {
+                    "Manual".to_owned()
+                }
+            },
+            |lx| format!("{lx:.0} lx"),
+        );
+        let subtitle = format!(
+            "Encoder: {} CW / {} CCW · Btn {}",
+            self.encoder.cw_count,
+            self.encoder.ccw_count,
+            if self.encoder.switch_pressed {
+                "Down"
+            } else {
+                "Up"
+            }
+        );
+        let health = [
+            self.temperature.health,
+            self.light.health,
+            self.encoder.health,
+        ]
+        .into_iter()
+        .filter(|&h| h != HealthStatus::Unavailable)
+        .max()
+        .unwrap_or(HealthStatus::Unavailable);
+
+        SubsystemSummary {
+            id: SubsystemId::Hardware,
+            title: SubsystemId::Hardware.title().into(),
+            summary: format!("{temp_part} · {light_part}").into(),
+            subtitle: subtitle.into(),
+            health,
+        }
     }
 
     /// Returns detail rows for the requested subsystem.
@@ -919,9 +956,12 @@ impl DiagnosticsSnapshot {
             SubsystemId::Amp => self.amp.detail_rows(),
             SubsystemId::Dsp => self.dsp.detail_rows(),
             SubsystemId::Bluetooth => self.bluetooth.detail_rows(),
-            SubsystemId::Temperature => self.temperature.detail_rows(),
-            SubsystemId::Light => self.light.detail_rows(),
-            SubsystemId::Encoder => self.encoder.detail_rows(),
+            SubsystemId::Hardware => {
+                let mut rows = self.temperature.detail_rows();
+                rows.extend(self.light.detail_rows());
+                rows.extend(self.encoder.detail_rows());
+                rows
+            }
             SubsystemId::System => self.system.detail_rows(),
         }
     }

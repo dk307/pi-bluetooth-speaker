@@ -304,14 +304,18 @@ impl CachedLightAdapter {
                 Some(backlight_percent),
             ),
             None => LightDiag {
-                health: HealthStatus::Unavailable,
+                health: if auto_brightness {
+                    HealthStatus::Unavailable
+                } else {
+                    HealthStatus::Healthy
+                },
                 lux: None,
                 foot_candles: None,
                 i2c_bus: 1,
                 i2c_address: "0x23".into(),
                 auto_brightness,
                 backlight_percent: Some(backlight_percent),
-                error: Some("BH1750 sensor unavailable".into()),
+                error: auto_brightness.then(|| "Light sensor offline".into()),
             },
         };
         let mut guard = self.state.lock().unwrap_or_else(|p| {
