@@ -158,6 +158,22 @@ fn subsystem_summaries_and_detail_rows_cover_all_variants() {
         let rows = snap.detail_rows(s.id);
         assert_ne!(rows, []);
     }
+    let hw_rows = snap.detail_rows(SubsystemId::Hardware);
+    assert!(
+        hw_rows
+            .iter()
+            .any(|r| r.is_header && &*r.label == "Temperature")
+    );
+    assert!(
+        hw_rows
+            .iter()
+            .any(|r| r.is_header && &*r.label == "Light Sensor")
+    );
+    assert!(
+        hw_rows
+            .iter()
+            .any(|r| r.is_header && &*r.label == "Rotary Encoder")
+    );
 
     let unavail_amp = AmpDiag::unavailable("bus down");
     assert_eq!(unavail_amp.health, HealthStatus::Unavailable);

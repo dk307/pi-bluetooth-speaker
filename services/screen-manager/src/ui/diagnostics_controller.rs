@@ -109,6 +109,7 @@ fn project_detail_rows(window: &MainWindow, snapshot: &DiagnosticsSnapshot, id: 
             value: SharedString::from(r.value.as_ref()),
             has_status: r.status.is_some(),
             health_level: r.status.map_or(0, health_to_int),
+            is_header: r.is_header,
         })
         .collect();
     window.set_diag_detail_rows(ModelRc::from(Rc::new(VecModel::from(rows))));

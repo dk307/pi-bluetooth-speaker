@@ -87,19 +87,33 @@ impl HealthStatus {
     }
 }
 
-/// A single key/value telemetry row for detail views and JSON/web tables.
+/// A single key/value telemetry row (or section header) for detail views and JSON/web tables.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiagRow {
-    /// Metric label (e.g. `"Sample Rate"`).
+    /// Metric label or section header title.
     pub label: Box<str>,
-    /// Formatted value (e.g. `"48000 Hz"`).
+    /// Formatted value (empty for section headers).
     pub value: Box<str>,
     /// Optional per-row health highlight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<HealthStatus>,
+    /// `true` when this entry renders as a section header rather than a key/value row.
+    #[serde(default)]
+    pub is_header: bool,
 }
 
 impl DiagRow {
+    /// Creates a section header row for grouping related telemetry.
+    #[must_use]
+    pub fn header(title: impl Into<Box<str>>) -> Self {
+        Self {
+            label: title.into(),
+            value: "".into(),
+            status: None,
+            is_header: true,
+        }
+    }
+
     /// Creates a plain telemetry row without a health badge.
     #[must_use]
     pub fn new(label: impl Into<Box<str>>, value: impl Into<Box<str>>) -> Self {
@@ -107,6 +121,7 @@ impl DiagRow {
             label: label.into(),
             value: value.into(),
             status: None,
+            is_header: false,
         }
     }
 
@@ -121,6 +136,7 @@ impl DiagRow {
             label: label.into(),
             value: value.into(),
             status: Some(status),
+            is_header: false,
         }
     }
 }
@@ -957,8 +973,11 @@ impl DiagnosticsSnapshot {
             SubsystemId::Dsp => self.dsp.detail_rows(),
             SubsystemId::Bluetooth => self.bluetooth.detail_rows(),
             SubsystemId::Hardware => {
-                let mut rows = self.temperature.detail_rows();
+                let mut rows = vec![DiagRow::header("Temperature")];
+                rows.extend(self.temperature.detail_rows());
+                rows.push(DiagRow::header("Light Sensor"));
                 rows.extend(self.light.detail_rows());
+                rows.push(DiagRow::header("Rotary Encoder"));
                 rows.extend(self.encoder.detail_rows());
                 rows
             }

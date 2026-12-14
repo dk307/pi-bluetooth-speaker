@@ -28,6 +28,7 @@ export struct DiagDetailRow {
     value: string,
     has_status: bool,
     health_level: int,
+    is_header: bool,
 }
 
 component HealthBadge inherits Rectangle {
@@ -131,6 +132,26 @@ component DiagSummaryCard inherits Rectangle {
 
     touch := TouchArea {
         clicked => { root.clicked(); }
+    }
+}
+
+component DiagSectionHeader inherits Rectangle {
+    in property <string> title;
+
+    min-height: 28px * TouchScale.widget_scale;
+
+    HorizontalLayout {
+        padding-left: MaterialStyleMetrics.padding_8;
+        padding-right: MaterialStyleMetrics.padding_8;
+        padding-top: MaterialStyleMetrics.padding_8;
+        padding-bottom: 2px;
+
+        MaterialText {
+            text: root.title;
+            style: MaterialTypography.label_large;
+            color: MaterialPalette.primary;
+            vertical-alignment: center;
+        }
     }
 }
 
@@ -313,8 +334,13 @@ export component DiagnosticsSettingsScreen inherits Rectangle {
                             }
                         }
 
-                        for kv in root.detail_rows : DiagKeyValueRow {
-                            item: kv;
+                        for kv in root.detail_rows : VerticalLayout {
+                            if kv.is_header : DiagSectionHeader {
+                                title: kv.label;
+                            }
+                            if !kv.is_header : DiagKeyValueRow {
+                                item: kv;
+                            }
                         }
                     }
                 }
