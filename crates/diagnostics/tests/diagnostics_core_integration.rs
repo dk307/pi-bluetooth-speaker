@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use diagnostics::{
-    ActionOutcome, AmpDiag, BtDiag, DiagnosticsAction, DiagnosticsBackend, DspDiag, EncoderDiag,
-    EncoderTelemetry, HealthStatus, LightDiag, LightTelemetry, LiveDiagnosticsBackend,
+    ActionOutcome, AmpDiag, BtDiag, CORE_SERVICES, DiagnosticsAction, DiagnosticsBackend, DspDiag,
+    EncoderDiag, EncoderTelemetry, HealthStatus, LightDiag, LightTelemetry, LiveDiagnosticsBackend,
     MockDiagnosticsBackend, ServiceDiagStatus, SubsystemId, evaluate_system_health, format_uptime,
-    light_diag_from_reading, parse_loadavg, parse_meminfo, parse_uptime_secs,
+    friendly_service_state, light_diag_from_reading, parse_loadavg, parse_meminfo,
+    parse_uptime_secs, service_display_name,
 };
 use speaker_bluetooth::BluetoothDevice;
 use speaker_common::systemd::ServiceState;
@@ -107,6 +108,18 @@ fn system_health_evaluation_reflects_thermal_and_services() {
     assert_eq!(
         evaluate_system_health(Some(45.0), &inactive_svcs),
         HealthStatus::Warning
+    );
+
+    assert!(!CORE_SERVICES.contains(&"shairport-sync.service"));
+    for unit in CORE_SERVICES {
+        assert_ne!(service_display_name(unit), unit);
+    }
+    assert_eq!(friendly_service_state(ServiceState::Active), "Running");
+    assert_eq!(friendly_service_state(ServiceState::Inactive), "Stopped");
+    assert_eq!(friendly_service_state(ServiceState::Failed), "Failed");
+    assert_eq!(
+        friendly_service_state(ServiceState::NotFound),
+        "Not Installed"
     );
 
     let failed_svcs = [ServiceDiagStatus {

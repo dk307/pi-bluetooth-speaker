@@ -20,7 +20,7 @@ pub use backend::{
 #[doc(inline)]
 pub use system::{
     CORE_SERVICES, collect_system_diagnostics, evaluate_system_health, format_uptime,
-    parse_loadavg, parse_meminfo, parse_uptime_secs,
+    friendly_service_state, parse_loadavg, parse_meminfo, parse_uptime_secs, service_display_name,
 };
 #[doc(inline)]
 pub use types::{

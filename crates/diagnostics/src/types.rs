@@ -235,18 +235,18 @@ impl AmpDiag {
             DiagRow::new("Volume", format!("{}%", self.volume_percent)),
             DiagRow::new("Mute", if self.muted { "Muted" } else { "Unmuted" }),
             DiagRow::new(
-                "I2C Endpoint",
-                format!("Bus {} @ {}", self.i2c_bus, self.i2c_address),
+                "Hardware Bus",
+                format!("Bus {} ({})", self.i2c_bus, self.i2c_address),
             ),
         ];
         if let Some(pm) = &self.power_mode {
             rows.push(DiagRow::new("Power Mode", pm.clone()));
         }
         if let Some(pm2) = &self.pm2_config {
-            rows.push(DiagRow::new("PM2 Modulation", pm2.clone()));
+            rows.push(DiagRow::new("Modulation", pm2.clone()));
         }
         if let Some(dcu) = &self.dcu_monitor {
-            rows.push(DiagRow::new("DCU Charge Pumps", dcu.clone()));
+            rows.push(DiagRow::new("Power Stage", dcu.clone()));
         }
         let live_text = if self.live_faults.is_empty() {
             "None".to_owned()
@@ -364,8 +364,12 @@ impl DspDiag {
     #[must_use]
     pub fn detail_rows(&self) -> Vec<DiagRow> {
         let mut rows = vec![
-            DiagRow::with_status("Service", self.service.description(), self.health),
-            DiagRow::new("Processing State", self.processing_state.clone()),
+            DiagRow::with_status(
+                "DSP Service",
+                crate::system::friendly_service_state(self.service),
+                self.health,
+            ),
+            DiagRow::new("Audio Processing", self.processing_state.clone()),
             DiagRow::new(
                 "Sample Rate",
                 self.capture_rate_hz
@@ -377,8 +381,12 @@ impl DspDiag {
             ),
             DiagRow::new("Buffer Fill", format!("{:.1}%", self.buffer_fill_pct)),
             DiagRow::with_status(
-                "Clipped Samples",
-                self.clipped_samples.to_string(),
+                "Audio Clipping",
+                if self.clipped_samples == 0 {
+                    "None".to_owned()
+                } else {
+                    format!("{} sample(s)", self.clipped_samples)
+                },
                 if self.clipped_samples > 0 {
                     HealthStatus::Warning
                 } else {
@@ -494,24 +502,29 @@ impl BtDiag {
     pub fn detail_rows(&self) -> Vec<DiagRow> {
         let mut rows = vec![
             DiagRow::with_status(
-                "Operational",
-                if self.operational { "Yes" } else { "No" },
+                "Status",
+                if self.operational {
+                    "Ready"
+                } else {
+                    "Unavailable"
+                },
                 self.health,
             ),
             DiagRow::new(
                 "Adapter",
                 self.adapter_name.as_deref().unwrap_or("Unavailable"),
             ),
+            DiagRow::new("Address", self.adapter_address.as_deref().unwrap_or("—")),
             DiagRow::new(
-                "MAC Address",
-                self.adapter_address.as_deref().unwrap_or("—"),
-            ),
-            DiagRow::new(
-                "Discoverable / Pairable",
+                "Visibility",
                 format!(
                     "{} / {}",
-                    if self.discoverable { "On" } else { "Off" },
-                    if self.pairable { "On" } else { "Off" }
+                    if self.discoverable {
+                        "Discoverable"
+                    } else {
+                        "Hidden"
+                    },
+                    if self.pairable { "Pairable" } else { "Locked" }
                 ),
             ),
             DiagRow::new(
@@ -520,16 +533,25 @@ impl BtDiag {
             ),
             DiagRow::new("Paired Devices", self.paired_count.to_string()),
             DiagRow::new(
-                "Active Codec",
+                "Audio Codec",
                 self.active_codec.as_deref().unwrap_or("Idle"),
             ),
             DiagRow::new(
-                "AVRCP Playback",
+                "Media Playback",
                 self.playback_status.as_deref().unwrap_or("Idle"),
             ),
-            DiagRow::new("bluetooth.service", self.bluetooth_service.description()),
-            DiagRow::new("bluealsa.service", self.bluealsa_service.description()),
-            DiagRow::new("bt-manager.service", self.bt_manager_service.description()),
+            DiagRow::new(
+                "Bluetooth Service",
+                crate::system::friendly_service_state(self.bluetooth_service),
+            ),
+            DiagRow::new(
+                "Bluetooth Audio",
+                crate::system::friendly_service_state(self.bluealsa_service),
+            ),
+            DiagRow::new(
+                "Bluetooth Manager",
+                crate::system::friendly_service_state(self.bt_manager_service),
+            ),
         ];
         if let Some(err) = &self.error {
             rows.push(DiagRow::with_status("Error", err.clone(), self.health));
@@ -571,7 +593,7 @@ impl TempDiag {
         } else {
             "No sensors detected".into()
         };
-        let subtitle = format!("{} 1-Wire sensor(s)", self.sensors.len()).into();
+        let subtitle = format!("{} sensor(s)", self.sensors.len()).into();
         SubsystemSummary {
             id: SubsystemId::Temperature,
             title: SubsystemId::Temperature.title().into(),
@@ -587,14 +609,14 @@ impl TempDiag {
         let mut rows = Vec::new();
         if self.sensors.is_empty() {
             rows.push(DiagRow::with_status(
-                "1-Wire Sensors",
+                "Temperature Sensors",
                 "None detected",
                 self.health,
             ));
         } else {
-            for sensor in &self.sensors {
+            for (idx, sensor) in self.sensors.iter().enumerate() {
                 rows.push(DiagRow::with_status(
-                    format!("Sensor {}", sensor.id),
+                    format!("Sensor #{} ({})", idx + 1, sensor.id),
                     format!("{:.2} °C / {:.1} °F", sensor.celsius, sensor.fahrenheit),
                     self.health,
                 ));
@@ -660,12 +682,12 @@ impl LightDiag {
         let mut rows = vec![
             DiagRow::with_status("Status", self.health.label(), self.health),
             DiagRow::new(
-                "Illuminance",
+                "Ambient Light",
                 self.lux
                     .map_or_else(|| "—".to_owned(), |l| format!("{l:.2} lx")),
             ),
             DiagRow::new(
-                "Foot-Candles",
+                "Brightness (fc)",
                 self.foot_candles
                     .map_or_else(|| "—".to_owned(), |fc| format!("{fc:.2} fc")),
             ),
@@ -678,13 +700,13 @@ impl LightDiag {
                 },
             ),
             DiagRow::new(
-                "Backlight Level",
+                "Screen Brightness",
                 self.backlight_percent
                     .map_or_else(|| "—".to_owned(), |p| format!("{p}%")),
             ),
             DiagRow::new(
-                "I2C Endpoint",
-                format!("Bus {} @ {}", self.i2c_bus, self.i2c_address),
+                "Sensor Bus",
+                format!("Bus {} ({})", self.i2c_bus, self.i2c_address),
             ),
         ];
         if let Some(err) = &self.error {
@@ -744,8 +766,8 @@ impl EncoderDiag {
     pub fn detail_rows(&self) -> Vec<DiagRow> {
         let mut rows = vec![
             DiagRow::with_status("Status", self.health.label(), self.health),
-            DiagRow::new("CW Detents", self.cw_count.to_string()),
-            DiagRow::new("CCW Detents", self.ccw_count.to_string()),
+            DiagRow::new("Clockwise Turns", self.cw_count.to_string()),
+            DiagRow::new("Counter-Clockwise Turns", self.ccw_count.to_string()),
             DiagRow::new(
                 "Push Switch",
                 if self.switch_pressed {
@@ -756,7 +778,7 @@ impl EncoderDiag {
             ),
             DiagRow::new("Press Count", self.press_count.to_string()),
             DiagRow::new("Release Count", self.release_count.to_string()),
-            DiagRow::new("RGB LED", self.led_color.clone()),
+            DiagRow::new("Indicator Light", self.led_color.clone()),
         ];
         if let Some(err) = &self.error {
             rows.push(DiagRow::with_status("Error", err.clone(), self.health));
@@ -820,7 +842,7 @@ impl SystemDiag {
     pub fn detail_rows(&self) -> Vec<DiagRow> {
         let mut rows = vec![
             DiagRow::new(
-                "CPU Temp",
+                "Processor Temp",
                 self.cpu_temp_c
                     .map_or_else(|| "—".to_owned(), |t| format!("{t:.1} °C")),
             ),
@@ -836,7 +858,7 @@ impl SystemDiag {
                 self.uptime_secs
                     .map_or_else(|| "—".to_owned(), crate::system::format_uptime),
             ),
-            DiagRow::new("Load Average", self.load_avg.as_deref().unwrap_or("—")),
+            DiagRow::new("System Load", self.load_avg.as_deref().unwrap_or("—")),
         ];
         for svc in &self.services {
             let status = match svc.state {
@@ -845,8 +867,8 @@ impl SystemDiag {
                 ServiceState::Failed => HealthStatus::Error,
             };
             rows.push(DiagRow::with_status(
-                svc.unit.clone(),
-                svc.state.description(),
+                crate::system::service_display_name(&svc.unit),
+                crate::system::friendly_service_state(svc.state),
                 status,
             ));
         }

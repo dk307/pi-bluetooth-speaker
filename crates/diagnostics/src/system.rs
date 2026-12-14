@@ -8,18 +8,45 @@ use speaker_hardware::temp::SocThermal;
 use crate::types::{HealthStatus, ServiceDiagStatus, SystemDiag};
 
 /// Core appliance systemd units monitored by the System & Services diagnostics view.
-pub const CORE_SERVICES: [&str; 10] = [
+pub const CORE_SERVICES: [&str; 9] = [
     "audio-manager.service",
     "screen-manager.service",
     "bt-manager.service",
     "camilladsp.service",
     "mpd.service",
-    "shairport-sync.service",
     "upmpdcli.service",
     "bluetooth.service",
     "bluealsa.service",
     "NetworkManager.service",
 ];
+
+/// Returns a human-readable display name for a systemd service unit.
+#[must_use]
+pub fn service_display_name(unit: &str) -> &str {
+    match unit {
+        "audio-manager.service" => "Audio Manager",
+        "screen-manager.service" => "Screen Manager",
+        "bt-manager.service" => "Bluetooth Manager",
+        "camilladsp.service" => "Audio DSP",
+        "mpd.service" => "Music Player",
+        "upmpdcli.service" => "UPnP / DLNA",
+        "bluetooth.service" => "Bluetooth",
+        "bluealsa.service" => "Bluetooth Audio",
+        "NetworkManager.service" => "Network",
+        other => other,
+    }
+}
+
+/// Returns a clean, non-technical status label for a [`ServiceState`].
+#[must_use]
+pub const fn friendly_service_state(state: ServiceState) -> &'static str {
+    match state {
+        ServiceState::Active => "Running",
+        ServiceState::Inactive => "Stopped",
+        ServiceState::Failed => "Failed",
+        ServiceState::NotFound => "Not Installed",
+    }
+}
 
 /// Parses `/proc/meminfo` text and returns `(used_mib, total_mib)`.
 #[must_use]
