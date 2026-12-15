@@ -1753,5 +1753,16 @@ async fn custom_profile_switch_skips_mute_and_partial_failure_rolls_back() {
         ListeningProfile::Custom
     );
     assert_eq!(f.amp_mock.mock_pm_profile(), PowerModeProfile::Pmp2);
+    // Rollback succeeded so the amp was safely unmuted.
     assert!(!f.amp_mock.mock_serial_muted());
+
+    // If a persistent bus fault occurs before serial mute succeeds, the command
+    // aborts before touching any tuning register and preserves prior state.
+    f.amp_mock.set_fault(Some("persistent bus fault".into()));
+    let err = f
+        .controller
+        .handle_command(AmpCommandKind::SetSoftClip(false))
+        .await;
+    assert!(err.is_err());
+    assert_eq!(f.controller.ctrl_state(), CtrlState::Playing);
 }

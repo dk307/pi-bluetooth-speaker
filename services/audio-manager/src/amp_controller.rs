@@ -231,87 +231,13 @@ impl AmpController {
 
     async fn read_diagnostics_snapshot(&self) -> diagnostics::AmpDiag {
         let volume_percent = self.state.level_percent(&PERCENT_TO_RAW);
-        let muted = self.state.muted;
-        let tuning = self.state.tuning;
-        let i2c_bus = self.device.i2c_bus();
-        let i2c_address: Box<str> = self.device.i2c_address().to_string().into();
-        let profile_label: Box<str> = tuning.profile.label().into();
-        let hw_settings = self.device.read_settings_async().await.ok();
-        let limiter_enabled = hw_settings.map(|s| s.limiter_enabled);
-        let limiter_threshold_dbfs = hw_settings.map(|s| s.limiter_threshold_dbfs);
-        let limiter_slew: Option<Box<str>> = hw_settings.map(|s| {
-            format!(
-                "{} / {}",
-                s.limiter_attack.label(),
-                s.limiter_release.label()
-            )
-            .into()
-        });
-        let soft_clip = hw_settings.map(|s| s.soft_clip);
-        let pmp_display: Option<Box<str>> = hw_settings.map(|s| s.pm_profile.label().into());
-        match self.device.read_status_async().await {
-            Ok(status) => {
-                let live_faults: Vec<Box<str>> = status
-                    .live_errors
-                    .faults()
-                    .into_iter()
-                    .map(|f| f.name().into())
-                    .collect();
-                let latched_faults: Vec<Box<str>> = status
-                    .latched_errors
-                    .faults()
-                    .into_iter()
-                    .map(|f| f.name().into())
-                    .collect();
-                let health = if !live_faults.is_empty() {
-                    diagnostics::HealthStatus::Error
-                } else if !latched_faults.is_empty() {
-                    diagnostics::HealthStatus::Warning
-                } else {
-                    diagnostics::HealthStatus::Healthy
-                };
-                diagnostics::AmpDiag {
-                    health,
-                    volume_percent,
-                    muted,
-                    i2c_bus,
-                    i2c_address,
-                    power_mode: Some(status.pm_mon.label().into()),
-                    pm2_config: Some(status.pm2_config.to_string().into()),
-                    dcu_monitor: Some(status.dcu_monitor.to_string().into()),
-                    live_faults,
-                    latched_faults,
-                    error: None,
-                    listening_profile: Some(profile_label),
-                    volume_cap_db: Some(tuning.volume_cap_db),
-                    power_mode_profile: pmp_display.clone(),
-                    limiter_enabled,
-                    limiter_threshold_dbfs,
-                    limiter_slew: limiter_slew.clone(),
-                    soft_clip,
-                }
-            }
-            Err(e) => diagnostics::AmpDiag {
-                health: diagnostics::HealthStatus::Error,
-                volume_percent,
-                muted,
-                i2c_bus,
-                i2c_address,
-                power_mode: None,
-                pm2_config: None,
-                dcu_monitor: None,
-                live_faults: Vec::new(),
-                latched_faults: Vec::new(),
-                error: Some(e.summary().into()),
-                listening_profile: Some(profile_label),
-                volume_cap_db: Some(tuning.volume_cap_db),
-                power_mode_profile: pmp_display,
-                limiter_enabled,
-                limiter_threshold_dbfs,
-                limiter_slew,
-                soft_clip,
-            },
-        }
+        build_amp_diag(
+            &self.device,
+            volume_percent,
+            self.state.muted,
+            &self.state.tuning,
+        )
+        .await
     }
 
     /// Subscribes to logical user volume percentage updates.
@@ -922,6 +848,7 @@ impl AmpController {
             Ok::<(), crate::error::AmpError>(())
         }
         .await;
+        let mut safe_to_unmute = res.is_ok();
         if res.is_err() {
             let rb = async {
                 Self::write_tuning_regs_raw(&self.device, &prev_tuning).await?;
@@ -931,11 +858,14 @@ impl AmpController {
                 Ok::<(), crate::error::AmpError>(())
             }
             .await;
-            if rb.is_err() {
+            if rb.is_ok() {
+                safe_to_unmute = true;
+            } else {
                 self.regs_initialized = false;
+                self.ctrl = CtrlState::Faulted;
             }
         }
-        if was_unmuted {
+        if was_unmuted && safe_to_unmute {
             tokio::time::sleep(Duration::from_millis(100)).await;
             if let Err(unmute_err) = self.backend.set_serial_mute(false).await {
                 return res.and(Err(unmute_err));
@@ -946,8 +876,8 @@ impl AmpController {
     }
 
     /// Executes a register-write closure inside the muted switch sequence when
-    /// live, updating `self.hardware_muted` transactionally after each mute write
-    /// and always waiting the 100 ms settle delay before unmuting.
+    /// live, keeping the amp muted and flagging `CtrlState::Faulted` if the
+    /// hardware write fails.
     async fn with_muted_switch<F>(&mut self, op: F) -> AmpResult<()>
     where
         F: FnOnce(
@@ -966,14 +896,17 @@ impl AmpController {
             self.hardware_muted = true;
         }
         let res = op(&self.device).await.map_err(crate::error::AmpError::from);
+        if res.is_err() {
+            self.regs_initialized = false;
+            self.ctrl = CtrlState::Faulted;
+            return res;
+        }
         if was_unmuted {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            if let Err(unmute_err) = self.backend.set_serial_mute(false).await {
-                return res.and(Err(unmute_err));
-            }
+            self.backend.set_serial_mute(false).await?;
             self.hardware_muted = false;
         }
-        res
+        Ok(())
     }
 
     /// Ramps hardware level down in `1 dB` steps over ~150 ms to avoid pops
@@ -1313,5 +1246,100 @@ impl std::fmt::Debug for AmpController {
             .field("thermal_offset_raw", &self.thermal_offset_raw)
             .field("regs_initialized", &self.regs_initialized)
             .finish_non_exhaustive()
+    }
+}
+
+/// Canonical [`diagnostics::AmpDiag`] builder shared by `AmpController` and
+/// `AudioManagerInterface::get_diagnostics`. Surfaces both `read_status_async()`
+/// and `read_settings_async()` errors instead of masking failed I2C reads as `Healthy`.
+pub(crate) async fn build_amp_diag(
+    dev: &speaker_hardware::AmpDevice,
+    volume_percent: u8,
+    muted: bool,
+    tuning: &AmpTuning,
+) -> diagnostics::AmpDiag {
+    let i2c_bus = dev.i2c_bus();
+    let i2c_address: Box<str> = dev.i2c_address().to_string().into();
+    let profile_label: Box<str> = tuning.profile.label().into();
+
+    let (hw_settings, settings_err) = match dev.read_settings_async().await {
+        Ok(s) => (Some(s), None),
+        Err(e) => (None, Some(e.summary().into())),
+    };
+    let limiter_enabled = hw_settings.map(|s| s.limiter_enabled);
+    let limiter_threshold_dbfs = hw_settings.map(|s| s.limiter_threshold_dbfs);
+    let limiter_slew: Option<Box<str>> = hw_settings.map(|s| {
+        format!(
+            "{} / {}",
+            s.limiter_attack.label(),
+            s.limiter_release.label()
+        )
+        .into()
+    });
+    let soft_clip = hw_settings.map(|s| s.soft_clip);
+    let pmp_display: Option<Box<str>> = hw_settings.map(|s| s.pm_profile.label().into());
+
+    match dev.read_status_async().await {
+        Ok(status) => {
+            let live_faults: Vec<Box<str>> = status
+                .live_errors
+                .faults()
+                .into_iter()
+                .map(|f| f.name().into())
+                .collect();
+            let latched_faults: Vec<Box<str>> = status
+                .latched_errors
+                .faults()
+                .into_iter()
+                .map(|f| f.name().into())
+                .collect();
+            let health = if settings_err.is_some() || !live_faults.is_empty() {
+                diagnostics::HealthStatus::Error
+            } else if !latched_faults.is_empty() {
+                diagnostics::HealthStatus::Warning
+            } else {
+                diagnostics::HealthStatus::Healthy
+            };
+            diagnostics::AmpDiag {
+                health,
+                volume_percent,
+                muted,
+                i2c_bus,
+                i2c_address,
+                power_mode: Some(status.pm_mon.label().into()),
+                pm2_config: Some(status.pm2_config.to_string().into()),
+                dcu_monitor: Some(status.dcu_monitor.to_string().into()),
+                live_faults,
+                latched_faults,
+                error: settings_err,
+                listening_profile: Some(profile_label),
+                volume_cap_db: Some(tuning.volume_cap_db),
+                power_mode_profile: pmp_display,
+                limiter_enabled,
+                limiter_threshold_dbfs,
+                limiter_slew,
+                soft_clip,
+            }
+        }
+        Err(e) => diagnostics::AmpDiag {
+            health: diagnostics::HealthStatus::Error,
+            volume_percent,
+            muted,
+            i2c_bus,
+            i2c_address,
+            power_mode: None,
+            pm2_config: None,
+            dcu_monitor: None,
+            live_faults: Vec::new(),
+            latched_faults: Vec::new(),
+            error: Some(e.summary().into()),
+            listening_profile: Some(profile_label),
+            volume_cap_db: Some(tuning.volume_cap_db),
+            power_mode_profile: pmp_display,
+            limiter_enabled,
+            limiter_threshold_dbfs,
+            limiter_slew,
+            soft_clip,
+        },
     }
 }

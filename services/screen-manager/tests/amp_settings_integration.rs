@@ -299,6 +299,19 @@ async fn mock_backend_applies_and_fetches_snapshot() {
         ))
         .await
         .unwrap();
+    // Tuning overrides are rejected while a named preset is active.
+    backend
+        .apply_command(AmpSettingCommand::SetPowerModeProfile(
+            AmpPowerModeProfile::Pmp4,
+        ))
+        .await
+        .unwrap_err();
+    backend
+        .apply_command(AmpSettingCommand::SetListeningProfile(
+            AmpListeningProfile::Custom,
+        ))
+        .await
+        .unwrap();
     backend
         .apply_command(AmpSettingCommand::SetPowerModeProfile(
             AmpPowerModeProfile::Pmp4,

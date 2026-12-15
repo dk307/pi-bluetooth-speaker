@@ -759,26 +759,49 @@ impl AmpSettingsBackend for MockAmpSettingsBackend {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if s.listening_profile != AmpListeningProfile::Custom
+                && matches!(
+                    cmd,
+                    AmpSettingCommand::SetPowerModeProfile(_)
+                        | AmpSettingCommand::SetLimiterThreshold(_)
+                        | AmpSettingCommand::SetLimiterSlew(_, _)
+                        | AmpSettingCommand::SetSoftClip(_)
+                )
+            {
+                return Err("tuning is read-only unless listening profile is 'custom'".into());
+            }
             match cmd {
                 AmpSettingCommand::SetListeningProfile(p) => *s = s.with_profile(p),
-                AmpSettingCommand::SetVolumeCapDb(db) => s.volume_cap_db = db,
+                AmpSettingCommand::SetVolumeCapDb(db) => {
+                    if !(MIN_VOLUME_CAP_DB..=MAX_VOLUME_CAP_DB).contains(&db) {
+                        return Err(format!("volume_cap_db {db} out of range"));
+                    }
+                    s.volume_cap_db = db;
+                }
                 AmpSettingCommand::SetAutoSwitchPolicy(pol) => s.auto_switch_policy = pol,
                 AmpSettingCommand::SetPowerModeProfile(pm) => {
+                    if !matches!(
+                        pm,
+                        AmpPowerModeProfile::Pmp0
+                            | AmpPowerModeProfile::Pmp2
+                            | AmpPowerModeProfile::Pmp4
+                    ) {
+                        return Err("invalid power mode profile".into());
+                    }
                     s.pm_profile = pm;
-                    s.listening_profile = AmpListeningProfile::Custom;
                 }
                 AmpSettingCommand::SetLimiterThreshold(dbfs) => {
+                    if !(MIN_LIMITER_THRESHOLD_DBFS..=MAX_LIMITER_THRESHOLD_DBFS).contains(&dbfs) {
+                        return Err(format!("limiter_threshold_dbfs {dbfs} out of range"));
+                    }
                     s.limiter_threshold_dbfs = dbfs;
-                    s.listening_profile = AmpListeningProfile::Custom;
                 }
                 AmpSettingCommand::SetLimiterSlew(a, r) => {
                     s.limiter_attack = a;
                     s.limiter_release = r;
-                    s.listening_profile = AmpListeningProfile::Custom;
                 }
                 AmpSettingCommand::SetSoftClip(en) => {
                     s.soft_clip = en;
-                    s.listening_profile = AmpListeningProfile::Custom;
                 }
                 AmpSettingCommand::ResetDefaults => *s = AmpSettingsSnapshot::default(),
             }
