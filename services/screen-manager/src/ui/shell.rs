@@ -342,6 +342,15 @@ pub struct AppShell {
     cover_art_settings: Arc<Mutex<crate::config::CoverArtSettings>>,
     visualizer_settings: Arc<Mutex<crate::config::VisualizerSettings>>,
     cover_art_live_config: Rc<RefCell<Option<speaker_cover_art::SharedCoverArtConfig>>>,
+    amp_snapshot: Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
+    amp_settings_backend: Rc<RefCell<Arc<dyn crate::amp_settings::AmpSettingsBackend>>>,
+    amp_worker_tx: Rc<RefCell<Option<tokio::sync::mpsc::UnboundedSender<AmpWorkerRequest>>>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum AmpWorkerRequest {
+    Fetch,
+    Apply(crate::amp_settings::AmpSettingCommand),
 }
 
 impl Debug for AppShell {
@@ -461,6 +470,13 @@ impl AppShell {
             cover_art_settings: Arc::new(Mutex::new(crate::config::CoverArtSettings::default())),
             visualizer_settings: Arc::new(Mutex::new(crate::config::VisualizerSettings::default())),
             cover_art_live_config: Rc::new(RefCell::new(None)),
+            amp_snapshot: Arc::new(Mutex::new(
+                crate::amp_settings::AmpSettingsSnapshot::default(),
+            )),
+            amp_settings_backend: Rc::new(RefCell::new(Arc::new(
+                crate::amp_settings::LiveAmpSettingsBackend,
+            ))),
+            amp_worker_tx: Rc::new(RefCell::new(None)),
         };
 
         // One-shot seed, not runtime config: the blur pipeline crops at
@@ -609,8 +625,45 @@ impl AppShell {
         window.set_viz_nebula_ring_settings(ModelRc::from(Rc::clone(&models.viz_nebula_ring)));
         window.set_viz_circular_bars_settings(ModelRc::from(Rc::clone(&models.viz_circular_bars)));
         window.set_viz_spectrum_bars_settings(ModelRc::from(Rc::clone(&models.viz_spectrum_bars)));
+        Self::apply_amp_rows_to_window(
+            window,
+            &crate::amp_settings::AmpSettingsSnapshot::default(),
+        );
         window.set_advanced_settings(ModelRc::from(Rc::clone(&models.advanced)));
         models
+    }
+
+    fn build_amp_rows(rows: &[crate::amp_settings::AmpSettingRow]) -> Vec<SettingRowItem> {
+        rows.iter()
+            .map(|r| SettingRowItem {
+                id: r.id.key().into(),
+                label: r.label.into(),
+                is_advanced: r.is_advanced,
+                kind: match r.kind {
+                    crate::amp_settings::AmpControlKind::Stepper => SettingControlKind::Stepper,
+                    crate::amp_settings::AmpControlKind::TwoOption => SettingControlKind::TwoOption,
+                    crate::amp_settings::AmpControlKind::Selector => SettingControlKind::Selector,
+                },
+                value_text: r.value_text.as_str().into(),
+                can_decrease: r.can_decrease,
+                can_increase: r.can_increase,
+                left_label: r.left_label.into(),
+                right_label: r.right_label.into(),
+                right_selected: r.right_selected,
+            })
+            .collect()
+    }
+
+    fn apply_amp_rows_to_window(
+        window: &MainWindow,
+        snapshot: &crate::amp_settings::AmpSettingsSnapshot,
+    ) {
+        window.set_amp_basic_settings(ModelRc::from(Rc::new(VecModel::from(
+            Self::build_amp_rows(&crate::amp_settings::amp_basic_rows(snapshot)),
+        ))));
+        window.set_amp_advanced_settings(ModelRc::from(Rc::new(VecModel::from(
+            Self::build_amp_rows(&crate::amp_settings::amp_advanced_rows(snapshot)),
+        ))));
     }
 
     fn build_setting_rows(config: &CoreConfig, tier: SettingTier) -> Vec<SettingRowItem> {
@@ -2677,7 +2730,32 @@ impl AppShell {
         let cover_live_ref = Rc::clone(&self.cover_art_live_config);
         let viz_settings_ref = Arc::clone(&self.visualizer_settings);
         let viz_ctrl_ref = Rc::clone(&self.visualizer_ctrl);
+        let amp_snap_ref = Arc::clone(&self.amp_snapshot);
+        let amp_backend_ref = Rc::clone(&self.amp_settings_backend);
+        let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
         self.window.on_setting_step(move |id, dir| {
+            if let Some(amp_id) = crate::amp_settings::AmpSettingId::from_key(id.as_str()) {
+                let cmd = {
+                    let mut snap = amp_snap_ref
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let cmd = crate::amp_settings::apply_amp_step(&mut snap, amp_id, dir);
+                    if let Some(w) = win.upgrade() {
+                        Self::apply_amp_rows_to_window(&w, &snap);
+                    }
+                    cmd
+                };
+                if let Some(cmd) = cmd {
+                    Self::send_amp_worker_request(
+                        &amp_worker_ref,
+                        &amp_backend_ref.borrow(),
+                        &amp_snap_ref,
+                        &win,
+                        AmpWorkerRequest::Apply(cmd),
+                    );
+                }
+                return;
+            }
             let Some(setting_id) = SettingId::from_key(id.as_str()) else {
                 tracing::warn!(setting_id = %id, "ignoring unknown setting_step id");
                 return;
@@ -2719,6 +2797,127 @@ impl AppShell {
 
         self.setup_setting_toggle_callback();
         self.setup_visualizer_reset_callback();
+        self.setup_amplifier_callbacks();
+    }
+
+    /// Sends a request to the single FIFO amplifier settings D-Bus worker
+    /// (lazily spawned on first use), guaranteeing strict command ordering and
+    /// automatic UI reconciliation if a D-Bus command fails.
+    fn send_amp_worker_request(
+        worker_tx: &Rc<RefCell<Option<tokio::sync::mpsc::UnboundedSender<AmpWorkerRequest>>>>,
+        backend: &Arc<dyn crate::amp_settings::AmpSettingsBackend>,
+        snap_ref: &Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
+        win: &slint::Weak<MainWindow>,
+        req: AmpWorkerRequest,
+    ) {
+        let mut slot = worker_tx.borrow_mut();
+        let needs_spawn = slot
+            .as_ref()
+            .is_none_or(tokio::sync::mpsc::UnboundedSender::is_closed);
+        if needs_spawn {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AmpWorkerRequest>();
+            let backend = Arc::clone(backend);
+            let snap_ref = Arc::clone(snap_ref);
+            let win = win.clone();
+            let fut = async move {
+                while let Some(item) = rx.recv().await {
+                    let should_fetch = match item {
+                        AmpWorkerRequest::Fetch => true,
+                        AmpWorkerRequest::Apply(cmd) => {
+                            if let Err(e) = backend.apply_command(cmd).await {
+                                tracing::warn!(
+                                    error = %e,
+                                    ?cmd,
+                                    "Failed to apply amplifier setting over D-Bus; reconciling"
+                                );
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    };
+                    if should_fetch {
+                        match backend.fetch_snapshot().await {
+                            Ok(fetched) => {
+                                let snap_clone = Arc::clone(&snap_ref);
+                                let win_clone = win.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    *snap_clone
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                        fetched;
+                                    if let Some(w) = win_clone.upgrade() {
+                                        Self::apply_amp_rows_to_window(&w, &fetched);
+                                    }
+                                });
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    error = %e,
+                                    "Failed to fetch amplifier settings over D-Bus"
+                                );
+                            }
+                        }
+                    }
+                }
+            };
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(fut);
+            } else {
+                std::thread::spawn(move || {
+                    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        rt.block_on(fut);
+                    }
+                });
+            }
+            *slot = Some(tx);
+        }
+        if let Some(tx) = slot.as_ref() {
+            let _ = tx.send(req);
+        }
+    }
+
+    fn setup_amplifier_callbacks(&self) {
+        let win = self.window.as_weak();
+        let amp_snap_ref = Arc::clone(&self.amp_snapshot);
+        let amp_backend_ref = Rc::clone(&self.amp_settings_backend);
+        let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
+        self.window.on_amplifier_clicked(move || {
+            Self::send_amp_worker_request(
+                &amp_worker_ref,
+                &amp_backend_ref.borrow(),
+                &amp_snap_ref,
+                &win,
+                AmpWorkerRequest::Fetch,
+            );
+        });
+
+        let win_reset = self.window.as_weak();
+        let amp_snap_ref = Arc::clone(&self.amp_snapshot);
+        let amp_backend_ref = Rc::clone(&self.amp_settings_backend);
+        let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
+        self.window.on_reset_amp_settings(move || {
+            let cmd = {
+                let mut snap = amp_snap_ref
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let cmd = crate::amp_settings::reset_amp_snapshot(&mut snap);
+                if let Some(w) = win_reset.upgrade() {
+                    Self::apply_amp_rows_to_window(&w, &snap);
+                }
+                cmd
+            };
+            Self::send_amp_worker_request(
+                &amp_worker_ref,
+                &amp_backend_ref.borrow(),
+                &amp_snap_ref,
+                &win_reset,
+                AmpWorkerRequest::Apply(cmd),
+            );
+        });
     }
 
     fn setup_setting_toggle_callback(&self) {
@@ -2731,7 +2930,33 @@ impl AppShell {
         let cover_live_ref = Rc::clone(&self.cover_art_live_config);
         let viz_settings_ref = Arc::clone(&self.visualizer_settings);
         let viz_ctrl_ref = Rc::clone(&self.visualizer_ctrl);
+        let amp_snap_ref = Arc::clone(&self.amp_snapshot);
+        let amp_backend_ref = Rc::clone(&self.amp_settings_backend);
+        let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
         self.window.on_setting_toggle(move |id, right_selected| {
+            if let Some(amp_id) = crate::amp_settings::AmpSettingId::from_key(id.as_str()) {
+                let cmd = {
+                    let mut snap = amp_snap_ref
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let cmd =
+                        crate::amp_settings::apply_amp_toggle(&mut snap, amp_id, right_selected);
+                    if let Some(w) = win.upgrade() {
+                        Self::apply_amp_rows_to_window(&w, &snap);
+                    }
+                    cmd
+                };
+                if let Some(cmd) = cmd {
+                    Self::send_amp_worker_request(
+                        &amp_worker_ref,
+                        &amp_backend_ref.borrow(),
+                        &amp_snap_ref,
+                        &win,
+                        AmpWorkerRequest::Apply(cmd),
+                    );
+                }
+                return;
+            }
             let Some(setting_id) = SettingId::from_key(id.as_str()) else {
                 tracing::warn!(setting_id = %id, "ignoring unknown setting_toggle id");
                 return;

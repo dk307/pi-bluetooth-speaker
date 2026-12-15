@@ -414,6 +414,8 @@ export component SettingsView inherits VerticalLayout {
     in-out property <bool> show_cover_art: false;
     in-out property <bool> show_cover_art_providers: false;
     in-out property <bool> show_cover_art_advanced: false;
+    in-out property <bool> show_amplifier: false;
+    in-out property <bool> show_amplifier_advanced: false;
     in-out property <bool> show_visualizer: false;
     // -1 = main Music Visualizer screen, 0..=4 = per-visualizer settings sub-screens
     in-out property <int> active_visualizer_subscreen: -1;
@@ -428,6 +430,8 @@ export component SettingsView inherits VerticalLayout {
     in property <[SettingRowItem]> cover_art_settings;
     in property <[SettingRowItem]> cover_art_provider_settings;
     in property <[SettingRowItem]> cover_art_advanced_settings;
+    in property <[SettingRowItem]> amp_basic_settings;
+    in property <[SettingRowItem]> amp_advanced_settings;
     in property <[SettingRowItem]> visualizer_settings;
     in property <[SettingRowItem]> viz_liquid_halo_settings;
     in property <[SettingRowItem]> viz_nebula_ring_settings;
@@ -439,19 +443,21 @@ export component SettingsView inherits VerticalLayout {
     callback network_clicked();
     callback cd_clicked();
     callback diagnostics_clicked();
+    callback amplifier_clicked();
     callback select_theme(int);
     callback cycle_theme();
     callback font_scale_changed(float);
     callback setting_step(string, int);
     callback setting_toggle(string, bool);
     callback reset_visualizer_settings(int);
+    callback reset_amp_settings();
     callback save_device_name(string);
 
     padding: root.show_widget_preview ? 0px : MaterialStyleMetrics.padding_12;
     spacing: MaterialStyleMetrics.spacing_6;
 
     // View 1: Android-style icon button grid (2 rows so tiles fit 800x420 at all TouchScales)
-    if !root.show_general && !root.show_themes && !root.show_cover_art && !root.show_visualizer : VerticalLayout {
+    if !root.show_general && !root.show_themes && !root.show_cover_art && !root.show_visualizer && !root.show_amplifier : VerticalLayout {
         vertical-stretch: 1;
         alignment: center;
         spacing: MaterialStyleMetrics.spacing_16;
@@ -510,6 +516,15 @@ export component SettingsView inherits VerticalLayout {
                 icon: @image-url("../../../assets/icons/disk.svg");
                 label: "CD Player";
                 clicked => { root.cd_clicked(); }
+            }
+
+            SettingsIconButton {
+                icon: @image-url("../../../assets/icons/amplifier.svg");
+                label: "Amplifier";
+                clicked => {
+                    root.show_amplifier = true;
+                    root.amplifier_clicked();
+                }
             }
 
             SettingsIconButton {
@@ -745,6 +760,50 @@ export component SettingsView inherits VerticalLayout {
         setting_toggle(id, right) => { root.setting_toggle(id, right); }
     }
 
+    // View 2h: Amplifier Basic Settings + entry point for Advanced sub-screen.
+    if root.show_amplifier && !root.show_amplifier_advanced && !root.show_themes && !root.show_cover_art && !root.show_visualizer : SettingSubScreen {
+        rows: root.amp_basic_settings;
+        setting_step(id, dir) => { root.setting_step(id, dir); }
+        setting_toggle(id, right) => { root.setting_toggle(id, right); }
+
+        Rectangle {
+            height: 1px;
+            background: MaterialPalette.outline_variant;
+        }
+
+        ExpressiveListRow {
+            title: "Advanced";
+            show_leading: false;
+            clicked => { root.show_amplifier_advanced = true; }
+
+            Image {
+                source: @image-url("material/ui/icons/chevron_forward.svg");
+                colorize: MaterialPalette.on_surface_variant;
+                width: MaterialStyleMetrics.icon_size_24;
+                height: self.width;
+                image-fit: contain;
+            }
+        }
+    }
+
+    // View 2i: Amplifier Advanced Settings + Reset to Defaults.
+    if root.show_amplifier && root.show_amplifier_advanced && !root.show_themes && !root.show_cover_art && !root.show_visualizer : SettingSubScreen {
+        rows: root.amp_advanced_settings;
+        setting_step(id, dir) => { root.setting_step(id, dir); }
+        setting_toggle(id, right) => { root.setting_toggle(id, right); }
+
+        Rectangle {
+            height: 1px;
+            background: MaterialPalette.outline_variant;
+        }
+
+        ExpressiveListRow {
+            title: "Reset to Defaults";
+            show_leading: false;
+            clicked => { root.reset_amp_settings(); }
+        }
+    }
+
     // View 2b: Dedicated scrollable Advanced Settings sub-screen (catalog rows where tier == Advanced).
     if root.show_themes && root.show_advanced && !root.show_widget_preview : advanced_scroll := ScrollView {
         vertical-stretch: 1;
@@ -771,7 +830,7 @@ export component SettingsView inherits VerticalLayout {
     }
 
     // View 2g: Dedicated General Setup sub-screen (top-aligned above VirtualKeyboardSheet)
-    if root.show_general && !root.show_themes && !root.show_cover_art && !root.show_visualizer : VerticalLayout {
+    if root.show_general && !root.show_themes && !root.show_cover_art && !root.show_visualizer && !root.show_amplifier : VerticalLayout {
         vertical-stretch: 1;
         alignment: start;
         spacing: ListRowMetrics.row_gap;

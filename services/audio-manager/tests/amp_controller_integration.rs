@@ -63,7 +63,12 @@ async fn boot_init_wakes_configures_and_reconciles() {
         f.amp_mock.mock_limiter_enabled(),
         "Limiter must be enabled at boot"
     );
-    assert_eq!(f.amp_mock.mock_limiter_thresholds(), -15);
+    assert_eq!(f.amp_mock.mock_limiter_thresholds(), -4);
+    assert!(f.amp_mock.mock_soft_clip_enabled());
+    assert_eq!(
+        f.amp_mock.mock_pm_profile(),
+        speaker_hardware::PowerModeProfile::Pmp2
+    );
     // Kernel-parity power-up ran (booster + enable + settles).
     assert_eq!(f.gpio_mock.power_up_calls(), 1);
     assert!(f.gpio_mock.booster_on());
@@ -1563,4 +1568,98 @@ async fn subscribe_level_notifies_on_change_and_deduplicates_same_percent() {
         .unwrap();
     assert!(level_rx.has_changed().unwrap());
     assert_eq!(*level_rx.borrow_and_update(), 62);
+}
+
+#[tokio::test]
+async fn listening_profiles_custom_override_volume_cap_and_reset() {
+    use audio_manager::{AmpTuning, ListeningProfile};
+    use speaker_hardware::{LimiterSlew, PowerModeProfile};
+
+    let mut f = fixture();
+    f.controller
+        .boot_init(AmpState::new(144, false).unwrap())
+        .await
+        .unwrap();
+    // Start stream so controller is Playing (exercises muted switch + ramp).
+    f.controller
+        .handle_command(AmpCommandKind::StreamStarting)
+        .await
+        .unwrap();
+    assert_eq!(f.controller.ctrl_state(), CtrlState::Playing);
+
+    // Switch to LateNight: PMP0, -18 dBFS, soft-clip Off.
+    f.controller
+        .handle_command(AmpCommandKind::SetListeningProfile(
+            ListeningProfile::LateNight,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.controller.state().tuning.profile,
+        ListeningProfile::LateNight
+    );
+    assert_eq!(f.amp_mock.mock_pm_profile(), PowerModeProfile::Pmp0);
+    assert_eq!(f.amp_mock.mock_limiter_thresholds(), -18);
+    assert!(!f.amp_mock.mock_soft_clip_enabled());
+
+    // Advanced override switches profile -> Custom.
+    f.controller
+        .handle_command(AmpCommandKind::SetPowerModeProfile(PowerModeProfile::Pmp4))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.controller.state().tuning.profile,
+        ListeningProfile::Custom
+    );
+    assert_eq!(f.amp_mock.mock_pm_profile(), PowerModeProfile::Pmp4);
+
+    // Invalid PM profile and out-of-range threshold are rejected without mutating state.
+    assert!(
+        f.controller
+            .handle_command(AmpCommandKind::SetPowerModeProfile(PowerModeProfile::Pmp1))
+            .await
+            .is_err()
+    );
+    assert!(
+        f.controller
+            .handle_command(AmpCommandKind::SetLimiterThreshold(-1))
+            .await
+            .is_err()
+    );
+
+    // Lowering Volume Cap below live level (144) ramps down smoothly and persists.
+    f.controller
+        .handle_command(AmpCommandKind::SetVolumeCapDb(-6))
+        .await
+        .unwrap();
+    assert_eq!(f.controller.state().tuning.volume_cap_db, -6);
+    assert_eq!(f.amp_mock.mock_master_volume_raw(), 138);
+    // Profile remains Custom (Volume Cap is global).
+    assert_eq!(
+        f.controller.state().tuning.profile,
+        ListeningProfile::Custom
+    );
+
+    // Slew + soft-clip overrides.
+    f.controller
+        .handle_command(AmpCommandKind::SetLimiterSlew(
+            LimiterSlew::Fast,
+            LimiterSlew::Slow,
+        ))
+        .await
+        .unwrap();
+    f.controller
+        .handle_command(AmpCommandKind::SetSoftClip(true))
+        .await
+        .unwrap();
+    assert!(f.amp_mock.mock_soft_clip_enabled());
+
+    // Reset restores Everyday + 0 dB cap and restores live level to 144.
+    f.controller
+        .handle_command(AmpCommandKind::ResetAmpDefaults)
+        .await
+        .unwrap();
+    assert_eq!(f.controller.state().tuning, AmpTuning::default());
+    assert_eq!(f.amp_mock.mock_master_volume_raw(), 144);
+    assert_eq!(f.amp_mock.mock_limiter_thresholds(), -4);
 }

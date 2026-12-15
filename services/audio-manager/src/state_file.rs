@@ -80,6 +80,7 @@ impl StateFile {
     /// Returns [`AmpError`] on I/O or JSON deserialization failure.
     pub fn load(&self) -> AmpResult<AmpState> {
         let state: AmpState = load_json_or_default(&self.path)?;
+        state.tuning.validate().map_err(AmpError::internal)?;
         debug!(path = %self.path.display(), ?state, "Loaded amp state");
         Ok(state)
     }

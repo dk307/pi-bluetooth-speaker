@@ -250,6 +250,7 @@ impl AmpBackend for RealAmpBackend {
             Ok(AmpState {
                 level_raw: raw,
                 muted: serial_muted,
+                ..AmpState::default()
             })
         })
         .await
@@ -578,6 +579,7 @@ impl AmpBackend for I2cAmpBackend {
             .map(|settings| AmpState {
                 level_raw: settings.master_volume_raw,
                 muted: settings.serial_muted,
+                ..AmpState::default()
             })
     }
 

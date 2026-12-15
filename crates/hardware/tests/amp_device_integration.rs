@@ -1301,3 +1301,43 @@ fn shared_register_0x36_writers_preserve_each_others_bits() {
     );
     assert!(!amp.read_settings().unwrap().serial_muted);
 }
+
+#[test]
+fn write_soft_clip_rmw_preserves_other_bits_on_hardware_device() {
+    use speaker_hardware::amp::{REG_SOFT_CLIP, SOFT_CLIP_ENABLE_MASK};
+
+    let bus = eh_mock_bus::MockBus::new().with_register(REG_SOFT_CLIP, 0x05);
+    let mut dev = speaker_hardware::amp_test_helpers::HardwareDevice::new(
+        bus.clone(),
+        speaker_hardware::amp::AmpI2cAddress::default(),
+    );
+
+    dev.write_soft_clip(true).unwrap();
+    assert_eq!(
+        bus.get_register(REG_SOFT_CLIP),
+        Some(0x05 | SOFT_CLIP_ENABLE_MASK)
+    );
+
+    dev.write_soft_clip(false).unwrap();
+    assert_eq!(bus.get_register(REG_SOFT_CLIP), Some(0x05));
+}
+
+#[tokio::test]
+async fn write_soft_clip_async_and_limiter_slew_parse() {
+    let (amp, mock) = AmpDevice::new_mocked();
+    assert!(!mock.mock_soft_clip_enabled());
+
+    amp.write_soft_clip_async(true).await.unwrap();
+    assert!(mock.mock_soft_clip_enabled());
+
+    amp.write_soft_clip_async(false).await.unwrap();
+    assert!(!mock.mock_soft_clip_enabled());
+
+    mock.set_fault(Some(Box::from("i2c bus error")));
+    amp.write_soft_clip_async(true).await.unwrap_err();
+
+    assert_eq!(LimiterSlew::parse("Slow").unwrap(), LimiterSlew::Slow);
+    assert_eq!(LimiterSlew::parse("normal").unwrap(), LimiterSlew::Normal);
+    assert_eq!(LimiterSlew::parse(" FAST ").unwrap(), LimiterSlew::Fast);
+    LimiterSlew::parse("turbo").unwrap_err();
+}

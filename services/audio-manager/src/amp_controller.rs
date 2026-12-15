@@ -30,11 +30,11 @@ use anyhow::Context;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
-use speaker_hardware::{AmpFault, I2sFormat, LimiterSlew};
+use speaker_hardware::{AmpFault, I2sFormat, LimiterSlew, PowerModeCtrl, PowerModeProfile};
 
 use crate::amp_backend::AmpBackend;
 use crate::amp_gpio::AmpGpio;
-use crate::amp_state::AmpState;
+use crate::amp_state::{AmpState, AmpTuning, ListeningProfile};
 use crate::error::AmpResult;
 use crate::state_file::StateFile;
 use speaker_hardware::amp::PERCENT_TO_RAW;
@@ -83,6 +83,20 @@ pub enum AmpCommandKind {
     StreamStopping,
     /// Clear latched historical amplifier faults via `REG_EH_CLEAR`.
     ClearFaults,
+    /// Apply a named listening profile preset (or switch to `Custom`).
+    SetListeningProfile(ListeningProfile),
+    /// Update the global master volume cap (`-24..=0 dB`).
+    SetVolumeCapDb(i8),
+    /// Update `PM_PROFILE` (`Pmp0`, `Pmp2`, `Pmp4`) -> switches profile to `Custom`.
+    SetPowerModeProfile(PowerModeProfile),
+    /// Update limiter threshold (`-24..=-2 dBFS`) -> switches profile to `Custom`.
+    SetLimiterThreshold(i16),
+    /// Update limiter attack/release slew -> switches profile to `Custom`.
+    SetLimiterSlew(LimiterSlew, LimiterSlew),
+    /// Update soft-clipping (`0x0A` bit 7) -> switches profile to `Custom`.
+    SetSoftClip(bool),
+    /// Reset profile and all amp tuning settings to factory defaults (`Everyday`, `0 dB` cap).
+    ResetAmpDefaults,
 }
 
 /// Command envelope with an optional reply channel for synchronous D-Bus
@@ -308,6 +322,10 @@ impl AmpController {
     /// # Errors
     /// Returns [`AmpError`] on any bus/GPIO fault.
     pub async fn boot_init(&mut self, persisted: AmpState) -> AmpResult<()> {
+        persisted
+            .tuning
+            .validate()
+            .map_err(crate::error::AmpError::internal)?;
         info!(
             level = persisted.level_raw,
             muted = persisted.muted,
@@ -324,9 +342,8 @@ impl AmpController {
         //    touch any other register before the audio path is off.
         self.backend.set_serial_mute(true).await?;
         self.gpio.set_hardware_mute(true)?;
-        // 3. Register init replicating ma120x0p probe(): standard I2S,
-        //    VLP enabled, limiter enabled with -15 dBFS thresholds.
-        self.reinit_registers().await?;
+        // 3. Register init replicating ma120x0p probe() + persisted tuning.
+        self.reinit_registers_with(&persisted.tuning).await?;
         // 4. Reconcile: log the hardware snapshot for diagnostics, then
         //    ALWAYS write the hardware state. Treating a failed read as
         //    "defaults" would skip the write and leave reset defaults
@@ -346,7 +363,8 @@ impl AmpController {
         // clock is running. Only the first PLL handshake releases it.
         // (Writing `persisted` directly would clear 0x36 bit 7 and leave
         // the DSP unmuted without a locked PLL until the first stream.)
-        let boot_hw = AmpState::new(persisted.level_raw, true)?;
+        let capped_boot_raw = persisted.level_raw.min(persisted.tuning.max_raw_for_cap());
+        let boot_hw = AmpState::new(capped_boot_raw, true)?;
         self.backend.write_state(&boot_hw).await?;
         // 5. GPIO /MUTE stays LOW (hardware muted) until the first PLL
         //    handshake releases it; the serial mute mirrors the boot mute,
@@ -387,10 +405,10 @@ impl AmpController {
                 let new_state = self.state.with_percent(clamped, &PERCENT_TO_RAW);
                 let raw_changed = new_state.level_raw != self.state.level_raw;
                 if raw_changed || !self.regs_initialized {
-                    // Hardware receives the thermally effective level and the
-                    // ACTUAL hardware mute (transient mutes are separate from
-                    // the persisted user intent).
-                    let effective = new_state.level_raw.saturating_sub(self.thermal_offset_raw);
+                    // Hardware receives the capped, thermally effective level
+                    // and the ACTUAL hardware mute (transient mutes are
+                    // separate from the persisted user intent).
+                    let effective = self.effective_raw_for(new_state.level_raw, &new_state.tuning);
                     let hw_state = AmpState::new(effective, self.hardware_muted)?;
                     self.backend.write_state(&hw_state).await?;
                 }
@@ -474,6 +492,100 @@ impl AmpController {
             AmpCommandKind::ClearFaults => {
                 self.device.clear_latched_errors_async().await?;
                 info!("ClearFaults applied");
+            }
+            AmpCommandKind::SetListeningProfile(profile) => {
+                let new_tuning = self.state.tuning.with_profile(profile);
+                self.apply_tuning_registers(&new_tuning).await?;
+                self.commit_tuning(new_tuning).await;
+                info!(?profile, "SetListeningProfile applied");
+            }
+            AmpCommandKind::SetVolumeCapDb(db) => {
+                let new_tuning = self
+                    .state
+                    .tuning
+                    .with_volume_cap_db(db)
+                    .map_err(crate::error::AmpError::internal)?;
+                let old_effective = self.effective_raw();
+                let new_effective = self.effective_raw_for(self.state.level_raw, &new_tuning);
+                if new_effective != old_effective {
+                    if !self.hardware_muted && new_effective < old_effective {
+                        self.ramp_hw_level_down(old_effective, new_effective)
+                            .await?;
+                    } else {
+                        self.write_hw_level(new_effective).await?;
+                    }
+                }
+                self.commit_tuning(new_tuning).await;
+                info!(volume_cap_db = db, "SetVolumeCapDb applied");
+            }
+            AmpCommandKind::SetPowerModeProfile(pm) => {
+                let new_tuning = self
+                    .state
+                    .tuning
+                    .with_pm_profile(pm)
+                    .map_err(crate::error::AmpError::internal)?;
+                self.with_muted_switch(|dev| Box::pin(dev.write_power_mode_profile_async(pm)))
+                    .await?;
+                self.commit_tuning(new_tuning).await;
+                info!(?pm, "SetPowerModeProfile applied");
+            }
+            AmpCommandKind::SetLimiterThreshold(dbfs) => {
+                let new_tuning = self
+                    .state
+                    .tuning
+                    .with_limiter_threshold_dbfs(dbfs)
+                    .map_err(crate::error::AmpError::internal)?;
+                self.with_muted_switch(|dev| Box::pin(dev.write_limiter_thresholds_async(dbfs)))
+                    .await?;
+                self.commit_tuning(new_tuning).await;
+                info!(limiter_threshold_dbfs = dbfs, "SetLimiterThreshold applied");
+            }
+            AmpCommandKind::SetLimiterSlew(attack, release) => {
+                let new_tuning = self.state.tuning.with_limiter_slew(attack, release);
+                self.with_muted_switch(|dev| {
+                    Box::pin(dev.configure_limiter_slew_async(attack, release))
+                })
+                .await?;
+                self.commit_tuning(new_tuning).await;
+                info!(?attack, ?release, "SetLimiterSlew applied");
+            }
+            AmpCommandKind::SetSoftClip(enabled) => {
+                let new_tuning = self.state.tuning.with_soft_clip(enabled);
+                self.with_muted_switch(|dev| Box::pin(dev.write_soft_clip_async(enabled)))
+                    .await?;
+                self.commit_tuning(new_tuning).await;
+                info!(soft_clip = enabled, "SetSoftClip applied");
+            }
+            AmpCommandKind::ResetAmpDefaults => {
+                let new_tuning = AmpTuning::default();
+                let new_effective = self.effective_raw_for(self.state.level_raw, &new_tuning);
+                let level_changed = new_effective != self.effective_raw();
+                let was_unmuted = !self.hardware_muted;
+                if was_unmuted {
+                    self.backend.set_serial_mute(true).await?;
+                    self.hardware_muted = true;
+                }
+                let res = async {
+                    self.write_tuning_regs_raw(&new_tuning).await?;
+                    if level_changed {
+                        let hw_state = AmpState::new(new_effective, self.hardware_muted)?;
+                        self.backend.write_state(&hw_state).await?;
+                    }
+                    Ok::<(), crate::error::AmpError>(())
+                }
+                .await;
+                if was_unmuted {
+                    if res.is_ok() {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    if let Err(unmute_err) = self.backend.set_serial_mute(false).await {
+                        return res.and(Err(unmute_err));
+                    }
+                    self.hardware_muted = false;
+                }
+                res?;
+                self.commit_tuning(new_tuning).await;
+                info!("ResetAmpDefaults applied");
             }
         }
         Ok(())
@@ -698,28 +810,131 @@ impl AmpController {
         Ok(())
     }
 
-    /// Register init shared by boot and recovery (standard I2S, VLP,
-    /// limiter, −15 dBFS thresholds).
+    /// Register init shared by boot and recovery, using the controller's
+    /// current persisted tuning.
     ///
     /// # Errors
     /// Returns [`AmpError`] on bus faults.
     async fn reinit_registers(&mut self) -> AmpResult<()> {
+        let tuning = self.state.tuning;
+        self.reinit_registers_with(&tuning).await
+    }
+
+    /// Register init shared by boot and recovery for an explicit [`AmpTuning`]
+    /// (standard I2S, Dynamic power mode, VLP enabled, limiter locked ON, plus
+    /// persisted `pm_profile`, limiter slew, limiter threshold, and soft-clip).
+    async fn reinit_registers_with(&self, tuning: &AmpTuning) -> AmpResult<()> {
         // Kernel-parity init sequence (ma120x0p probe()): the error-history
         // clear pulse (0x2D bit 2, 0→1→0) comes FIRST so boot-time faults
         // latched while the bus was idle never masquerade as fresh faults.
         self.device.clear_latched_errors_async().await?;
         self.device
+            .write_power_mode_ctrl_async(PowerModeCtrl::Dynamic)
+            .await?;
+        self.device
             .write_i2s_format_async(I2sFormat::StandardI2s)
             .await?;
         self.device.enable_audio_processor_async().await?;
         self.device.enable_limiter_async().await?;
-        // Kernel-parity limiter timing: fast attack, slow release
-        // (ma120x0p probe(): attack bits 7:6 = 0x80, release bits 5:4 = 0x00).
         self.device
-            .configure_limiter_slew_async(LimiterSlew::Fast, LimiterSlew::Slow)
+            .write_power_mode_profile_async(tuning.pm_profile)
             .await?;
-        self.device.write_limiter_thresholds_async(-15).await?;
+        self.device
+            .configure_limiter_slew_async(tuning.limiter_attack, tuning.limiter_release)
+            .await?;
+        self.device
+            .write_limiter_thresholds_async(tuning.limiter_threshold_dbfs)
+            .await?;
+        self.device.write_soft_clip_async(tuning.soft_clip).await?;
         Ok(())
+    }
+
+    /// Writes all tuning registers (`0x1D`, `0x35` slew, `0x47..0x4B`, `0x0A`)
+    /// without muting/unmuting (caller owns the mute window).
+    async fn write_tuning_regs_raw(&self, tuning: &AmpTuning) -> AmpResult<()> {
+        self.device
+            .write_power_mode_profile_async(tuning.pm_profile)
+            .await?;
+        self.device
+            .configure_limiter_slew_async(tuning.limiter_attack, tuning.limiter_release)
+            .await?;
+        self.device
+            .write_limiter_thresholds_async(tuning.limiter_threshold_dbfs)
+            .await?;
+        self.device.write_soft_clip_async(tuning.soft_clip).await?;
+        Ok(())
+    }
+
+    /// Applies all tuning registers using the muted switch sequence when live.
+    async fn apply_tuning_registers(&mut self, tuning: &AmpTuning) -> AmpResult<()> {
+        let tuning = *tuning;
+        self.with_muted_switch(move |dev| {
+            Box::pin(async move {
+                dev.write_power_mode_profile_async(tuning.pm_profile)
+                    .await?;
+                dev.configure_limiter_slew_async(tuning.limiter_attack, tuning.limiter_release)
+                    .await?;
+                dev.write_limiter_thresholds_async(tuning.limiter_threshold_dbfs)
+                    .await?;
+                dev.write_soft_clip_async(tuning.soft_clip).await?;
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    /// Executes a register-write closure inside the muted switch sequence when
+    /// live, updating `self.hardware_muted` transactionally after each mute write.
+    async fn with_muted_switch<F>(&mut self, op: F) -> AmpResult<()>
+    where
+        F: FnOnce(
+            &speaker_hardware::AmpDevice,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<(), speaker_hardware::AmpError>>
+                    + Send
+                    + '_,
+            >,
+        >,
+    {
+        let was_unmuted = !self.hardware_muted;
+        if was_unmuted {
+            self.backend.set_serial_mute(true).await?;
+            self.hardware_muted = true;
+        }
+        let res = op(&self.device).await.map_err(crate::error::AmpError::from);
+        if was_unmuted {
+            if res.is_ok() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            if let Err(unmute_err) = self.backend.set_serial_mute(false).await {
+                return res.and(Err(unmute_err));
+            }
+            self.hardware_muted = false;
+        }
+        res
+    }
+
+    /// Ramps hardware level down in `1 dB` steps over ~150 ms to avoid pops
+    /// when `Master Volume Cap` is lowered below the live level.
+    async fn ramp_hw_level_down(&mut self, from_raw: u16, to_raw: u16) -> AmpResult<()> {
+        let steps = from_raw.saturating_sub(to_raw);
+        if steps == 0 {
+            return Ok(());
+        }
+        let step_ms = (150_u64 / u64::from(steps)).clamp(5, 30);
+        for raw in (to_raw..from_raw).rev() {
+            self.write_hw_level(raw).await?;
+            tokio::time::sleep(Duration::from_millis(step_ms)).await;
+        }
+        Ok(())
+    }
+
+    async fn commit_tuning(&mut self, tuning: AmpTuning) {
+        let mut new_state = self.state;
+        new_state.tuning = tuning;
+        self.state = new_state;
+        self.persist(&new_state).await;
     }
 
     /// Stream starting: bounded one-shot PLL handshake, then unmute **only
@@ -898,11 +1113,19 @@ impl AmpController {
         Ok(())
     }
 
-    /// The hardware-effective level: user level minus the active thermal
-    /// throttle offset (raw units are dB attenuation, so subtracting
-    /// attenuates). 0-clamped via [`AmpState::new`] on write.
+    /// The hardware-effective level for an arbitrary user raw level:
+    /// clamped by `volume_cap_db`, then reduced by any active thermal throttle.
+    fn effective_raw_for(&self, level_raw: u16, tuning: &AmpTuning) -> u16 {
+        level_raw
+            .min(tuning.max_raw_for_cap())
+            .saturating_sub(self.thermal_offset_raw)
+    }
+
+    /// The hardware-effective level: user level clamped by `volume_cap_db`,
+    /// minus the active thermal throttle offset (raw units are dB attenuation,
+    /// so subtracting attenuates). 0-clamped via [`AmpState::new`] on write.
     fn effective_raw(&self) -> u16 {
-        self.state.level_raw.saturating_sub(self.thermal_offset_raw)
+        self.effective_raw_for(self.state.level_raw, &self.state.tuning)
     }
 
     /// Write the given (effective) level to hardware WITHOUT changing or

@@ -22,6 +22,8 @@ export component MainViewport inherits Rectangle {
     in-out property <bool> show_cover_art: false;
     in-out property <bool> show_cover_art_providers: false;
     in-out property <bool> show_cover_art_advanced: false;
+    in-out property <bool> show_amplifier: false;
+    in-out property <bool> show_amplifier_advanced: false;
     in-out property <bool> show_visualizer: false;
     in-out property <int> active_visualizer_subscreen: -1;
     in-out property <bool> show_advanced: false;
@@ -30,6 +32,8 @@ export component MainViewport inherits Rectangle {
     in property <[SettingRowItem]> cover_art_settings;
     in property <[SettingRowItem]> cover_art_provider_settings;
     in property <[SettingRowItem]> cover_art_advanced_settings;
+    in property <[SettingRowItem]> amp_basic_settings;
+    in property <[SettingRowItem]> amp_advanced_settings;
     in property <[SettingRowItem]> visualizer_settings;
     in property <[SettingRowItem]> viz_liquid_halo_settings;
     in property <[SettingRowItem]> viz_nebula_ring_settings;
@@ -78,6 +82,7 @@ export component MainViewport inherits Rectangle {
     callback open_bluetooth_devices();
     callback open_network_settings();
     callback open_diagnostics();
+    callback amplifier_clicked();
     callback toggle_play_pause();
     callback next_track();
     callback previous_track();
@@ -91,6 +96,7 @@ export component MainViewport inherits Rectangle {
     callback setting_step(string, int);
     callback setting_toggle(string, bool);
     callback reset_visualizer_settings(int);
+    callback reset_amp_settings();
     callback save_device_name(string);
 
     // Tab 0: Now Playing
@@ -217,6 +223,8 @@ export component MainViewport inherits Rectangle {
             show_cover_art <=> root.show_cover_art;
             show_cover_art_providers <=> root.show_cover_art_providers;
             show_cover_art_advanced <=> root.show_cover_art_advanced;
+            show_amplifier <=> root.show_amplifier;
+            show_amplifier_advanced <=> root.show_amplifier_advanced;
             show_visualizer <=> root.show_visualizer;
             active_visualizer_subscreen <=> root.active_visualizer_subscreen;
             show_advanced <=> root.show_advanced;
@@ -230,6 +238,8 @@ export component MainViewport inherits Rectangle {
             cover_art_settings: root.cover_art_settings;
             cover_art_provider_settings: root.cover_art_provider_settings;
             cover_art_advanced_settings: root.cover_art_advanced_settings;
+            amp_basic_settings: root.amp_basic_settings;
+            amp_advanced_settings: root.amp_advanced_settings;
             visualizer_settings: root.visualizer_settings;
             viz_liquid_halo_settings: root.viz_liquid_halo_settings;
             viz_nebula_ring_settings: root.viz_nebula_ring_settings;
@@ -239,6 +249,7 @@ export component MainViewport inherits Rectangle {
             bluetooth_clicked => { root.open_bluetooth_devices(); }
             network_clicked => { root.open_network_settings(); }
             diagnostics_clicked => { root.open_diagnostics(); }
+            amplifier_clicked => { root.amplifier_clicked(); }
             cd_clicked => { root.select_tab(3); }
             select_theme(idx) => { root.select_theme(idx); }
             cycle_theme => { root.cycle_theme(); }
@@ -246,6 +257,7 @@ export component MainViewport inherits Rectangle {
             setting_step(id, dir) => { root.setting_step(id, dir); }
             setting_toggle(id, right) => { root.setting_toggle(id, right); }
             reset_visualizer_settings(mode) => { root.reset_visualizer_settings(mode); }
+            reset_amp_settings => { root.reset_amp_settings(); }
             save_device_name(name) => { root.save_device_name(name); }
         }
     }

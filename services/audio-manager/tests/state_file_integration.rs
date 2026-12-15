@@ -12,6 +12,7 @@ async fn save_and_load_roundtrip() {
     let state = AmpState {
         level_raw: 100,
         muted: false,
+        ..AmpState::default()
     };
     sf.save(&state).await.unwrap();
 
@@ -30,6 +31,7 @@ async fn save_atomic_on_crash() {
     let state1 = AmpState {
         level_raw: 50,
         muted: false,
+        ..AmpState::default()
     };
     sf.save(&state1).await.unwrap();
 
@@ -41,6 +43,7 @@ async fn save_atomic_on_crash() {
     let state2 = AmpState {
         level_raw: 75,
         muted: true,
+        ..AmpState::default()
     };
     sf.save(&state2).await.unwrap();
 
@@ -80,24 +83,28 @@ async fn save_multiple_times() {
     sf.save(&AmpState {
         level_raw: 10,
         muted: false,
+        ..AmpState::default()
     })
     .await
     .unwrap();
     sf.save(&AmpState {
         level_raw: 20,
         muted: true,
+        ..AmpState::default()
     })
     .await
     .unwrap();
     sf.save(&AmpState {
         level_raw: 30,
         muted: false,
+        ..AmpState::default()
     })
     .await
     .unwrap();
     sf.save(&AmpState {
         level_raw: 40,
         muted: true,
+        ..AmpState::default()
     })
     .await
     .unwrap();
@@ -164,6 +171,7 @@ async fn save_preserves_json_format() {
     sf.save(&AmpState {
         level_raw: 123,
         muted: true,
+        ..AmpState::default()
     })
     .await
     .unwrap();
@@ -189,6 +197,7 @@ async fn load_then_save_then_load() {
     sf.save(&AmpState {
         level_raw: 99,
         muted: true,
+        ..AmpState::default()
     })
     .await
     .unwrap();
@@ -209,6 +218,7 @@ async fn concurrent_save_load() {
     sf.save(&AmpState {
         level_raw: 10,
         muted: false,
+        ..AmpState::default()
     })
     .await
     .unwrap();
@@ -222,6 +232,7 @@ async fn concurrent_save_load() {
                 .save(&AmpState {
                     level_raw: i * 10,
                     muted: i % 2 == 0,
+                    ..AmpState::default()
                 })
                 .await
         }));

@@ -238,12 +238,14 @@ fn amp_state_hardware_level() {
     let state = AmpState {
         level_raw: 100,
         muted: true,
+        ..AmpState::default()
     };
     assert_eq!(state.hardware_level(), 100);
 
     let state = AmpState {
         level_raw: 50,
         muted: false,
+        ..AmpState::default()
     };
     assert_eq!(state.hardware_level(), 50);
 }
@@ -253,6 +255,7 @@ fn amp_state_mute_unmute_methods() {
     let state = AmpState {
         level_raw: 100,
         muted: false,
+        ..AmpState::default()
     }
     .mute();
     assert!(state.muted);
@@ -261,6 +264,7 @@ fn amp_state_mute_unmute_methods() {
     let state = AmpState {
         level_raw: 100,
         muted: true,
+        ..AmpState::default()
     }
     .unmute();
     assert!(!state.muted);
@@ -275,6 +279,7 @@ fn amp_state_with_percent() {
     let state = AmpState {
         level_raw: 50,
         muted: true,
+        ..AmpState::default()
     }
     .with_percent(80, &PERCENT_TO_RAW);
     assert!(state.muted);
@@ -284,6 +289,7 @@ fn amp_state_with_percent() {
     let state = AmpState {
         level_raw: 50,
         muted: false,
+        ..AmpState::default()
     }
     .with_percent(80, &PERCENT_TO_RAW);
     assert!(!state.muted);
@@ -298,6 +304,7 @@ fn amp_state_level_percent_inverse() {
         let state = AmpState {
             level_raw: raw,
             muted: false,
+            ..AmpState::default()
         };
         let back = state.level_percent(&PERCENT_TO_RAW);
         let diff = (back as i16 - p as i16).abs();
@@ -318,6 +325,7 @@ fn amp_state_level_percent_muted() {
     let state = AmpState {
         level_raw: 100,
         muted: true,
+        ..AmpState::default()
     };
     let p = state.level_percent(&PERCENT_TO_RAW);
     assert!(p > 0);
@@ -331,6 +339,7 @@ fn amp_state_hardware_level_percent_muted() {
     let state = AmpState {
         level_raw: 100,
         muted: true,
+        ..AmpState::default()
     };
     let p = state.hardware_level_percent(&PERCENT_TO_RAW);
     // With the new linear calibration (1% = -60 dB, 100% = 0 dB), raw 100

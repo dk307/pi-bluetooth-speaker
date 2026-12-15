@@ -21,6 +21,7 @@ async fn set_level_unmuted() {
     ctrl.set_state(AmpState {
         level_raw: 50,
         muted: false,
+        ..AmpState::default()
     });
 
     iface.set_level_inner(80).await.unwrap();
@@ -98,6 +99,7 @@ async fn properties_reflect_state() {
     let expected = AmpState {
         level_raw: PERCENT_TO_RAW[75],
         muted: false,
+        ..AmpState::default()
     }
     .level_percent(&PERCENT_TO_RAW);
     assert_eq!(level, expected, "percent 75 must invert canonically");
@@ -165,6 +167,7 @@ async fn set_mute_off_when_already_unmuted() {
     ctrl.set_state(AmpState {
         level_raw: 100,
         muted: false,
+        ..AmpState::default()
     });
 
     iface.set_mute_inner(false).await.unwrap();
@@ -182,6 +185,7 @@ async fn set_mute_on_when_already_muted() {
     let muted_state = AmpState {
         level_raw: 50,
         muted: true,
+        ..AmpState::default()
     };
     ctrl.set_state(muted_state);
     *iface.state.lock().await = muted_state;
@@ -203,6 +207,7 @@ async fn properties_reflect_muted_state() {
         *state = AmpState {
             level_raw: speaker_hardware::amp::PERCENT_TO_RAW[10],
             muted: true,
+            ..AmpState::default()
         };
     }
 

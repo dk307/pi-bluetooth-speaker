@@ -135,6 +135,7 @@ async fn set_level_announces_properties_changed() {
     let expected = AmpState {
         level_raw: PERCENT_TO_RAW[80],
         muted: false,
+        ..AmpState::default()
     }
     .level_percent(&PERCENT_TO_RAW);
     assert_eq!(level, expected, "unexpected Level: {level}");

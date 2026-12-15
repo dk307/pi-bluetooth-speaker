@@ -35,6 +35,7 @@ async fn set_level_unmuted() {
     ctrl.set_state(AmpState {
         level_raw: 50,
         muted: false,
+        ..AmpState::default()
     });
 
     iface.set_level_inner(80).await.unwrap();
@@ -109,6 +110,7 @@ async fn properties_reflect_state() {
     let expected = AmpState {
         level_raw: PERCENT_TO_RAW[75],
         muted: false,
+        ..AmpState::default()
     }
     .level_percent(&PERCENT_TO_RAW);
     assert_eq!(level, expected, "percent 75 must invert canonically");
@@ -135,6 +137,7 @@ async fn level_property_returns_percent() {
     let expected = AmpState {
         level_raw: PERCENT_TO_RAW[60],
         muted: false,
+        ..AmpState::default()
     }
     .level_percent(&PERCENT_TO_RAW);
     assert_eq!(level, expected);

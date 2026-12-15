@@ -9,11 +9,11 @@ use zbus::{Connection, interface};
 
 use crate::amp_backend::AmpBackend;
 use crate::amp_controller::{AmpCommand, AmpCommandKind};
-use crate::amp_state::AmpState;
+use crate::amp_state::{AmpState, AmpTuning, ListeningProfile};
 use crate::state_file::StateFile;
 use diagnostics::{AmpDiag, HealthStatus};
-use speaker_hardware::AmpDevice;
 use speaker_hardware::amp::PERCENT_TO_RAW;
+use speaker_hardware::{AmpDevice, LimiterSlew};
 
 /// The D-Bus interface implementation.
 pub struct AudioManagerInterface {
@@ -318,6 +318,195 @@ impl AudioManagerInterface {
                 .map_err(|e| ZBusError::Failed(e.summary()));
         }
         Err(ZBusError::Failed("amp device unavailable".into()))
+    }
+
+    /// Apply a listening profile preset (`reference`, `everyday`, `high-output`, `late-night`, `custom`).
+    pub async fn set_listening_profile(
+        &self,
+        profile: &str,
+        #[zbus(signal_emitter)] signal_emitter: SignalEmitter<'_>,
+    ) -> Result<(), ZBusError> {
+        let parsed = ListeningProfile::parse(profile).map_err(ZBusError::Failed)?;
+        self.dispatch(AmpCommandKind::SetListeningProfile(parsed))
+            .await?;
+        self.emit_all_tuning_changed(&signal_emitter).await?;
+        Ok(())
+    }
+
+    /// Set the global master volume cap (`-24..=0 dB`).
+    pub async fn set_volume_cap_db(
+        &self,
+        db: i16,
+        #[zbus(signal_emitter)] signal_emitter: SignalEmitter<'_>,
+    ) -> Result<(), ZBusError> {
+        let db_i8 = i8::try_from(db).map_err(|_| {
+            ZBusError::Failed(format!(
+                "volume_cap_db {} out of range {}..={}",
+                db,
+                AmpTuning::MIN_VOLUME_CAP_DB,
+                AmpTuning::MAX_VOLUME_CAP_DB
+            ))
+        })?;
+        if !(AmpTuning::MIN_VOLUME_CAP_DB..=AmpTuning::MAX_VOLUME_CAP_DB).contains(&db_i8) {
+            return Err(ZBusError::Failed(format!(
+                "volume_cap_db {} out of range {}..={}",
+                db,
+                AmpTuning::MIN_VOLUME_CAP_DB,
+                AmpTuning::MAX_VOLUME_CAP_DB
+            )));
+        }
+        self.dispatch(AmpCommandKind::SetVolumeCapDb(db_i8)).await?;
+        self.volume_cap_db_changed(&signal_emitter).await?;
+        Ok(())
+    }
+
+    /// Set the MA12070P power mode profile (`pmp0`, `pmp2`, `pmp4`); switches profile to `custom`.
+    pub async fn set_power_mode_profile(
+        &self,
+        profile: &str,
+        #[zbus(signal_emitter)] signal_emitter: SignalEmitter<'_>,
+    ) -> Result<(), ZBusError> {
+        let parsed = AmpTuning::parse_pm_profile(profile).map_err(ZBusError::Failed)?;
+        self.dispatch(AmpCommandKind::SetPowerModeProfile(parsed))
+            .await?;
+        self.power_mode_profile_changed(&signal_emitter).await?;
+        self.listening_profile_changed(&signal_emitter).await?;
+        Ok(())
+    }
+
+    /// Set the MA12070P limiter threshold (`-24..=-2 dBFS`); switches profile to `custom`.
+    pub async fn set_limiter_threshold_dbfs(
+        &self,
+        dbfs: i16,
+        #[zbus(signal_emitter)] signal_emitter: SignalEmitter<'_>,
+    ) -> Result<(), ZBusError> {
+        if !(AmpTuning::MIN_LIMITER_THRESHOLD_DBFS..=AmpTuning::MAX_LIMITER_THRESHOLD_DBFS)
+            .contains(&dbfs)
+        {
+            return Err(ZBusError::Failed(format!(
+                "limiter_threshold_dbfs {} out of range {}..={}",
+                dbfs,
+                AmpTuning::MIN_LIMITER_THRESHOLD_DBFS,
+                AmpTuning::MAX_LIMITER_THRESHOLD_DBFS
+            )));
+        }
+        self.dispatch(AmpCommandKind::SetLimiterThreshold(dbfs))
+            .await?;
+        self.limiter_threshold_dbfs_changed(&signal_emitter).await?;
+        self.listening_profile_changed(&signal_emitter).await?;
+        Ok(())
+    }
+
+    /// Set limiter attack and release slew rates (`slow`, `normal`, `fast`); switches profile to `custom`.
+    pub async fn set_limiter_slew(
+        &self,
+        attack: &str,
+        release: &str,
+        #[zbus(signal_emitter)] signal_emitter: SignalEmitter<'_>,
+    ) -> Result<(), ZBusError> {
+        let parsed_attack = LimiterSlew::parse(attack).map_err(ZBusError::Failed)?;
+        let parsed_release = LimiterSlew::parse(release).map_err(ZBusError::Failed)?;
+        self.dispatch(AmpCommandKind::SetLimiterSlew(
+            parsed_attack,
+            parsed_release,
+        ))
+        .await?;
+        self.limiter_attack_changed(&signal_emitter).await?;
+        self.limiter_release_changed(&signal_emitter).await?;
+        self.listening_profile_changed(&signal_emitter).await?;
+        Ok(())
+    }
+
+    /// Enable or disable MA12070P soft-clipping (`0x0A` bit 7); switches profile to `custom`.
+    pub async fn set_soft_clip(
+        &self,
+        enabled: bool,
+        #[zbus(signal_emitter)] signal_emitter: SignalEmitter<'_>,
+    ) -> Result<(), ZBusError> {
+        self.dispatch(AmpCommandKind::SetSoftClip(enabled)).await?;
+        self.soft_clip_changed(&signal_emitter).await?;
+        self.listening_profile_changed(&signal_emitter).await?;
+        Ok(())
+    }
+
+    /// Reset listening profile, tuning, and global volume cap to factory defaults (`everyday`, `0 dB`).
+    pub async fn reset_amp_defaults(
+        &self,
+        #[zbus(signal_emitter)] signal_emitter: SignalEmitter<'_>,
+    ) -> Result<(), ZBusError> {
+        self.dispatch(AmpCommandKind::ResetAmpDefaults).await?;
+        self.emit_all_tuning_changed(&signal_emitter).await?;
+        Ok(())
+    }
+
+    /// Active listening profile (`reference`, `everyday`, `high-output`, `late-night`, `custom`).
+    #[zbus(property)]
+    pub async fn listening_profile(&self) -> String {
+        self.state.lock().await.tuning.profile.as_str().to_string()
+    }
+
+    /// Global master volume cap in dB (`-24..=0`).
+    #[zbus(property)]
+    pub async fn volume_cap_db(&self) -> i16 {
+        i16::from(self.state.lock().await.tuning.volume_cap_db)
+    }
+
+    /// Active MA12070P power mode profile (`pmp0`, `pmp2`, `pmp4`).
+    #[zbus(property)]
+    pub async fn power_mode_profile(&self) -> String {
+        AmpTuning::pm_profile_str(self.state.lock().await.tuning.pm_profile).to_string()
+    }
+
+    /// Active MA12070P limiter threshold in dBFS (`-24..=-2`).
+    #[zbus(property)]
+    pub async fn limiter_threshold_dbfs(&self) -> i16 {
+        self.state.lock().await.tuning.limiter_threshold_dbfs
+    }
+
+    /// Active MA12070P limiter attack slew (`slow`, `normal`, `fast`).
+    #[zbus(property)]
+    pub async fn limiter_attack(&self) -> String {
+        self.state
+            .lock()
+            .await
+            .tuning
+            .limiter_attack
+            .as_str()
+            .to_string()
+    }
+
+    /// Active MA12070P limiter release slew (`slow`, `normal`, `fast`).
+    #[zbus(property)]
+    pub async fn limiter_release(&self) -> String {
+        self.state
+            .lock()
+            .await
+            .tuning
+            .limiter_release
+            .as_str()
+            .to_string()
+    }
+
+    /// Active MA12070P soft-clipping state (`0x0A` bit 7).
+    #[zbus(property)]
+    pub async fn soft_clip(&self) -> bool {
+        self.state.lock().await.tuning.soft_clip
+    }
+}
+
+impl AudioManagerInterface {
+    async fn emit_all_tuning_changed(
+        &self,
+        signal_emitter: &SignalEmitter<'_>,
+    ) -> Result<(), ZBusError> {
+        self.listening_profile_changed(signal_emitter).await?;
+        self.volume_cap_db_changed(signal_emitter).await?;
+        self.power_mode_profile_changed(signal_emitter).await?;
+        self.limiter_threshold_dbfs_changed(signal_emitter).await?;
+        self.limiter_attack_changed(signal_emitter).await?;
+        self.limiter_release_changed(signal_emitter).await?;
+        self.soft_clip_changed(signal_emitter).await?;
+        Ok(())
     }
 }
 

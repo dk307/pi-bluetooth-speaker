@@ -1,5 +1,6 @@
 //! Touchscreen Appliance Console & Screen Manager service library.
 
+pub mod amp_settings;
 pub mod config;
 pub mod daemon;
 pub mod network;

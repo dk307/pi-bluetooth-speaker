@@ -390,6 +390,13 @@ pub const LIMITER_ATTACK_MASK: u8 = 0xC0;
 /// `0x35` bits 5:4 `audio_proc_release` mask (00 slow, 01 normal, 10 fast).
 pub const LIMITER_RELEASE_MASK: u8 = 0x30;
 
+/// MA12070P device protection and soft-clipping register address (`0x0A`).
+/// Bit 7: `lf_clamp_en` (`1` = soft-clipping enabled, `0` = disabled).
+pub const REG_SOFT_CLIP: u8 = 0x0A;
+
+/// `0x0A` bit 7 `lf_clamp_en` mask (soft-clipping enable).
+pub const SOFT_CLIP_ENABLE_MASK: u8 = 0x80;
+
 /// MA12070P audio processor control register address (0x36).
 /// Bit 7: `audio_proc_mute` (1 = mute, 0 = play)
 pub const REG_AUDIO_PROC: u8 = 0x36;
@@ -1599,6 +1606,7 @@ struct MockState {
     // limiter enable bit 6): every writer performs a real read-modify-write
     // on the shared byte, exactly like `HardwareDevice`, so mask-preservation
     // interactions between writers are exercised.
+    mock_reg_0x0a: u8,
     mock_reg_0x35: u8,
     mock_reg_0x36: u8,
     mock_limiter_thresholds_dbfs: i16,
@@ -1643,6 +1651,7 @@ impl AmpDeviceMock {
                 mock_pm_ctrl: 0x30,    // manualPM=0, PM_man=3 (auto PM)
                 mock_pm_profile: 0,    // PMP0 (silicon reset default)
                 mock_audio_in_mode: 0, // 20dB gain
+                mock_reg_0x0a: 0x00,   // soft-clipping disabled (reset default)
                 mock_reg_0x35: 0x01,   // Left-Justified (reset default per datasheet)
                 mock_reg_0x36: 0x01,   // bit0 set (live reset default); unmuted
                 mock_limiter_thresholds_dbfs: -15, // driver probe default
@@ -1927,6 +1936,22 @@ impl AmpDeviceMock {
         Ok(())
     }
 
+    fn write_soft_clip(&self, enabled: bool) -> Result<(), AmpError> {
+        let mut state = self.state.write().expect("mock lock poisoned");
+        if let Some(ref fault) = state.fault {
+            return Err(AmpError::mock_fault(fault.clone()));
+        }
+        if state.take_transient_write_failure() {
+            return Err(AmpError::mock_fault(Box::from("transient write failure")));
+        }
+        if enabled {
+            state.mock_reg_0x0a |= SOFT_CLIP_ENABLE_MASK;
+        } else {
+            state.mock_reg_0x0a &= !SOFT_CLIP_ENABLE_MASK;
+        }
+        Ok(())
+    }
+
     fn write_limiter_thresholds(&self, dbfs: i16) -> Result<(), AmpError> {
         let mut state = self.state.write().expect("mock lock poisoned");
         if let Some(ref fault) = state.fault {
@@ -1954,6 +1979,15 @@ impl AmpDeviceMock {
     #[must_use]
     pub fn mock_vlp_enabled(&self) -> bool {
         self.state.read().expect("mock lock poisoned").mock_reg_0x35 & AUDIO_PROC_ENABLE_MASK != 0
+    }
+
+    /// Returns `true` when mocked soft-clipping is enabled (`0x0A` bit 7).
+    ///
+    /// # Panics
+    /// Panics if the mock state lock is poisoned.
+    #[must_use]
+    pub fn mock_soft_clip_enabled(&self) -> bool {
+        self.state.read().expect("mock lock poisoned").mock_reg_0x0a & SOFT_CLIP_ENABLE_MASK != 0
     }
 
     /// Returns `true` when the mocked limiter is enabled (`0x36` bit 6).
@@ -2415,10 +2449,25 @@ where
             | (release.encode() << 4);
         self.write_reg(REG_I2S_FORMAT, desired)
     }
+
+    /// RMW of soft-clipping register `0x0A` bit 7 (`lf_clamp_en`), preserving
+    /// bits `6:0` (such as `ocp_latch_en`).
+    ///
+    /// # Errors
+    /// Returns [`AmpError`] if communication fails.
+    pub fn write_soft_clip(&mut self, enabled: bool) -> Result<(), AmpError> {
+        let reg = self.read_reg(REG_SOFT_CLIP)?;
+        let desired = if enabled {
+            reg | SOFT_CLIP_ENABLE_MASK
+        } else {
+            reg & !SOFT_CLIP_ENABLE_MASK
+        };
+        self.write_reg(REG_SOFT_CLIP, desired)
+    }
 }
 
 /// Limiter attack/release slew rate (`0x35` bits 7:6 / 5:4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LimiterSlew {
     /// Slow slew (encoding `00`).
     Slow,
@@ -2437,6 +2486,37 @@ impl LimiterSlew {
             Self::Normal => 0b01,
             Self::Fast => 0b10,
         }
+    }
+
+    /// Returns the canonical lowercase label (`"slow"`, `"normal"`, `"fast"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Slow => "slow",
+            Self::Normal => "normal",
+            Self::Fast => "fast",
+        }
+    }
+
+    /// Parses a slew rate from a case-insensitive label.
+    ///
+    /// # Errors
+    /// Returns a descriptive error string for unrecognized labels.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "slow" => Ok(Self::Slow),
+            "normal" => Ok(Self::Normal),
+            "fast" => Ok(Self::Fast),
+            _ => Err(format!(
+                "invalid limiter slew '{raw}': expected 'slow', 'normal', or 'fast'"
+            )),
+        }
+    }
+}
+
+impl Display for LimiterSlew {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -3086,6 +3166,38 @@ impl AmpDevice {
                 .write_limiter_thresholds(dbfs),
             Backend::Mock(mock) => mock.write_limiter_thresholds(dbfs),
         }
+    }
+
+    /// RMW soft-clipping register `0x0A` bit 7 (`lf_clamp_en`).
+    ///
+    /// # Errors
+    /// Returns [`AmpError`] if communication fails.
+    ///
+    /// # Panics
+    /// Panics if an internal mutex lock is poisoned.
+    pub fn write_soft_clip(&self, enabled: bool) -> Result<(), AmpError> {
+        match self.inner.as_ref() {
+            Backend::Hardware { device, .. } => device
+                .lock()
+                .expect("hardware device lock poisoned")
+                .write_soft_clip(enabled),
+            Backend::Mock(mock) => mock.write_soft_clip(enabled),
+        }
+    }
+
+    /// Asynchronously write soft-clipping register `0x0A` bit 7 (`lf_clamp_en`).
+    ///
+    /// # Errors
+    /// Returns [`AmpError`] if communication fails.
+    ///
+    /// # Panics
+    /// Panics if the underlying blocking task panics.
+    pub async fn write_soft_clip_async(&self, enabled: bool) -> Result<(), AmpError> {
+        let this = self.clone();
+        run_blocking("MA12070P write soft clip", move || {
+            this.write_soft_clip(enabled)
+        })
+        .await
     }
 }
 
