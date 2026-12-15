@@ -8,6 +8,11 @@ use std::time::Duration;
 
 use zbus::{Connection, Proxy};
 
+pub use speaker_hardware::{
+    LimiterSlew as AmpLimiterSlew, ListeningProfile as AmpListeningProfile,
+    PowerModeProfile as AmpPowerModeProfile,
+};
+
 const AUDIO_MANAGER_DEST: &str = "org.speaker.AudioManager";
 const AUDIO_MANAGER_AMP_PATH: &str = "/org/speaker/amp";
 const AUDIO_MANAGER_IFACE: &str = "org.speaker.AudioManager1";
@@ -24,60 +29,31 @@ pub const MIN_LIMITER_THRESHOLD_DBFS: i16 = -24;
 /// Maximum UI/D-Bus limiter threshold in dBFS (24 V PVDD knee margin).
 pub const MAX_LIMITER_THRESHOLD_DBFS: i16 = -2;
 
-/// Listening profile preset (`Reference`, `Everyday`, `High-Output`, `Late-Night`, `Custom`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AmpListeningProfile {
-    Reference,
-    #[default]
-    Everyday,
-    HighOutput,
-    LateNight,
-    Custom,
+fn step_slice<T: Copy + PartialEq>(all: &[T], current: T, dir: i32) -> T {
+    let idx = all.iter().position(|&v| v == current).unwrap_or(0);
+    let next = if dir >= 0 {
+        (idx + 1) % all.len()
+    } else {
+        (idx + all.len() - 1) % all.len()
+    };
+    all[next]
 }
 
-impl AmpListeningProfile {
-    /// D-Bus string representation.
+/// UI cycling and D-Bus string helpers for shared hardware amplifier enums.
+pub trait AmpSettingEnumExt: Sized {
+    /// Canonical lowercase D-Bus identifier.
+    fn as_dbus_str(&self) -> &'static str;
+    /// Cycle to the next (`dir >= 0`) or previous (`dir < 0`) UI option.
     #[must_use]
-    pub const fn as_dbus_str(self) -> &'static str {
-        match self {
-            Self::Reference => "reference",
-            Self::Everyday => "everyday",
-            Self::HighOutput => "high-output",
-            Self::LateNight => "late-night",
-            Self::Custom => "custom",
-        }
+    fn step(self, dir: i32) -> Self;
+}
+
+impl AmpSettingEnumExt for AmpListeningProfile {
+    fn as_dbus_str(&self) -> &'static str {
+        self.as_str()
     }
 
-    /// Human-readable UI label (sourced from `speaker_hardware::ListeningProfile`).
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Reference => speaker_hardware::ListeningProfile::Reference.label(),
-            Self::Everyday => speaker_hardware::ListeningProfile::Everyday.label(),
-            Self::HighOutput => speaker_hardware::ListeningProfile::HighOutput.label(),
-            Self::LateNight => speaker_hardware::ListeningProfile::LateNight.label(),
-            Self::Custom => speaker_hardware::ListeningProfile::Custom.label(),
-        }
-    }
-
-    /// Parse from a D-Bus string.
-    ///
-    /// # Errors
-    /// Returns an error string when unrecognized.
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "reference" => Ok(Self::Reference),
-            "everyday" => Ok(Self::Everyday),
-            "high-output" | "high_output" => Ok(Self::HighOutput),
-            "late-night" | "late_night" => Ok(Self::LateNight),
-            "custom" => Ok(Self::Custom),
-            _ => Err(format!("unknown listening profile '{raw}'")),
-        }
-    }
-
-    /// Cycle through all 5 profiles (`Reference -> Everyday -> High-Output -> Late-Night -> Custom`).
-    #[must_use]
-    pub const fn step(self, dir: i32) -> Self {
+    fn step(self, dir: i32) -> Self {
         const ALL: [AmpListeningProfile; 5] = [
             AmpListeningProfile::Reference,
             AmpListeningProfile::Everyday,
@@ -85,19 +61,7 @@ impl AmpListeningProfile {
             AmpListeningProfile::LateNight,
             AmpListeningProfile::Custom,
         ];
-        let idx = match self {
-            Self::Reference => 0,
-            Self::Everyday => 1,
-            Self::HighOutput => 2,
-            Self::LateNight => 3,
-            Self::Custom => 4,
-        };
-        let next = if dir >= 0 {
-            (idx + 1) % ALL.len()
-        } else {
-            (idx + ALL.len() - 1) % ALL.len()
-        };
-        ALL[next]
+        step_slice(&ALL, self, dir)
     }
 }
 
@@ -146,153 +110,43 @@ impl AmpAutoSwitchPolicy {
 
     /// Cycle through the 3 policies.
     #[must_use]
-    pub const fn step(self, dir: i32) -> Self {
+    pub fn step(self, dir: i32) -> Self {
         const ALL: [AmpAutoSwitchPolicy; 3] = [
             AmpAutoSwitchPolicy::LastPlay,
             AmpAutoSwitchPolicy::FirstPlay,
             AmpAutoSwitchPolicy::Priority,
         ];
-        let idx = match self {
-            Self::LastPlay => 0,
-            Self::FirstPlay => 1,
-            Self::Priority => 2,
-        };
-        let next = if dir >= 0 {
-            (idx + 1) % ALL.len()
-        } else {
-            (idx + ALL.len() - 1) % ALL.len()
-        };
-        ALL[next]
+        step_slice(&ALL, self, dir)
     }
 }
 
-/// Allowed MA12070P power mode profiles (`PMP0`, `PMP2`, `PMP4`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AmpPowerModeProfile {
-    Pmp0,
-    #[default]
-    Pmp2,
-    Pmp4,
-}
-
-impl AmpPowerModeProfile {
-    /// D-Bus string representation.
-    #[must_use]
-    pub const fn as_dbus_str(self) -> &'static str {
-        match self {
-            Self::Pmp0 => "pmp0",
-            Self::Pmp2 => "pmp2",
-            Self::Pmp4 => "pmp4",
-        }
+impl AmpSettingEnumExt for AmpPowerModeProfile {
+    fn as_dbus_str(&self) -> &'static str {
+        self.as_str()
     }
 
-    /// Human-readable UI label (sourced from `speaker_hardware::PowerModeProfile`).
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Pmp0 => speaker_hardware::PowerModeProfile::Pmp0.label(),
-            Self::Pmp2 => speaker_hardware::PowerModeProfile::Pmp2.label(),
-            Self::Pmp4 => speaker_hardware::PowerModeProfile::Pmp4.label(),
-        }
-    }
-
-    /// Parse from a D-Bus string.
-    ///
-    /// # Errors
-    /// Returns an error string when unrecognized or disallowed.
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "pmp0" | "0" => Ok(Self::Pmp0),
-            "pmp2" | "2" => Ok(Self::Pmp2),
-            "pmp4" | "4" => Ok(Self::Pmp4),
-            _ => Err(format!("invalid power mode profile '{raw}'")),
-        }
-    }
-
-    /// Cycle through `PMP0`, `PMP2`, `PMP4`.
-    #[must_use]
-    pub const fn step(self, dir: i32) -> Self {
+    fn step(self, dir: i32) -> Self {
         const ALL: [AmpPowerModeProfile; 3] = [
             AmpPowerModeProfile::Pmp0,
             AmpPowerModeProfile::Pmp2,
             AmpPowerModeProfile::Pmp4,
         ];
-        let idx = match self {
-            Self::Pmp0 => 0,
-            Self::Pmp2 => 1,
-            Self::Pmp4 => 2,
-        };
-        let next = if dir >= 0 {
-            (idx + 1) % ALL.len()
-        } else {
-            (idx + ALL.len() - 1) % ALL.len()
-        };
-        ALL[next]
+        step_slice(&ALL, self, dir)
     }
 }
 
-/// Limiter attack/release slew rate (`Slow`, `Normal`, `Fast`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AmpLimiterSlew {
-    Slow,
-    #[default]
-    Normal,
-    Fast,
-}
-
-impl AmpLimiterSlew {
-    /// D-Bus string representation.
-    #[must_use]
-    pub const fn as_dbus_str(self) -> &'static str {
-        match self {
-            Self::Slow => "slow",
-            Self::Normal => "normal",
-            Self::Fast => "fast",
-        }
+impl AmpSettingEnumExt for AmpLimiterSlew {
+    fn as_dbus_str(&self) -> &'static str {
+        self.as_str()
     }
 
-    /// Human-readable UI label (sourced from `speaker_hardware::LimiterSlew`).
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Slow => speaker_hardware::LimiterSlew::Slow.label(),
-            Self::Normal => speaker_hardware::LimiterSlew::Normal.label(),
-            Self::Fast => speaker_hardware::LimiterSlew::Fast.label(),
-        }
-    }
-
-    /// Parse from a D-Bus string.
-    ///
-    /// # Errors
-    /// Returns an error string when unrecognized.
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "slow" => Ok(Self::Slow),
-            "normal" => Ok(Self::Normal),
-            "fast" => Ok(Self::Fast),
-            _ => Err(format!("invalid limiter slew '{raw}'")),
-        }
-    }
-
-    /// Cycle through `Slow`, `Normal`, `Fast`.
-    #[must_use]
-    pub const fn step(self, dir: i32) -> Self {
+    fn step(self, dir: i32) -> Self {
         const ALL: [AmpLimiterSlew; 3] = [
             AmpLimiterSlew::Slow,
             AmpLimiterSlew::Normal,
             AmpLimiterSlew::Fast,
         ];
-        let idx = match self {
-            Self::Slow => 0,
-            Self::Normal => 1,
-            Self::Fast => 2,
-        };
-        let next = if dir >= 0 {
-            (idx + 1) % ALL.len()
-        } else {
-            (idx + ALL.len() - 1) % ALL.len()
-        };
-        ALL[next]
+        step_slice(&ALL, self, dir)
     }
 }
 
@@ -328,44 +182,17 @@ impl AmpSettingsSnapshot {
     /// Applies a listening profile preset while keeping global settings intact.
     #[must_use]
     pub const fn with_profile(self, profile: AmpListeningProfile) -> Self {
-        match profile {
-            AmpListeningProfile::Reference => Self {
+        match profile.preset() {
+            Some(preset) => Self {
                 listening_profile: profile,
-                pm_profile: AmpPowerModeProfile::Pmp2,
-                limiter_threshold_dbfs: -2,
-                limiter_attack: AmpLimiterSlew::Fast,
-                limiter_release: AmpLimiterSlew::Slow,
-                soft_clip: false,
+                pm_profile: preset.pm_profile,
+                limiter_threshold_dbfs: preset.limiter_threshold_dbfs,
+                limiter_attack: preset.limiter_attack,
+                limiter_release: preset.limiter_release,
+                soft_clip: preset.soft_clip,
                 ..self
             },
-            AmpListeningProfile::Everyday => Self {
-                listening_profile: profile,
-                pm_profile: AmpPowerModeProfile::Pmp2,
-                limiter_threshold_dbfs: -4,
-                limiter_attack: AmpLimiterSlew::Normal,
-                limiter_release: AmpLimiterSlew::Normal,
-                soft_clip: true,
-                ..self
-            },
-            AmpListeningProfile::HighOutput => Self {
-                listening_profile: profile,
-                pm_profile: AmpPowerModeProfile::Pmp4,
-                limiter_threshold_dbfs: -3,
-                limiter_attack: AmpLimiterSlew::Fast,
-                limiter_release: AmpLimiterSlew::Normal,
-                soft_clip: true,
-                ..self
-            },
-            AmpListeningProfile::LateNight => Self {
-                listening_profile: profile,
-                pm_profile: AmpPowerModeProfile::Pmp0,
-                limiter_threshold_dbfs: -18,
-                limiter_attack: AmpLimiterSlew::Normal,
-                limiter_release: AmpLimiterSlew::Slow,
-                soft_clip: false,
-                ..self
-            },
-            AmpListeningProfile::Custom => Self {
+            None => Self {
                 listening_profile: profile,
                 ..self
             },
@@ -691,11 +518,28 @@ pub trait AmpSettingsBackend: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>>;
 }
 
-/// Live system D-Bus backend for Amplifier Settings.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct LiveAmpSettingsBackend;
+/// Live system D-Bus backend for Amplifier Settings (reuses a cached system connection).
+#[derive(Debug, Default)]
+pub struct LiveAmpSettingsBackend {
+    conn: tokio::sync::OnceCell<Connection>,
+}
 
 impl LiveAmpSettingsBackend {
+    /// Creates a new [`LiveAmpSettingsBackend`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    async fn system_connection(&self) -> Result<&Connection, String> {
+        self.conn
+            .get_or_try_init(|| async {
+                Connection::system()
+                    .await
+                    .map_err(|e| format!("system D-Bus connect failed: {e}"))
+            })
+            .await
+    }
     async fn amp_proxy(conn: &Connection) -> Result<Proxy<'_>, String> {
         Proxy::new(
             conn,
@@ -770,16 +614,19 @@ impl LiveAmpSettingsBackend {
             let soft_clip: bool = Self::get_prop(&amp, "SoftClip").await?;
             let policy_str: String = Self::get_prop(&sources, "AutoSwitchPolicy").await?;
 
-            let volume_cap_db = i8::try_from(
-                volume_cap_raw.clamp(i16::from(MIN_VOLUME_CAP_DB), i16::from(MAX_VOLUME_CAP_DB)),
-            )
-            .unwrap_or(MAX_VOLUME_CAP_DB);
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "clamped to MIN_VOLUME_CAP_DB..=MAX_VOLUME_CAP_DB (-24..=0), fits in i8"
+            )]
+            let volume_cap_db = volume_cap_raw
+                .clamp(i16::from(MIN_VOLUME_CAP_DB), i16::from(MAX_VOLUME_CAP_DB))
+                as i8;
 
             Ok::<AmpSettingsSnapshot, String>(AmpSettingsSnapshot {
                 listening_profile: AmpListeningProfile::parse(&profile_str)?,
                 volume_cap_db,
                 auto_switch_policy: AmpAutoSwitchPolicy::parse(&policy_str)?,
-                pm_profile: AmpPowerModeProfile::parse(&pm_str)?,
+                pm_profile: AmpPowerModeProfile::parse_allowed(&pm_str)?,
                 limiter_threshold_dbfs: limiter_threshold_dbfs
                     .clamp(MIN_LIMITER_THRESHOLD_DBFS, MAX_LIMITER_THRESHOLD_DBFS),
                 limiter_attack: AmpLimiterSlew::parse(&attack_str)?,
@@ -850,11 +697,9 @@ impl AmpSettingsBackend for LiveAmpSettingsBackend {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<AmpSettingsSnapshot, String>> + Send + '_>,
     > {
-        Box::pin(async {
-            let conn = Connection::system()
-                .await
-                .map_err(|e| format!("system D-Bus connect failed: {e}"))?;
-            Self::fetch_snapshot_on(&conn).await
+        Box::pin(async move {
+            let conn = self.system_connection().await?;
+            Self::fetch_snapshot_on(conn).await
         })
     }
 
@@ -863,10 +708,8 @@ impl AmpSettingsBackend for LiveAmpSettingsBackend {
         cmd: AmpSettingCommand,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async move {
-            let conn = Connection::system()
-                .await
-                .map_err(|e| format!("system D-Bus connect failed: {e}"))?;
-            Self::apply_command_on(&conn, cmd).await
+            let conn = self.system_connection().await?;
+            Self::apply_command_on(conn, cmd).await
         })
     }
 }

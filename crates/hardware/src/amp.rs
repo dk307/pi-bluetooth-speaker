@@ -973,6 +973,34 @@ impl PowerModeProfile {
         }
     }
 
+    /// Returns the canonical lowercase identifier (`"pmp0"`..`"pmp5"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pmp0 => "pmp0",
+            Self::Pmp1 => "pmp1",
+            Self::Pmp2 => "pmp2",
+            Self::Pmp3 => "pmp3",
+            Self::Pmp4 => "pmp4",
+            Self::Pmp5Custom => "pmp5",
+        }
+    }
+
+    /// Parses an allowed 24 V PVDD power mode profile (`"pmp0"`, `"pmp2"`, `"pmp4"`).
+    ///
+    /// # Errors
+    /// Returns an error for `Pmp1`, `Pmp3`, `Pmp5Custom`, or unrecognized names.
+    pub fn parse_allowed(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "pmp0" | "0" => Ok(Self::Pmp0),
+            "pmp2" | "2" => Ok(Self::Pmp2),
+            "pmp4" | "4" => Ok(Self::Pmp4),
+            _ => Err(format!(
+                "invalid power mode profile '{raw}': expected pmp0, pmp2, or pmp4"
+            )),
+        }
+    }
+
     /// Returns the canonical UI/diagnostics human-readable label for this power profile.
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -993,6 +1021,21 @@ impl PowerModeProfile {
     }
 }
 
+/// Hardware register preset values for a named [`ListeningProfile`] (24 V PVDD).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListeningPreset {
+    /// Power mode profile (`0x1D`).
+    pub pm_profile: PowerModeProfile,
+    /// Limiter threshold in dBFS (`0x47..0x4A`).
+    pub limiter_threshold_dbfs: i16,
+    /// Limiter attack slew (`0x35` bits 7:6).
+    pub limiter_attack: LimiterSlew,
+    /// Limiter release slew (`0x35` bits 5:4).
+    pub limiter_release: LimiterSlew,
+    /// Soft-clipping enabled (`0x0A` bit 7).
+    pub soft_clip: bool,
+}
+
 /// Curated amplifier listening profile (24 V PVDD presets + `Custom`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1011,6 +1054,42 @@ pub enum ListeningProfile {
 }
 
 impl ListeningProfile {
+    /// Returns the hardware preset values for named profiles, or `None` for [`Self::Custom`].
+    #[must_use]
+    pub const fn preset(self) -> Option<ListeningPreset> {
+        match self {
+            Self::Reference => Some(ListeningPreset {
+                pm_profile: PowerModeProfile::Pmp2,
+                limiter_threshold_dbfs: -2,
+                limiter_attack: LimiterSlew::Fast,
+                limiter_release: LimiterSlew::Slow,
+                soft_clip: false,
+            }),
+            Self::Everyday => Some(ListeningPreset {
+                pm_profile: PowerModeProfile::Pmp2,
+                limiter_threshold_dbfs: -4,
+                limiter_attack: LimiterSlew::Normal,
+                limiter_release: LimiterSlew::Normal,
+                soft_clip: true,
+            }),
+            Self::HighOutput => Some(ListeningPreset {
+                pm_profile: PowerModeProfile::Pmp4,
+                limiter_threshold_dbfs: -3,
+                limiter_attack: LimiterSlew::Fast,
+                limiter_release: LimiterSlew::Normal,
+                soft_clip: true,
+            }),
+            Self::LateNight => Some(ListeningPreset {
+                pm_profile: PowerModeProfile::Pmp0,
+                limiter_threshold_dbfs: -18,
+                limiter_attack: LimiterSlew::Normal,
+                limiter_release: LimiterSlew::Slow,
+                soft_clip: false,
+            }),
+            Self::Custom => None,
+        }
+    }
+
     /// Canonical lowercase D-Bus/serde identifier.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

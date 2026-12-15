@@ -108,6 +108,12 @@ async fn controller_diag_channel_serializes_diagnostics_and_clear_faults() {
         serde_json::from_str(&iface.get_diagnostics().await.expect("get_diagnostics"))
             .expect("parse AmpDiag");
     assert_eq!(diag_io_err.health, HealthStatus::Error);
+    assert!(diag_io_err.error.is_some());
+    assert_eq!(diag_io_err.limiter_enabled, None);
+    assert_eq!(diag_io_err.limiter_threshold_dbfs, None);
+    assert_eq!(diag_io_err.limiter_slew, None);
+    assert_eq!(diag_io_err.soft_clip, None);
+    assert_eq!(diag_io_err.power_mode_profile, None);
 
     // Verify D-Bus tuning property getters reflect default Everyday tuning.
     assert_eq!(iface.listening_profile().await, "everyday");
@@ -118,15 +124,20 @@ async fn controller_diag_channel_serializes_diagnostics_and_clear_faults() {
     assert_eq!(iface.limiter_release().await, "normal");
     assert!(iface.soft_clip().await);
 
-    // StateFile::load rejects out-of-bounds persisted tuning.
+    // StateFile::load degrades out-of-bounds persisted tuning to AmpTuning::default()
+    // while preserving user level_raw and muted so boot availability is maintained.
     let bad_path = dir.path().join("bad-amp-state.json");
     std::fs::write(
         &bad_path,
         r#"{"level_raw":100,"muted":false,"tuning":{"profile":"everyday","volume_cap_db":5,"pm_profile":"Pmp2","limiter_threshold_dbfs":-4,"limiter_attack":"Normal","limiter_release":"Normal","soft_clip":true}}"#,
     )
     .expect("write bad state");
-    StateFile::new(&bad_path).load().unwrap_err();
-    assert!(diag_io_err.error.is_some());
+    let loaded = StateFile::new(&bad_path)
+        .load()
+        .expect("should degrade safely");
+    assert_eq!(loaded.level_raw, 100);
+    assert!(!loaded.muted);
+    assert_eq!(loaded.tuning, audio_manager::AmpTuning::default());
 
     shutdown_tx.send(()).await.expect("shutdown");
     task.await.expect("controller task");

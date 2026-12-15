@@ -251,6 +251,19 @@ impl AudioManagerInterface {
             let i2c_bus = dev.i2c_bus();
             let i2c_address: Box<str> = dev.i2c_address().to_string().into();
             let profile_label: Box<str> = tuning.profile.label().into();
+            let hw_settings = dev.read_settings_async().await.ok();
+            let limiter_enabled = hw_settings.map(|s| s.limiter_enabled);
+            let limiter_threshold_dbfs = hw_settings.map(|s| s.limiter_threshold_dbfs);
+            let limiter_slew: Option<Box<str>> = hw_settings.map(|s| {
+                format!(
+                    "{} / {}",
+                    s.limiter_attack.label(),
+                    s.limiter_release.label()
+                )
+                .into()
+            });
+            let soft_clip = hw_settings.map(|s| s.soft_clip);
+            let pmp_display: Option<Box<str>> = hw_settings.map(|s| s.pm_profile.label().into());
             match dev.read_status_async().await {
                 Ok(status) => {
                     let live_faults: Vec<Box<str>> = status
@@ -286,18 +299,11 @@ impl AudioManagerInterface {
                         error: None,
                         listening_profile: Some(profile_label),
                         volume_cap_db: Some(tuning.volume_cap_db),
-                        power_mode_profile: Some(tuning.pm_profile.label().into()),
-                        limiter_enabled: Some(true),
-                        limiter_threshold_dbfs: Some(tuning.limiter_threshold_dbfs),
-                        limiter_slew: Some(
-                            format!(
-                                "{} / {}",
-                                tuning.limiter_attack.label(),
-                                tuning.limiter_release.label()
-                            )
-                            .into(),
-                        ),
-                        soft_clip: Some(tuning.soft_clip),
+                        power_mode_profile: pmp_display,
+                        limiter_enabled,
+                        limiter_threshold_dbfs,
+                        limiter_slew,
+                        soft_clip,
                     }
                 }
                 Err(e) => AmpDiag {

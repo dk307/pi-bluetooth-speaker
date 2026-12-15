@@ -63,27 +63,13 @@ impl AmpTuning {
     /// # Errors
     /// Returns an error for `Pmp1`, `Pmp3`, `Pmp5Custom`, or unrecognized names.
     pub fn parse_pm_profile(raw: &str) -> Result<PowerModeProfile, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "pmp0" | "0" => Ok(PowerModeProfile::Pmp0),
-            "pmp2" | "2" => Ok(PowerModeProfile::Pmp2),
-            "pmp4" | "4" => Ok(PowerModeProfile::Pmp4),
-            _ => Err(format!(
-                "invalid power mode profile '{raw}': expected pmp0, pmp2, or pmp4"
-            )),
-        }
+        PowerModeProfile::parse_allowed(raw)
     }
 
     /// Canonical lowercase label for an allowed [`PowerModeProfile`].
     #[must_use]
     pub const fn pm_profile_str(pm: PowerModeProfile) -> &'static str {
-        match pm {
-            PowerModeProfile::Pmp0 => "pmp0",
-            PowerModeProfile::Pmp1 => "pmp1",
-            PowerModeProfile::Pmp2 => "pmp2",
-            PowerModeProfile::Pmp3 => "pmp3",
-            PowerModeProfile::Pmp4 => "pmp4",
-            PowerModeProfile::Pmp5Custom => "pmp5",
-        }
+        pm.as_str()
     }
 
     /// Validates all tuning bounds.
@@ -142,44 +128,17 @@ impl AmpTuning {
     /// Applies a [`ListeningProfile`] preset while preserving `volume_cap_db`.
     #[must_use]
     pub const fn with_profile(self, profile: ListeningProfile) -> Self {
-        match profile {
-            ListeningProfile::Reference => Self {
+        match profile.preset() {
+            Some(preset) => Self {
                 profile,
                 volume_cap_db: self.volume_cap_db,
-                pm_profile: PowerModeProfile::Pmp2,
-                limiter_threshold_dbfs: -2,
-                limiter_attack: LimiterSlew::Fast,
-                limiter_release: LimiterSlew::Slow,
-                soft_clip: false,
+                pm_profile: preset.pm_profile,
+                limiter_threshold_dbfs: preset.limiter_threshold_dbfs,
+                limiter_attack: preset.limiter_attack,
+                limiter_release: preset.limiter_release,
+                soft_clip: preset.soft_clip,
             },
-            ListeningProfile::Everyday => Self {
-                profile,
-                volume_cap_db: self.volume_cap_db,
-                pm_profile: PowerModeProfile::Pmp2,
-                limiter_threshold_dbfs: -4,
-                limiter_attack: LimiterSlew::Normal,
-                limiter_release: LimiterSlew::Normal,
-                soft_clip: true,
-            },
-            ListeningProfile::HighOutput => Self {
-                profile,
-                volume_cap_db: self.volume_cap_db,
-                pm_profile: PowerModeProfile::Pmp4,
-                limiter_threshold_dbfs: -3,
-                limiter_attack: LimiterSlew::Fast,
-                limiter_release: LimiterSlew::Normal,
-                soft_clip: true,
-            },
-            ListeningProfile::LateNight => Self {
-                profile,
-                volume_cap_db: self.volume_cap_db,
-                pm_profile: PowerModeProfile::Pmp0,
-                limiter_threshold_dbfs: -18,
-                limiter_attack: LimiterSlew::Normal,
-                limiter_release: LimiterSlew::Slow,
-                soft_clip: false,
-            },
-            ListeningProfile::Custom => Self { profile, ..self },
+            None => Self { profile, ..self },
         }
     }
 

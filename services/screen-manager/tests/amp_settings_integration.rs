@@ -2,7 +2,7 @@
 
 use screen_manager::amp_settings::{
     AmpAutoSwitchPolicy, AmpControlKind, AmpLimiterSlew, AmpListeningProfile, AmpPowerModeProfile,
-    AmpSettingCommand, AmpSettingId, AmpSettingsBackend, AmpSettingsSnapshot,
+    AmpSettingCommand, AmpSettingEnumExt, AmpSettingId, AmpSettingsBackend, AmpSettingsSnapshot,
     MAX_LIMITER_THRESHOLD_DBFS, MAX_VOLUME_CAP_DB, MIN_LIMITER_THRESHOLD_DBFS, MIN_VOLUME_CAP_DB,
     MockAmpSettingsBackend, amp_rows, apply_amp_step, apply_amp_toggle, reset_amp_snapshot,
 };
@@ -58,10 +58,13 @@ fn enums_parse_step_and_round_trip() {
         AmpPowerModeProfile::Pmp2,
         AmpPowerModeProfile::Pmp4,
     ] {
-        assert_eq!(AmpPowerModeProfile::parse(pm.as_dbus_str()).unwrap(), pm);
+        assert_eq!(
+            AmpPowerModeProfile::parse_allowed(pm.as_dbus_str()).unwrap(),
+            pm
+        );
     }
-    AmpPowerModeProfile::parse("pmp1").unwrap_err();
-    AmpPowerModeProfile::parse("pmp3").unwrap_err();
+    AmpPowerModeProfile::parse_allowed("pmp1").unwrap_err();
+    AmpPowerModeProfile::parse_allowed("pmp3").unwrap_err();
     assert_eq!(AmpPowerModeProfile::Pmp0.step(1), AmpPowerModeProfile::Pmp2);
     assert_eq!(
         AmpPowerModeProfile::Pmp0.step(-1),
@@ -354,7 +357,7 @@ impl MockDbusAmp {
     }
     fn set_power_mode_profile(&self, p: &str) {
         let mut s = self.state.lock().unwrap();
-        s.pm_profile = AmpPowerModeProfile::parse(p).unwrap();
+        s.pm_profile = AmpPowerModeProfile::parse_allowed(p).unwrap();
         s.listening_profile = AmpListeningProfile::Custom;
     }
     fn set_limiter_threshold_dbfs(&self, dbfs: i16) {

@@ -346,14 +346,17 @@ pub struct AppShell {
     visualizer_settings: Arc<Mutex<crate::config::VisualizerSettings>>,
     cover_art_live_config: Rc<RefCell<Option<speaker_cover_art::SharedCoverArtConfig>>>,
     amp_snapshot: Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
-    amp_settings_backend: Rc<RefCell<Arc<dyn crate::amp_settings::AmpSettingsBackend>>>,
+    amp_settings_backend: Arc<dyn crate::amp_settings::AmpSettingsBackend>,
     amp_worker_tx: Rc<RefCell<Option<tokio::sync::mpsc::UnboundedSender<AmpWorkerRequest>>>>,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum AmpWorkerRequest {
     Fetch,
-    Apply(crate::amp_settings::AmpSettingCommand),
+    Apply {
+        cmd: crate::amp_settings::AmpSettingCommand,
+        prev: crate::amp_settings::AmpSettingsSnapshot,
+    },
 }
 
 impl Debug for AppShell {
@@ -476,9 +479,7 @@ impl AppShell {
             amp_snapshot: Arc::new(Mutex::new(
                 crate::amp_settings::AmpSettingsSnapshot::default(),
             )),
-            amp_settings_backend: Rc::new(RefCell::new(Arc::new(
-                crate::amp_settings::LiveAmpSettingsBackend,
-            ))),
+            amp_settings_backend: Arc::new(crate::amp_settings::LiveAmpSettingsBackend::new()),
             amp_worker_tx: Rc::new(RefCell::new(None)),
         };
 
@@ -2751,27 +2752,30 @@ impl AppShell {
         let viz_settings_ref = Arc::clone(&self.visualizer_settings);
         let viz_ctrl_ref = Rc::clone(&self.visualizer_ctrl);
         let amp_snap_ref = Arc::clone(&self.amp_snapshot);
-        let amp_backend_ref = Rc::clone(&self.amp_settings_backend);
+        let amp_backend_ref = Arc::clone(&self.amp_settings_backend);
         let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
         self.window.on_setting_step(move |id, dir| {
             if let Some(amp_id) = crate::amp_settings::AmpSettingId::from_key(id.as_str()) {
-                let cmd = {
+                let pending = {
                     let mut snap = amp_snap_ref
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let prev = *snap;
                     let cmd = crate::amp_settings::apply_amp_step(&mut snap, amp_id, dir);
-                    if let Some(w) = win.upgrade() {
+                    if cmd.is_some()
+                        && let Some(w) = win.upgrade()
+                    {
                         Self::apply_amp_rows_to_window(&w, &snap);
                     }
-                    cmd
+                    cmd.map(|c| (c, prev))
                 };
-                if let Some(cmd) = cmd {
+                if let Some((cmd, prev)) = pending {
                     Self::send_amp_worker_request(
                         &amp_worker_ref,
-                        &amp_backend_ref.borrow(),
+                        &amp_backend_ref,
                         &amp_snap_ref,
                         &win,
-                        AmpWorkerRequest::Apply(cmd),
+                        AmpWorkerRequest::Apply { cmd, prev },
                     );
                 }
                 return;
@@ -2874,23 +2878,23 @@ impl AppShell {
         win: slint::Weak<MainWindow>,
     ) {
         while let Some(item) = rx.recv().await {
-            let should_fetch = match item {
-                AmpWorkerRequest::Fetch => true,
-                AmpWorkerRequest::Apply(cmd) => {
+            let reconcile_fallback = match item {
+                AmpWorkerRequest::Fetch => Some(None),
+                AmpWorkerRequest::Apply { cmd, prev } => {
                     if let Err(e) = backend.apply_command(cmd).await {
                         tracing::warn!(
                             error = %e,
                             ?cmd,
                             "Failed to apply amplifier setting over D-Bus; reconciling"
                         );
-                        true
+                        Some(Some(prev))
                     } else {
-                        false
+                        None
                     }
                 }
             };
-            if should_fetch {
-                Self::reconcile_amp_snapshot(&backend, &snap_ref, &win).await;
+            if let Some(fallback) = reconcile_fallback {
+                Self::reconcile_amp_snapshot(&backend, &snap_ref, &win, fallback).await;
             }
         }
     }
@@ -2899,35 +2903,38 @@ impl AppShell {
         backend: &Arc<dyn crate::amp_settings::AmpSettingsBackend>,
         snap_ref: &Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
         win: &slint::Weak<MainWindow>,
+        fallback: Option<crate::amp_settings::AmpSettingsSnapshot>,
     ) {
-        match backend.fetch_snapshot().await {
-            Ok(fetched) => {
-                let snap_clone = Arc::clone(snap_ref);
-                let win_clone = win.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    *snap_clone
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = fetched;
-                    if let Some(w) = win_clone.upgrade() {
-                        Self::apply_amp_rows_to_window(&w, &fetched);
-                    }
-                });
-            }
+        let target = match backend.fetch_snapshot().await {
+            Ok(fetched) => Some(fetched),
             Err(e) => {
                 tracing::warn!(error = %e, "Failed to fetch amplifier settings over D-Bus");
+                fallback
             }
+        };
+        if let Some(resolved) = target {
+            let snap_clone = Arc::clone(snap_ref);
+            let win_clone = win.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                *snap_clone
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = resolved;
+                if let Some(w) = win_clone.upgrade() {
+                    Self::apply_amp_rows_to_window(&w, &resolved);
+                }
+            });
         }
     }
 
     fn setup_amplifier_callbacks(&self) {
         let win = self.window.as_weak();
         let amp_snap_ref = Arc::clone(&self.amp_snapshot);
-        let amp_backend_ref = Rc::clone(&self.amp_settings_backend);
+        let amp_backend_ref = Arc::clone(&self.amp_settings_backend);
         let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
         self.window.on_amplifier_clicked(move || {
             Self::send_amp_worker_request(
                 &amp_worker_ref,
-                &amp_backend_ref.borrow(),
+                &amp_backend_ref,
                 &amp_snap_ref,
                 &win,
                 AmpWorkerRequest::Fetch,
@@ -2936,25 +2943,26 @@ impl AppShell {
 
         let win_reset = self.window.as_weak();
         let amp_snap_ref = Arc::clone(&self.amp_snapshot);
-        let amp_backend_ref = Rc::clone(&self.amp_settings_backend);
+        let amp_backend_ref = Arc::clone(&self.amp_settings_backend);
         let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
         self.window.on_reset_amp_settings(move || {
-            let cmd = {
+            let (cmd, prev) = {
                 let mut snap = amp_snap_ref
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let prev = *snap;
                 let cmd = crate::amp_settings::reset_amp_snapshot(&mut snap);
                 if let Some(w) = win_reset.upgrade() {
                     Self::apply_amp_rows_to_window(&w, &snap);
                 }
-                cmd
+                (cmd, prev)
             };
             Self::send_amp_worker_request(
                 &amp_worker_ref,
-                &amp_backend_ref.borrow(),
+                &amp_backend_ref,
                 &amp_snap_ref,
                 &win_reset,
-                AmpWorkerRequest::Apply(cmd),
+                AmpWorkerRequest::Apply { cmd, prev },
             );
         });
     }
@@ -2970,28 +2978,31 @@ impl AppShell {
         let viz_settings_ref = Arc::clone(&self.visualizer_settings);
         let viz_ctrl_ref = Rc::clone(&self.visualizer_ctrl);
         let amp_snap_ref = Arc::clone(&self.amp_snapshot);
-        let amp_backend_ref = Rc::clone(&self.amp_settings_backend);
+        let amp_backend_ref = Arc::clone(&self.amp_settings_backend);
         let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
         self.window.on_setting_toggle(move |id, right_selected| {
             if let Some(amp_id) = crate::amp_settings::AmpSettingId::from_key(id.as_str()) {
-                let cmd = {
+                let pending = {
                     let mut snap = amp_snap_ref
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let prev = *snap;
                     let cmd =
                         crate::amp_settings::apply_amp_toggle(&mut snap, amp_id, right_selected);
-                    if let Some(w) = win.upgrade() {
+                    if cmd.is_some()
+                        && let Some(w) = win.upgrade()
+                    {
                         Self::apply_amp_rows_to_window(&w, &snap);
                     }
-                    cmd
+                    cmd.map(|c| (c, prev))
                 };
-                if let Some(cmd) = cmd {
+                if let Some((cmd, prev)) = pending {
                     Self::send_amp_worker_request(
                         &amp_worker_ref,
-                        &amp_backend_ref.borrow(),
+                        &amp_backend_ref,
                         &amp_snap_ref,
                         &win,
-                        AmpWorkerRequest::Apply(cmd),
+                        AmpWorkerRequest::Apply { cmd, prev },
                     );
                 }
                 return;

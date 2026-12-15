@@ -79,8 +79,15 @@ impl StateFile {
     /// # Errors
     /// Returns [`AmpError`] on I/O or JSON deserialization failure.
     pub fn load(&self) -> AmpResult<AmpState> {
-        let state: AmpState = load_json_or_default(&self.path)?;
-        state.tuning.validate().map_err(AmpError::internal)?;
+        let mut state: AmpState = load_json_or_default(&self.path)?;
+        if let Err(e) = state.tuning.validate() {
+            tracing::warn!(
+                error = %e,
+                path = %self.path.display(),
+                "Invalid persisted amp tuning; reverting tuning to safe defaults"
+            );
+            state.tuning = crate::amp_state::AmpTuning::default();
+        }
         debug!(path = %self.path.display(), ?state, "Loaded amp state");
         Ok(state)
     }
