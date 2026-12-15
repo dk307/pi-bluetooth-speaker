@@ -10,14 +10,14 @@
 
 use crate::config::{
     BtUpgradeThresholdPx, BtUpgradeTimeoutMs, CODEC_HUD_TIMEOUT_STEP_MS, CodecHudTimeoutMs,
-    CoreConfig, LinearPreset, LinearVizConfig, MAX_CODEC_HUD_TIMEOUT_MS,
-    MAX_VISUALIZER_AUTO_START_SECS, MAX_VIZ_SILENCE_GATE_DB, MAX_VIZ_TILT_QUARTER_DB,
-    MAX_VOLUME_HUD_FADE_MS, MAX_VOLUME_HUD_TIMEOUT_MS, MAX_VOLUME_STEP_PERCENT,
-    MIN_CODEC_HUD_TIMEOUT_MS, MIN_VISUALIZER_AUTO_START_SECS, MIN_VIZ_SILENCE_GATE_DB,
-    MIN_VIZ_TILT_QUARTER_DB, MIN_VOLUME_HUD_FADE_MS, MIN_VOLUME_HUD_TIMEOUT_MS,
-    MIN_VOLUME_STEP_PERCENT, MarqueeFps, NegativeCacheTtlMins, TitleDisplayMode,
-    VISUALIZER_AUTO_START_STEP_SECS, VOLUME_HUD_FADE_STEP_MS, VisualizerAutoStartSecs,
-    VisualizerMode, VolumeHudFadeMs, VolumeHudTimeoutMs, VolumeStepPercent,
+    CoreConfig, MAX_CODEC_HUD_TIMEOUT_MS, MAX_VISUALIZER_AUTO_START_SECS, MAX_VIZ_SILENCE_GATE_DB,
+    MAX_VIZ_TILT_QUARTER_DB, MAX_VOLUME_HUD_FADE_MS, MAX_VOLUME_HUD_TIMEOUT_MS,
+    MAX_VOLUME_STEP_PERCENT, MIN_CODEC_HUD_TIMEOUT_MS, MIN_VISUALIZER_AUTO_START_SECS,
+    MIN_VIZ_SILENCE_GATE_DB, MIN_VIZ_TILT_QUARTER_DB, MIN_VOLUME_HUD_FADE_MS,
+    MIN_VOLUME_HUD_TIMEOUT_MS, MIN_VOLUME_STEP_PERCENT, MarqueeFps, NegativeCacheTtlMins,
+    TitleDisplayMode, VISUALIZER_AUTO_START_STEP_SECS, VOLUME_HUD_FADE_STEP_MS,
+    VisualizerAutoStartSecs, VisualizerMode, VolumeHudFadeMs, VolumeHudTimeoutMs,
+    VolumeStepPercent,
 };
 
 /// Visibility tier for a setting on the Screen Settings UI.
@@ -39,8 +39,14 @@ pub enum SettingTier {
     VizNebulaRing,
     /// Dedicated settings sub-screen for Circular Bars.
     VizCircularBars,
+    /// Dedicated settings sub-screen for Silk Wave.
+    VizSilkWave,
+    /// Dedicated settings sub-screen for Northern Aurora.
+    VizNorthernAurora,
     /// Dedicated settings sub-screen for Spectrum Bars.
     VizSpectrumBars,
+    /// Dedicated settings sub-screen for LED Matrix.
+    VizLedMatrix,
     /// Hidden by default; revealed only after entering the Advanced sub-screen.
     Advanced,
 }
@@ -59,7 +65,10 @@ impl SettingTier {
             VisualizerMode::LiquidHalo => Self::VizLiquidHalo,
             VisualizerMode::NebulaRing => Self::VizNebulaRing,
             VisualizerMode::CircularBars => Self::VizCircularBars,
-            VisualizerMode::LinearSpectrum => Self::VizSpectrumBars,
+            VisualizerMode::SilkWave => Self::VizSilkWave,
+            VisualizerMode::NorthernAurora => Self::VizNorthernAurora,
+            VisualizerMode::SpectrumBars => Self::VizSpectrumBars,
+            VisualizerMode::LedMatrix => Self::VizLedMatrix,
         }
     }
 }
@@ -91,13 +100,9 @@ pub enum RadialParam {
     ShowPeaks,
 }
 
-/// Customizable parameter for the [`VisualizerMode::LinearSpectrum`] settings screen.
+/// Customizable parameter for a per-visualizer linear settings screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinearParam {
-    /// Curated one-tap preset (`Liquid Horizon`, `Northern Aurora`, `Luminous Pillars`, `Center Pulse`, `Studio LED`, `Custom`).
-    Preset,
-    /// Visual rendering style (`Silk Wave`, `Pillars`, `Aurora`, `LED Matrix`).
-    Style,
     /// Horizontal frequency layout (`Center Bass` vs `Classic L-R`).
     Layout,
     /// Vertical baseline topology (`Reflex`, `Symmetric`, `Grounded`).
@@ -118,7 +123,7 @@ pub enum LinearParam {
     ReflexRatio,
     /// Peak-hold indicator style (`Gravity Ember`, `Fade Cap`, `Peak Line`, `Off`).
     PeakStyle,
-    /// Procedural LED cell pitch (`8 px`, `10 px`, `12 px`).
+    /// Procedural LED cell pitch (`8 px`, `10 px`, `12 px`, LED Matrix only).
     LedPitch,
     /// Subtle horizontal reference grid (`Off` vs `On`).
     ShowGrid,
@@ -147,7 +152,7 @@ pub enum SettingId {
     VisualizerAutoStart,
     /// Delay in seconds before auto-starting the visualizer (`1..=60` s).
     VisualizerAutoStartSecs,
-    /// Default visualization mode (`Liquid Halo`, `Nebula Ring`, `Circular Bars`, `Spectrum Bars`).
+    /// Default visualization mode (`Liquid Halo`, `Nebula Ring`, `Circular Bars`, `Silk Wave`, `Northern Aurora`, `Spectrum Bars`, `LED Matrix`).
     DefaultVisualizer,
     /// Force 60 FPS on music visualizations (`30` = ~33 Hz vs `60` = 60 Hz).
     VisualizerFps,
@@ -157,8 +162,8 @@ pub enum SettingId {
     VisualizerSilenceGate,
     /// Per-visualizer radial setting for `(mode, param)`.
     Radial(VisualizerMode, RadialParam),
-    /// Per-visualizer linear spectrum setting (`LinearSpectrum`).
-    Linear(LinearParam),
+    /// Per-visualizer linear setting for `(mode, param)`.
+    Linear(VisualizerMode, LinearParam),
     /// Dynamic Material 3 cover-art theming mode (`Off`, `Harmonize`, `Subtle Tint`, `Auto Cover`).
     CoverThemeMode,
     /// Enable external track artwork lookup for MPD radio streams.
@@ -189,7 +194,7 @@ pub enum SettingId {
 
 impl SettingId {
     /// All variants of [`SettingId`], used to prove catalog completeness at compile time.
-    pub const ALL: [Self; 70] = [
+    pub const ALL: [Self; 104] = [
         Self::CoverThemeMode,
         Self::TitleDisplayMode,
         Self::MarqueeFps,
@@ -248,22 +253,59 @@ impl SettingId {
         Self::Radial(VisualizerMode::CircularBars, RadialParam::Rotation),
         Self::Radial(VisualizerMode::CircularBars, RadialParam::IdleBreath),
         Self::Radial(VisualizerMode::CircularBars, RadialParam::ShowPeaks),
-        // Spectrum Bars (15)
-        Self::Linear(LinearParam::Preset),
-        Self::Linear(LinearParam::Style),
-        Self::Linear(LinearParam::Layout),
-        Self::Linear(LinearParam::Horizon),
-        Self::Linear(LinearParam::AgcMode),
-        Self::Linear(LinearParam::Reactivity),
-        Self::Linear(LinearParam::Smoothness),
-        Self::Linear(LinearParam::Vibrancy),
-        Self::Linear(LinearParam::Glow),
-        Self::Linear(LinearParam::BeatAccent),
-        Self::Linear(LinearParam::ReflexRatio),
-        Self::Linear(LinearParam::PeakStyle),
-        Self::Linear(LinearParam::LedPitch),
-        Self::Linear(LinearParam::ShowGrid),
-        Self::Linear(LinearParam::IdleBreath),
+        // Silk Wave (12)
+        Self::Linear(VisualizerMode::SilkWave, LinearParam::Layout),
+        Self::Linear(VisualizerMode::SilkWave, LinearParam::Horizon),
+        Self::Linear(VisualizerMode::SilkWave, LinearParam::AgcMode),
+        Self::Linear(VisualizerMode::SilkWave, LinearParam::Reactivity),
+        Self::Linear(VisualizerMode::SilkWave, LinearParam::Smoothness),
+        Self::Linear(VisualizerMode::SilkWave, LinearParam::Vibrancy),
+        Self::Linear(VisualizerMode::SilkWave, LinearParam::Glow),
+        Self::Linear(VisualizerMode::SilkWave, LinearParam::BeatAccent),
+        Self::Linear(VisualizerMode::SilkWave, LinearParam::ReflexRatio),
+        Self::Linear(VisualizerMode::SilkWave, LinearParam::PeakStyle),
+        Self::Linear(VisualizerMode::SilkWave, LinearParam::ShowGrid),
+        Self::Linear(VisualizerMode::SilkWave, LinearParam::IdleBreath),
+        // Northern Aurora (12)
+        Self::Linear(VisualizerMode::NorthernAurora, LinearParam::Layout),
+        Self::Linear(VisualizerMode::NorthernAurora, LinearParam::Horizon),
+        Self::Linear(VisualizerMode::NorthernAurora, LinearParam::AgcMode),
+        Self::Linear(VisualizerMode::NorthernAurora, LinearParam::Reactivity),
+        Self::Linear(VisualizerMode::NorthernAurora, LinearParam::Smoothness),
+        Self::Linear(VisualizerMode::NorthernAurora, LinearParam::Vibrancy),
+        Self::Linear(VisualizerMode::NorthernAurora, LinearParam::Glow),
+        Self::Linear(VisualizerMode::NorthernAurora, LinearParam::BeatAccent),
+        Self::Linear(VisualizerMode::NorthernAurora, LinearParam::ReflexRatio),
+        Self::Linear(VisualizerMode::NorthernAurora, LinearParam::PeakStyle),
+        Self::Linear(VisualizerMode::NorthernAurora, LinearParam::ShowGrid),
+        Self::Linear(VisualizerMode::NorthernAurora, LinearParam::IdleBreath),
+        // Spectrum Bars (12)
+        Self::Linear(VisualizerMode::SpectrumBars, LinearParam::Layout),
+        Self::Linear(VisualizerMode::SpectrumBars, LinearParam::Horizon),
+        Self::Linear(VisualizerMode::SpectrumBars, LinearParam::AgcMode),
+        Self::Linear(VisualizerMode::SpectrumBars, LinearParam::Reactivity),
+        Self::Linear(VisualizerMode::SpectrumBars, LinearParam::Smoothness),
+        Self::Linear(VisualizerMode::SpectrumBars, LinearParam::Vibrancy),
+        Self::Linear(VisualizerMode::SpectrumBars, LinearParam::Glow),
+        Self::Linear(VisualizerMode::SpectrumBars, LinearParam::BeatAccent),
+        Self::Linear(VisualizerMode::SpectrumBars, LinearParam::ReflexRatio),
+        Self::Linear(VisualizerMode::SpectrumBars, LinearParam::PeakStyle),
+        Self::Linear(VisualizerMode::SpectrumBars, LinearParam::ShowGrid),
+        Self::Linear(VisualizerMode::SpectrumBars, LinearParam::IdleBreath),
+        // LED Matrix (13)
+        Self::Linear(VisualizerMode::LedMatrix, LinearParam::Layout),
+        Self::Linear(VisualizerMode::LedMatrix, LinearParam::Horizon),
+        Self::Linear(VisualizerMode::LedMatrix, LinearParam::AgcMode),
+        Self::Linear(VisualizerMode::LedMatrix, LinearParam::Reactivity),
+        Self::Linear(VisualizerMode::LedMatrix, LinearParam::Smoothness),
+        Self::Linear(VisualizerMode::LedMatrix, LinearParam::Vibrancy),
+        Self::Linear(VisualizerMode::LedMatrix, LinearParam::Glow),
+        Self::Linear(VisualizerMode::LedMatrix, LinearParam::BeatAccent),
+        Self::Linear(VisualizerMode::LedMatrix, LinearParam::ReflexRatio),
+        Self::Linear(VisualizerMode::LedMatrix, LinearParam::PeakStyle),
+        Self::Linear(VisualizerMode::LedMatrix, LinearParam::LedPitch),
+        Self::Linear(VisualizerMode::LedMatrix, LinearParam::ShowGrid),
+        Self::Linear(VisualizerMode::LedMatrix, LinearParam::IdleBreath),
     ];
 
     /// Stable slug key used to identify this setting across the Rust/Slint boundary.
@@ -297,7 +339,7 @@ impl SettingId {
             Self::BtUpgradeTimeoutMs => "bt_upgrade_timeout_ms",
             Self::NegativeCacheTtlMins => "negative_cache_ttl_mins",
             Self::Radial(mode, param) => radial_setting_key(mode, param),
-            Self::Linear(param) => linear_setting_key(param),
+            Self::Linear(mode, param) => linear_setting_key(mode, param),
         }
     }
 
@@ -637,22 +679,59 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
     radial_descriptor(VisualizerMode::CircularBars, RadialParam::Rotation),
     radial_descriptor(VisualizerMode::CircularBars, RadialParam::IdleBreath),
     radial_descriptor(VisualizerMode::CircularBars, RadialParam::ShowPeaks),
+    // Silk Wave
+    linear_descriptor(VisualizerMode::SilkWave, LinearParam::Layout),
+    linear_descriptor(VisualizerMode::SilkWave, LinearParam::Horizon),
+    linear_descriptor(VisualizerMode::SilkWave, LinearParam::AgcMode),
+    linear_descriptor(VisualizerMode::SilkWave, LinearParam::Reactivity),
+    linear_descriptor(VisualizerMode::SilkWave, LinearParam::Smoothness),
+    linear_descriptor(VisualizerMode::SilkWave, LinearParam::Vibrancy),
+    linear_descriptor(VisualizerMode::SilkWave, LinearParam::Glow),
+    linear_descriptor(VisualizerMode::SilkWave, LinearParam::BeatAccent),
+    linear_descriptor(VisualizerMode::SilkWave, LinearParam::ReflexRatio),
+    linear_descriptor(VisualizerMode::SilkWave, LinearParam::PeakStyle),
+    linear_descriptor(VisualizerMode::SilkWave, LinearParam::ShowGrid),
+    linear_descriptor(VisualizerMode::SilkWave, LinearParam::IdleBreath),
+    // Northern Aurora
+    linear_descriptor(VisualizerMode::NorthernAurora, LinearParam::Layout),
+    linear_descriptor(VisualizerMode::NorthernAurora, LinearParam::Horizon),
+    linear_descriptor(VisualizerMode::NorthernAurora, LinearParam::AgcMode),
+    linear_descriptor(VisualizerMode::NorthernAurora, LinearParam::Reactivity),
+    linear_descriptor(VisualizerMode::NorthernAurora, LinearParam::Smoothness),
+    linear_descriptor(VisualizerMode::NorthernAurora, LinearParam::Vibrancy),
+    linear_descriptor(VisualizerMode::NorthernAurora, LinearParam::Glow),
+    linear_descriptor(VisualizerMode::NorthernAurora, LinearParam::BeatAccent),
+    linear_descriptor(VisualizerMode::NorthernAurora, LinearParam::ReflexRatio),
+    linear_descriptor(VisualizerMode::NorthernAurora, LinearParam::PeakStyle),
+    linear_descriptor(VisualizerMode::NorthernAurora, LinearParam::ShowGrid),
+    linear_descriptor(VisualizerMode::NorthernAurora, LinearParam::IdleBreath),
     // Spectrum Bars
-    linear_descriptor(LinearParam::Preset),
-    linear_descriptor(LinearParam::Style),
-    linear_descriptor(LinearParam::Layout),
-    linear_descriptor(LinearParam::Horizon),
-    linear_descriptor(LinearParam::AgcMode),
-    linear_descriptor(LinearParam::Reactivity),
-    linear_descriptor(LinearParam::Smoothness),
-    linear_descriptor(LinearParam::Vibrancy),
-    linear_descriptor(LinearParam::Glow),
-    linear_descriptor(LinearParam::BeatAccent),
-    linear_descriptor(LinearParam::ReflexRatio),
-    linear_descriptor(LinearParam::PeakStyle),
-    linear_descriptor(LinearParam::LedPitch),
-    linear_descriptor(LinearParam::ShowGrid),
-    linear_descriptor(LinearParam::IdleBreath),
+    linear_descriptor(VisualizerMode::SpectrumBars, LinearParam::Layout),
+    linear_descriptor(VisualizerMode::SpectrumBars, LinearParam::Horizon),
+    linear_descriptor(VisualizerMode::SpectrumBars, LinearParam::AgcMode),
+    linear_descriptor(VisualizerMode::SpectrumBars, LinearParam::Reactivity),
+    linear_descriptor(VisualizerMode::SpectrumBars, LinearParam::Smoothness),
+    linear_descriptor(VisualizerMode::SpectrumBars, LinearParam::Vibrancy),
+    linear_descriptor(VisualizerMode::SpectrumBars, LinearParam::Glow),
+    linear_descriptor(VisualizerMode::SpectrumBars, LinearParam::BeatAccent),
+    linear_descriptor(VisualizerMode::SpectrumBars, LinearParam::ReflexRatio),
+    linear_descriptor(VisualizerMode::SpectrumBars, LinearParam::PeakStyle),
+    linear_descriptor(VisualizerMode::SpectrumBars, LinearParam::ShowGrid),
+    linear_descriptor(VisualizerMode::SpectrumBars, LinearParam::IdleBreath),
+    // LED Matrix
+    linear_descriptor(VisualizerMode::LedMatrix, LinearParam::Layout),
+    linear_descriptor(VisualizerMode::LedMatrix, LinearParam::Horizon),
+    linear_descriptor(VisualizerMode::LedMatrix, LinearParam::AgcMode),
+    linear_descriptor(VisualizerMode::LedMatrix, LinearParam::Reactivity),
+    linear_descriptor(VisualizerMode::LedMatrix, LinearParam::Smoothness),
+    linear_descriptor(VisualizerMode::LedMatrix, LinearParam::Vibrancy),
+    linear_descriptor(VisualizerMode::LedMatrix, LinearParam::Glow),
+    linear_descriptor(VisualizerMode::LedMatrix, LinearParam::BeatAccent),
+    linear_descriptor(VisualizerMode::LedMatrix, LinearParam::ReflexRatio),
+    linear_descriptor(VisualizerMode::LedMatrix, LinearParam::PeakStyle),
+    linear_descriptor(VisualizerMode::LedMatrix, LinearParam::LedPitch),
+    linear_descriptor(VisualizerMode::LedMatrix, LinearParam::ShowGrid),
+    linear_descriptor(VisualizerMode::LedMatrix, LinearParam::IdleBreath),
 ];
 
 const fn radial_descriptor(mode: VisualizerMode, param: RadialParam) -> SettingDescriptor {
@@ -773,10 +852,9 @@ const fn radial_setting_key(mode: VisualizerMode, param: RadialParam) -> &'stati
     }
 }
 
-const fn linear_descriptor(param: LinearParam) -> SettingDescriptor {
+const fn linear_descriptor(mode: VisualizerMode, param: LinearParam) -> SettingDescriptor {
+    let tier = SettingTier::for_visualizer(mode);
     let (label, control) = match param {
-        LinearParam::Preset => ("Spectrum Preset", SettingControl::Selector),
-        LinearParam::Style => ("Visual Style", SettingControl::Selector),
         LinearParam::Layout => (
             "Frequency Layout",
             SettingControl::TwoOption {
@@ -858,30 +936,79 @@ const fn linear_descriptor(param: LinearParam) -> SettingDescriptor {
         ),
     };
     SettingDescriptor {
-        id: SettingId::Linear(param),
+        id: SettingId::Linear(mode, param),
         label,
-        tier: SettingTier::VizSpectrumBars,
+        tier,
         control,
     }
 }
 
-const fn linear_setting_key(param: LinearParam) -> &'static str {
-    match param {
-        LinearParam::Preset => "viz_spectrum_bars_preset",
-        LinearParam::Style => "viz_spectrum_bars_style",
-        LinearParam::Layout => "viz_spectrum_bars_layout",
-        LinearParam::Horizon => "viz_spectrum_bars_horizon",
-        LinearParam::AgcMode => "viz_spectrum_bars_agc_mode",
-        LinearParam::Reactivity => "viz_spectrum_bars_reactivity",
-        LinearParam::Smoothness => "viz_spectrum_bars_smoothness",
-        LinearParam::Vibrancy => "viz_spectrum_bars_vibrancy",
-        LinearParam::Glow => "viz_spectrum_bars_glow",
-        LinearParam::BeatAccent => "viz_spectrum_bars_beat_accent",
-        LinearParam::ReflexRatio => "viz_spectrum_bars_reflex_ratio",
-        LinearParam::PeakStyle => "viz_spectrum_bars_peak_style",
-        LinearParam::LedPitch => "viz_spectrum_bars_led_pitch",
-        LinearParam::ShowGrid => "viz_spectrum_bars_show_grid",
-        LinearParam::IdleBreath => "viz_spectrum_bars_idle_breath",
+const fn linear_setting_key(mode: VisualizerMode, param: LinearParam) -> &'static str {
+    match (mode, param) {
+        (VisualizerMode::SilkWave, LinearParam::Layout) => "viz_silk_wave_layout",
+        (VisualizerMode::SilkWave, LinearParam::Horizon) => "viz_silk_wave_horizon",
+        (VisualizerMode::SilkWave, LinearParam::AgcMode) => "viz_silk_wave_agc_mode",
+        (VisualizerMode::SilkWave, LinearParam::Reactivity) => "viz_silk_wave_reactivity",
+        (VisualizerMode::SilkWave, LinearParam::Smoothness) => "viz_silk_wave_smoothness",
+        (VisualizerMode::SilkWave, LinearParam::Vibrancy) => "viz_silk_wave_vibrancy",
+        (VisualizerMode::SilkWave, LinearParam::Glow) => "viz_silk_wave_glow",
+        (VisualizerMode::SilkWave, LinearParam::BeatAccent) => "viz_silk_wave_beat_accent",
+        (VisualizerMode::SilkWave, LinearParam::ReflexRatio) => "viz_silk_wave_reflex_ratio",
+        (VisualizerMode::SilkWave, LinearParam::PeakStyle) => "viz_silk_wave_peak_style",
+        (VisualizerMode::SilkWave, LinearParam::ShowGrid) => "viz_silk_wave_show_grid",
+        (VisualizerMode::SilkWave, LinearParam::IdleBreath) => "viz_silk_wave_idle_breath",
+        (VisualizerMode::NorthernAurora, LinearParam::Layout) => "viz_northern_aurora_layout",
+        (VisualizerMode::NorthernAurora, LinearParam::Horizon) => "viz_northern_aurora_horizon",
+        (VisualizerMode::NorthernAurora, LinearParam::AgcMode) => "viz_northern_aurora_agc_mode",
+        (VisualizerMode::NorthernAurora, LinearParam::Reactivity) => {
+            "viz_northern_aurora_reactivity"
+        }
+        (VisualizerMode::NorthernAurora, LinearParam::Smoothness) => {
+            "viz_northern_aurora_smoothness"
+        }
+        (VisualizerMode::NorthernAurora, LinearParam::Vibrancy) => "viz_northern_aurora_vibrancy",
+        (VisualizerMode::NorthernAurora, LinearParam::Glow) => "viz_northern_aurora_glow",
+        (VisualizerMode::NorthernAurora, LinearParam::BeatAccent) => {
+            "viz_northern_aurora_beat_accent"
+        }
+        (VisualizerMode::NorthernAurora, LinearParam::ReflexRatio) => {
+            "viz_northern_aurora_reflex_ratio"
+        }
+        (VisualizerMode::NorthernAurora, LinearParam::PeakStyle) => {
+            "viz_northern_aurora_peak_style"
+        }
+        (VisualizerMode::NorthernAurora, LinearParam::ShowGrid) => "viz_northern_aurora_show_grid",
+        (VisualizerMode::NorthernAurora, LinearParam::IdleBreath) => {
+            "viz_northern_aurora_idle_breath"
+        }
+        (VisualizerMode::SpectrumBars, LinearParam::Layout) => "viz_spectrum_bars_layout",
+        (VisualizerMode::SpectrumBars, LinearParam::Horizon) => "viz_spectrum_bars_horizon",
+        (VisualizerMode::SpectrumBars, LinearParam::AgcMode) => "viz_spectrum_bars_agc_mode",
+        (VisualizerMode::SpectrumBars, LinearParam::Reactivity) => "viz_spectrum_bars_reactivity",
+        (VisualizerMode::SpectrumBars, LinearParam::Smoothness) => "viz_spectrum_bars_smoothness",
+        (VisualizerMode::SpectrumBars, LinearParam::Vibrancy) => "viz_spectrum_bars_vibrancy",
+        (VisualizerMode::SpectrumBars, LinearParam::Glow) => "viz_spectrum_bars_glow",
+        (VisualizerMode::SpectrumBars, LinearParam::BeatAccent) => "viz_spectrum_bars_beat_accent",
+        (VisualizerMode::SpectrumBars, LinearParam::ReflexRatio) => {
+            "viz_spectrum_bars_reflex_ratio"
+        }
+        (VisualizerMode::SpectrumBars, LinearParam::PeakStyle) => "viz_spectrum_bars_peak_style",
+        (VisualizerMode::SpectrumBars, LinearParam::ShowGrid) => "viz_spectrum_bars_show_grid",
+        (VisualizerMode::SpectrumBars, LinearParam::IdleBreath) => "viz_spectrum_bars_idle_breath",
+        (VisualizerMode::LedMatrix, LinearParam::Layout) => "viz_led_matrix_layout",
+        (VisualizerMode::LedMatrix, LinearParam::Horizon) => "viz_led_matrix_horizon",
+        (VisualizerMode::LedMatrix, LinearParam::AgcMode) => "viz_led_matrix_agc_mode",
+        (VisualizerMode::LedMatrix, LinearParam::Reactivity) => "viz_led_matrix_reactivity",
+        (VisualizerMode::LedMatrix, LinearParam::Smoothness) => "viz_led_matrix_smoothness",
+        (VisualizerMode::LedMatrix, LinearParam::Vibrancy) => "viz_led_matrix_vibrancy",
+        (VisualizerMode::LedMatrix, LinearParam::Glow) => "viz_led_matrix_glow",
+        (VisualizerMode::LedMatrix, LinearParam::BeatAccent) => "viz_led_matrix_beat_accent",
+        (VisualizerMode::LedMatrix, LinearParam::ReflexRatio) => "viz_led_matrix_reflex_ratio",
+        (VisualizerMode::LedMatrix, LinearParam::PeakStyle) => "viz_led_matrix_peak_style",
+        (VisualizerMode::LedMatrix, LinearParam::LedPitch) => "viz_led_matrix_led_pitch",
+        (VisualizerMode::LedMatrix, LinearParam::ShowGrid) => "viz_led_matrix_show_grid",
+        (VisualizerMode::LedMatrix, LinearParam::IdleBreath) => "viz_led_matrix_idle_breath",
+        _ => "viz_unused",
     }
 }
 
@@ -1107,7 +1234,7 @@ pub fn apply_toggle(config: &mut CoreConfig, id: SettingId, right_selected: bool
                 false
             }
         }
-        SettingId::Linear(param) => apply_linear_toggle(config, param, right_selected),
+        SettingId::Linear(mode, param) => apply_linear_toggle(config, mode, param, right_selected),
         SettingId::VolumeStepPercent
         | SettingId::VolumeHudTimeoutMs
         | SettingId::VolumeHudFadeMs
@@ -1125,41 +1252,34 @@ pub fn apply_toggle(config: &mut CoreConfig, id: SettingId, right_selected: bool
     }
 }
 
-fn mutate_linear_cfg(
+fn apply_linear_toggle(
     config: &mut CoreConfig,
-    mutate: impl FnOnce(&mut LinearVizConfig) -> bool,
+    mode: VisualizerMode,
+    param: LinearParam,
+    right_selected: bool,
 ) -> bool {
-    let cfg = &mut config.visualizer.spectrum_bars;
-    let prev = *cfg;
-    if !mutate(cfg) {
+    let Some(cfg) = config.visualizer.linear_config_mut(mode) else {
         return false;
-    }
-    if *cfg != prev {
-        cfg.preset = LinearPreset::Custom;
-    }
-    true
-}
-
-fn apply_linear_toggle(config: &mut CoreConfig, param: LinearParam, right_selected: bool) -> bool {
-    mutate_linear_cfg(config, |cfg| {
-        match param {
-            LinearParam::Layout => {
-                cfg.layout = if right_selected {
-                    crate::config::LinearLayout::ClassicLR
-                } else {
-                    crate::config::LinearLayout::CenterBass
-                };
-            }
-            LinearParam::ShowGrid => {
-                cfg.show_grid = right_selected;
-            }
-            LinearParam::IdleBreath => {
-                cfg.idle_breath = right_selected;
-            }
-            _ => return false,
+    };
+    match param {
+        LinearParam::Layout => {
+            cfg.layout = if right_selected {
+                crate::config::LinearLayout::ClassicLR
+            } else {
+                crate::config::LinearLayout::CenterBass
+            };
+            true
         }
-        true
-    })
+        LinearParam::ShowGrid => {
+            cfg.show_grid = right_selected;
+            true
+        }
+        LinearParam::IdleBreath => {
+            cfg.idle_breath = right_selected;
+            true
+        }
+        _ => false,
+    }
 }
 
 fn selector_value_text(config: &CoreConfig, id: SettingId) -> String {
@@ -1186,42 +1306,22 @@ fn selector_value_text(config: &CoreConfig, id: SettingId) -> String {
             .visualizer
             .radial_config(mode)
             .map_or_else(String::new, |c| c.agc_mode.display_name().to_string()),
-        SettingId::Linear(LinearParam::Preset) => config
+        SettingId::Linear(mode, LinearParam::Horizon) => config
             .visualizer
-            .spectrum_bars
-            .preset
-            .display_name()
-            .to_string(),
-        SettingId::Linear(LinearParam::Style) => config
+            .linear_config(mode)
+            .map_or_else(String::new, |c| c.horizon.display_name().to_string()),
+        SettingId::Linear(mode, LinearParam::AgcMode) => config
             .visualizer
-            .spectrum_bars
-            .style
-            .display_name()
-            .to_string(),
-        SettingId::Linear(LinearParam::Horizon) => config
+            .linear_config(mode)
+            .map_or_else(String::new, |c| c.agc_mode.display_name().to_string()),
+        SettingId::Linear(mode, LinearParam::PeakStyle) => config
             .visualizer
-            .spectrum_bars
-            .horizon
-            .display_name()
-            .to_string(),
-        SettingId::Linear(LinearParam::AgcMode) => config
+            .linear_config(mode)
+            .map_or_else(String::new, |c| c.peak_style.display_name().to_string()),
+        SettingId::Linear(mode, LinearParam::LedPitch) => config
             .visualizer
-            .spectrum_bars
-            .agc_mode
-            .display_name()
-            .to_string(),
-        SettingId::Linear(LinearParam::PeakStyle) => config
-            .visualizer
-            .spectrum_bars
-            .peak_style
-            .display_name()
-            .to_string(),
-        SettingId::Linear(LinearParam::LedPitch) => config
-            .visualizer
-            .spectrum_bars
-            .led_pitch
-            .display_name()
-            .to_string(),
+            .linear_config(mode)
+            .map_or_else(String::new, |c| c.led_pitch.display_name().to_string()),
         _ => String::new(),
     }
 }
@@ -1286,34 +1386,43 @@ fn apply_selector_step(config: &mut CoreConfig, id: SettingId, dir: i32) -> bool
                 false
             }
         }
-        SettingId::Linear(param) => apply_linear_selector_step(config, param, dir),
+        SettingId::Linear(mode, param) => apply_linear_selector_step(config, mode, param, dir),
         _ => false,
     }
 }
 
-fn apply_linear_selector_step(config: &mut CoreConfig, param: LinearParam, dir: i32) -> bool {
-    if matches!(param, LinearParam::Preset) {
-        let next = config.visualizer.spectrum_bars.preset.step(dir);
-        config.visualizer.spectrum_bars = LinearVizConfig::for_preset(next);
-        return true;
-    }
-    mutate_linear_cfg(config, |cfg| {
-        match param {
-            LinearParam::Style => cfg.style = cfg.style.step(dir),
-            LinearParam::Horizon => cfg.horizon = cfg.horizon.step(dir),
-            LinearParam::AgcMode => {
-                cfg.agc_mode = if dir < 0 {
-                    cfg.agc_mode.prev()
-                } else {
-                    cfg.agc_mode.next()
-                };
-            }
-            LinearParam::PeakStyle => cfg.peak_style = cfg.peak_style.step(dir),
-            LinearParam::LedPitch => cfg.led_pitch = cfg.led_pitch.step(dir),
-            _ => return false,
+fn apply_linear_selector_step(
+    config: &mut CoreConfig,
+    mode: VisualizerMode,
+    param: LinearParam,
+    dir: i32,
+) -> bool {
+    let Some(cfg) = config.visualizer.linear_config_mut(mode) else {
+        return false;
+    };
+    match param {
+        LinearParam::Horizon => {
+            cfg.horizon = cfg.horizon.step(dir);
+            true
         }
-        true
-    })
+        LinearParam::AgcMode => {
+            cfg.agc_mode = if dir < 0 {
+                cfg.agc_mode.prev()
+            } else {
+                cfg.agc_mode.next()
+            };
+            true
+        }
+        LinearParam::PeakStyle => {
+            cfg.peak_style = cfg.peak_style.step(dir);
+            true
+        }
+        LinearParam::LedPitch => {
+            cfg.led_pitch = cfg.led_pitch.step(dir);
+            true
+        }
+        _ => false,
+    }
 }
 
 fn stepper_value(config: &CoreConfig, id: SettingId) -> i32 {
@@ -1356,8 +1465,10 @@ fn stepper_value(config: &CoreConfig, id: SettingId) -> i32 {
                 _ => 0,
             }
         }
-        SettingId::Linear(param) => {
-            let cfg = config.visualizer.spectrum_bars;
+        SettingId::Linear(mode, param) => {
+            let Some(cfg) = config.visualizer.linear_config(mode) else {
+                return 0;
+            };
             match param {
                 LinearParam::Reactivity => i32::from(cfg.reactivity_pct),
                 LinearParam::Smoothness => i32::from(cfg.smoothness_pct),
@@ -1464,7 +1575,7 @@ fn set_stepper_value(config: &mut CoreConfig, id: SettingId, value: i32) -> bool
             true
         }
         SettingId::Radial(mode, param) => set_radial_stepper_value(config, mode, param, value),
-        SettingId::Linear(param) => set_linear_stepper_value(config, param, value),
+        SettingId::Linear(mode, param) => set_linear_stepper_value(config, mode, param, value),
         SettingId::CoverThemeMode
         | SettingId::TitleDisplayMode
         | SettingId::MarqueeFps
@@ -1485,31 +1596,42 @@ fn set_stepper_value(config: &mut CoreConfig, id: SettingId, value: i32) -> bool
     }
 }
 
-fn set_linear_stepper_value(config: &mut CoreConfig, param: LinearParam, value: i32) -> bool {
-    mutate_linear_cfg(config, |cfg| {
-        match param {
-            LinearParam::Reactivity => {
-                cfg.reactivity_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
-            }
-            LinearParam::Smoothness => {
-                cfg.smoothness_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
-            }
-            LinearParam::Vibrancy => {
-                cfg.vibrancy_pct = u8::try_from(value.clamp(0, 150)).expect("0..=150 in u8");
-            }
-            LinearParam::Glow => {
-                cfg.glow_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
-            }
-            LinearParam::BeatAccent => {
-                cfg.beat_accent_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
-            }
-            LinearParam::ReflexRatio => {
-                cfg.reflex_ratio_pct = u8::try_from(value.clamp(0, 45)).expect("0..=45 in u8");
-            }
-            _ => return false,
+fn set_linear_stepper_value(
+    config: &mut CoreConfig,
+    mode: VisualizerMode,
+    param: LinearParam,
+    value: i32,
+) -> bool {
+    let Some(cfg) = config.visualizer.linear_config_mut(mode) else {
+        return false;
+    };
+    match param {
+        LinearParam::Reactivity => {
+            cfg.reactivity_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+            true
         }
-        true
-    })
+        LinearParam::Smoothness => {
+            cfg.smoothness_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+            true
+        }
+        LinearParam::Vibrancy => {
+            cfg.vibrancy_pct = u8::try_from(value.clamp(0, 150)).expect("0..=150 in u8");
+            true
+        }
+        LinearParam::Glow => {
+            cfg.glow_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+            true
+        }
+        LinearParam::BeatAccent => {
+            cfg.beat_accent_pct = u8::try_from(value.clamp(0, 100)).expect("0..=100 in u8");
+            true
+        }
+        LinearParam::ReflexRatio => {
+            cfg.reflex_ratio_pct = u8::try_from(value.clamp(0, 45)).expect("0..=45 in u8");
+            true
+        }
+        _ => false,
+    }
 }
 
 fn set_radial_stepper_value(
@@ -1573,11 +1695,18 @@ fn two_option_is_right(config: &CoreConfig, id: SettingId) -> bool {
             .visualizer
             .radial_config(mode)
             .is_some_and(|c| c.show_peaks),
-        SettingId::Linear(LinearParam::Layout) => {
-            config.visualizer.spectrum_bars.layout == crate::config::LinearLayout::ClassicLR
-        }
-        SettingId::Linear(LinearParam::ShowGrid) => config.visualizer.spectrum_bars.show_grid,
-        SettingId::Linear(LinearParam::IdleBreath) => config.visualizer.spectrum_bars.idle_breath,
+        SettingId::Linear(mode, LinearParam::Layout) => config
+            .visualizer
+            .linear_config(mode)
+            .is_some_and(|c| c.layout == crate::config::LinearLayout::ClassicLR),
+        SettingId::Linear(mode, LinearParam::ShowGrid) => config
+            .visualizer
+            .linear_config(mode)
+            .is_some_and(|c| c.show_grid),
+        SettingId::Linear(mode, LinearParam::IdleBreath) => config
+            .visualizer
+            .linear_config(mode)
+            .is_some_and(|c| c.idle_breath),
         SettingId::CoverThemeMode
         | SettingId::VolumeStepPercent
         | SettingId::VolumeHudTimeoutMs
@@ -1592,6 +1721,6 @@ fn two_option_is_right(config: &CoreConfig, id: SettingId) -> bool {
         | SettingId::BtUpgradeTimeoutMs
         | SettingId::NegativeCacheTtlMins
         | SettingId::Radial(_, _)
-        | SettingId::Linear(_) => false,
+        | SettingId::Linear(_, _) => false,
     }
 }

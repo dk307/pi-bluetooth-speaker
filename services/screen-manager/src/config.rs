@@ -574,19 +574,28 @@ pub enum VisualizerMode {
     NebulaRing = 1,
     /// 48-spoke radial bars (Classic rounded bars or Organic Petals) with peak markers.
     CircularBars = 2,
-    /// 24-band Glasberg–Moore ERB linear bar spectrum analyzer.
-    LinearSpectrum = 3,
+    /// Dual-layer Catmull-Rom mountain wave with luminous ridge and soft echo.
+    SilkWave = 3,
+    /// Ambient vertical aurora light curtains with slow harmonic drift.
+    NorthernAurora = 4,
+    /// 24/48-band rounded SDF capsule pillars with gravity peak embers.
+    SpectrumBars = 5,
+    /// Aligned procedural LED matrix with subtle ghost cells and reference grid.
+    LedMatrix = 6,
 }
 
 impl VisualizerMode {
     /// Total number of registered visualizer screens.
-    pub const COUNT: i32 = 4;
+    pub const COUNT: i32 = 7;
 
-    const SLUGS: [(Self, &str); 4] = [
+    const SLUGS: [(Self, &str); 7] = [
         (Self::LiquidHalo, "liquid_halo"),
         (Self::NebulaRing, "nebula_ring"),
         (Self::CircularBars, "circular_bars"),
-        (Self::LinearSpectrum, "linear_spectrum"),
+        (Self::SilkWave, "silk_wave"),
+        (Self::NorthernAurora, "northern_aurora"),
+        (Self::SpectrumBars, "spectrum_bars"),
+        (Self::LedMatrix, "led_matrix"),
     ];
 
     /// Returns the canonical config slug.
@@ -603,13 +612,16 @@ impl VisualizerMode {
         "liquid_halo"
     }
 
-    /// Parses a canonical config slug (including legacy `"radial_fft"`) into [`VisualizerMode`].
+    /// Parses a canonical config slug (including legacy `"radial_fft"` and `"linear_spectrum"`) into [`VisualizerMode`].
     ///
     /// # Errors
     /// Returns a human-readable error if `slug` is not a recognized mode slug.
     pub fn parse_slug(slug: &str) -> Result<Self, String> {
         if slug == "radial_fft" {
             return Ok(Self::CircularBars);
+        }
+        if slug == "linear_spectrum" {
+            return Ok(Self::SpectrumBars);
         }
         Self::SLUGS
             .iter()
@@ -618,7 +630,8 @@ impl VisualizerMode {
             .ok_or_else(|| {
                 format!(
                     "invalid default_visualizer '{slug}': expected 'liquid_halo', 'nebula_ring', \
-                     'circular_bars', 'radial_fft', or 'linear_spectrum'"
+                     'circular_bars', 'radial_fft', 'silk_wave', 'northern_aurora', \
+                     'spectrum_bars', 'linear_spectrum', or 'led_matrix'"
                 )
             })
     }
@@ -630,18 +643,30 @@ impl VisualizerMode {
             Self::LiquidHalo => "Liquid Halo",
             Self::NebulaRing => "Nebula Ring",
             Self::CircularBars => "Circular Bars",
-            Self::LinearSpectrum => "Spectrum Bars",
+            Self::SilkWave => "Silk Wave",
+            Self::NorthernAurora => "Northern Aurora",
+            Self::SpectrumBars => "Spectrum Bars",
+            Self::LedMatrix => "LED Matrix",
         }
     }
 
     /// Returns `true` for the three radial visualizer modes.
     #[must_use]
     pub const fn is_radial(self) -> bool {
-        !matches!(self, Self::LinearSpectrum)
+        matches!(
+            self,
+            Self::LiquidHalo | Self::NebulaRing | Self::CircularBars
+        )
+    }
+
+    /// Returns `true` for the four linear visualizer modes.
+    #[must_use]
+    pub const fn is_linear(self) -> bool {
+        !self.is_radial()
     }
 
     /// Returns the [`RadialStyle`] corresponding to this mode and `bar_shape`, or `None` for
-    /// [`Self::LinearSpectrum`].
+    /// linear modes.
     #[must_use]
     pub const fn radial_style_for(self, bar_shape: BarShape) -> Option<RadialStyle> {
         match self {
@@ -651,17 +676,29 @@ impl VisualizerMode {
                 BarShape::Classic => RadialStyle::Bars,
                 BarShape::OrganicPetals => RadialStyle::Petals,
             }),
-            Self::LinearSpectrum => None,
+            Self::SilkWave | Self::NorthernAurora | Self::SpectrumBars | Self::LedMatrix => None,
         }
     }
 
-    /// Returns the default [`RadialStyle`] for this mode, or `None` for [`Self::LinearSpectrum`].
+    /// Returns the default [`RadialStyle`] for this mode, or `None` for linear modes.
     #[must_use]
     pub const fn radial_style(self) -> Option<RadialStyle> {
         self.radial_style_for(BarShape::Classic)
     }
 
-    /// Returns the Slint `visualizer_mode` integer index (`0..=3`).
+    /// Returns the [`LinearStyle`] corresponding to this mode, or `None` for radial modes.
+    #[must_use]
+    pub const fn linear_style(self) -> Option<LinearStyle> {
+        match self {
+            Self::SilkWave => Some(LinearStyle::SilkWave),
+            Self::NorthernAurora => Some(LinearStyle::Aurora),
+            Self::SpectrumBars => Some(LinearStyle::Pillars),
+            Self::LedMatrix => Some(LinearStyle::LedMatrix),
+            Self::LiquidHalo | Self::NebulaRing | Self::CircularBars => None,
+        }
+    }
+
+    /// Returns the Slint `visualizer_mode` integer index (`0..=6`).
     #[must_use]
     pub const fn as_index(self) -> i32 {
         self as i32
@@ -673,7 +710,10 @@ impl VisualizerMode {
         match idx.rem_euclid(Self::COUNT) {
             1 => Self::NebulaRing,
             2 => Self::CircularBars,
-            3 => Self::LinearSpectrum,
+            3 => Self::SilkWave,
+            4 => Self::NorthernAurora,
+            5 => Self::SpectrumBars,
+            6 => Self::LedMatrix,
             _ => Self::LiquidHalo,
         }
     }
@@ -992,11 +1032,13 @@ impl RadialVizConfig {
     #[must_use]
     pub const fn default_for(mode: VisualizerMode) -> Self {
         match mode {
-            VisualizerMode::LiquidHalo | VisualizerMode::LinearSpectrum => {
-                Self::liquid_halo_default()
-            }
             VisualizerMode::NebulaRing => Self::nebula_ring_default(),
             VisualizerMode::CircularBars => Self::circular_bars_default(),
+            VisualizerMode::LiquidHalo
+            | VisualizerMode::SilkWave
+            | VisualizerMode::NorthernAurora
+            | VisualizerMode::SpectrumBars
+            | VisualizerMode::LedMatrix => Self::liquid_halo_default(),
         }
     }
 
@@ -1210,69 +1252,7 @@ fn step_in_slice<T: Copy + PartialEq>(items: &[T], current: T, delta: i32) -> T 
     items[next.cast_unsigned()]
 }
 
-/// Curated one-tap presets for [`VisualizerMode::LinearSpectrum`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[repr(i32)]
-pub enum LinearPreset {
-    /// Dual-layer Catmull-Rom silk mountains with 28% horizon reflection.
-    #[default]
-    #[serde(rename = "liquid_horizon")]
-    LiquidHorizon = 0,
-    /// Three softly drifting ambient aurora curtains.
-    #[serde(rename = "northern_aurora")]
-    NorthernAurora = 1,
-    /// Rounded SDF capsule pillars with smooth horizon fillets and gravity peak embers.
-    #[serde(rename = "luminous_pillars")]
-    LuminousPillars = 2,
-    /// High-energy 48-slot center-bass mirrored pillars.
-    #[serde(rename = "center_pulse")]
-    CenterPulse = 3,
-    /// Aligned procedural LED matrix with ghost cells and grid.
-    #[serde(rename = "studio_led")]
-    StudioLed = 4,
-    /// User-customized combination of linear visualizer parameters.
-    #[serde(rename = "custom")]
-    Custom = 5,
-}
-
-impl LinearPreset {
-    const CURATED: [Self; 5] = [
-        Self::LiquidHorizon,
-        Self::NorthernAurora,
-        Self::LuminousPillars,
-        Self::CenterPulse,
-        Self::StudioLed,
-    ];
-
-    /// Returns the human-readable preset name.
-    #[must_use]
-    pub const fn display_name(self) -> &'static str {
-        match self {
-            Self::LiquidHorizon => "Liquid Horizon",
-            Self::NorthernAurora => "Northern Aurora",
-            Self::LuminousPillars => "Luminous Pillars",
-            Self::CenterPulse => "Center Pulse",
-            Self::StudioLed => "Studio LED",
-            Self::Custom => "Custom",
-        }
-    }
-
-    /// Steps through the 5 curated presets by `delta` (`+1` or `-1`).
-    #[must_use]
-    pub fn step(self, delta: i32) -> Self {
-        if matches!(self, Self::Custom) {
-            if delta >= 0 {
-                Self::CURATED[0]
-            } else {
-                Self::CURATED[Self::CURATED.len() - 1]
-            }
-        } else {
-            step_in_slice(&Self::CURATED, self, delta)
-        }
-    }
-}
-
-/// Visual rendering style for [`VisualizerMode::LinearSpectrum`].
+/// Visual rendering style for linear visualizer modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[repr(i32)]
 pub enum LinearStyle {
@@ -1292,8 +1272,6 @@ pub enum LinearStyle {
 }
 
 impl LinearStyle {
-    const ALL: [Self; 4] = [Self::SilkWave, Self::Pillars, Self::Aurora, Self::LedMatrix];
-
     /// Returns the human-readable style name.
     #[must_use]
     pub const fn display_name(self) -> &'static str {
@@ -1304,15 +1282,9 @@ impl LinearStyle {
             Self::LedMatrix => "LED Matrix",
         }
     }
-
-    /// Steps through styles by `delta` (`+1` or `-1`).
-    #[must_use]
-    pub fn step(self, delta: i32) -> Self {
-        step_in_slice(&Self::ALL, self, delta)
-    }
 }
 
-/// Horizontal frequency mapping for [`VisualizerMode::LinearSpectrum`].
+/// Horizontal frequency mapping for linear visualizer modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[repr(i32)]
 pub enum LinearLayout {
@@ -1483,13 +1455,9 @@ impl LedPitch {
     }
 }
 
-/// Per-visualizer customization settings for [`VisualizerMode::LinearSpectrum`].
+/// Per-visualizer customization settings for linear visualizer modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct LinearVizConfig {
-    /// Active preset (`Custom` when individual settings diverge from curated presets).
-    pub preset: LinearPreset,
-    /// Linear geometry style (`SilkWave`, `Pillars`, `Aurora`, `LedMatrix`).
-    pub style: LinearStyle,
     /// Horizontal frequency mapping (`CenterBass` or `ClassicLR`).
     pub layout: LinearLayout,
     /// Vertical baseline topology (`Reflex`, `Symmetric`, `Grounded`).
@@ -1528,17 +1496,15 @@ pub struct LinearVizConfig {
 
 impl Default for LinearVizConfig {
     fn default() -> Self {
-        Self::for_preset(LinearPreset::LiquidHorizon)
+        Self::silk_wave_default()
     }
 }
 
 impl LinearVizConfig {
-    /// Returns the curated configuration for `preset` (`Custom` returns `LiquidHorizon` defaults).
+    /// Curated defaults for [`VisualizerMode::SilkWave`].
     #[must_use]
-    pub const fn for_preset(preset: LinearPreset) -> Self {
-        const BASE: LinearVizConfig = LinearVizConfig {
-            preset: LinearPreset::LiquidHorizon,
-            style: LinearStyle::SilkWave,
+    pub const fn silk_wave_default() -> Self {
+        Self {
             layout: LinearLayout::CenterBass,
             horizon: HorizonMode::Reflex,
             agc_mode: AgcMode::Normal,
@@ -1552,63 +1518,70 @@ impl LinearVizConfig {
             led_pitch: LedPitch::Fine8,
             show_grid: false,
             idle_breath: true,
-        };
-        match preset {
-            LinearPreset::LiquidHorizon | LinearPreset::Custom => BASE,
-            LinearPreset::NorthernAurora => Self {
-                preset: LinearPreset::NorthernAurora,
-                style: LinearStyle::Aurora,
-                horizon: HorizonMode::Symmetric,
-                agc_mode: AgcMode::Lazy,
-                reactivity_pct: 50,
-                smoothness_pct: 90,
-                vibrancy_pct: 95,
-                glow_pct: 88,
-                beat_accent_pct: 45,
-                ..BASE
-            },
-            LinearPreset::LuminousPillars => Self {
-                preset: LinearPreset::LuminousPillars,
-                style: LinearStyle::Pillars,
-                layout: LinearLayout::ClassicLR,
-                reactivity_pct: 75,
-                smoothness_pct: 45,
-                vibrancy_pct: 115,
-                glow_pct: 65,
-                reflex_ratio_pct: 22,
-                peak_style: LinearPeakStyle::GravityEmber,
-                ..BASE
-            },
-            LinearPreset::CenterPulse => Self {
-                preset: LinearPreset::CenterPulse,
-                style: LinearStyle::Pillars,
-                horizon: HorizonMode::Symmetric,
-                agc_mode: AgcMode::Vivid,
-                reactivity_pct: 85,
-                smoothness_pct: 35,
-                vibrancy_pct: 130,
-                glow_pct: 80,
-                beat_accent_pct: 75,
-                peak_style: LinearPeakStyle::GravityEmber,
-                ..BASE
-            },
-            LinearPreset::StudioLed => Self {
-                preset: LinearPreset::StudioLed,
-                style: LinearStyle::LedMatrix,
-                layout: LinearLayout::ClassicLR,
-                horizon: HorizonMode::Grounded,
-                agc_mode: AgcMode::Lazy,
-                reactivity_pct: 70,
-                smoothness_pct: 15,
-                vibrancy_pct: 90,
-                glow_pct: 30,
-                beat_accent_pct: 35,
-                reflex_ratio_pct: 0,
-                peak_style: LinearPeakStyle::FadeCap,
-                show_grid: true,
-                idle_breath: false,
-                ..BASE
-            },
+        }
+    }
+
+    /// Curated defaults for [`VisualizerMode::NorthernAurora`].
+    #[must_use]
+    pub const fn northern_aurora_default() -> Self {
+        Self {
+            horizon: HorizonMode::Symmetric,
+            agc_mode: AgcMode::Lazy,
+            reactivity_pct: 50,
+            smoothness_pct: 90,
+            vibrancy_pct: 95,
+            glow_pct: 88,
+            beat_accent_pct: 45,
+            ..Self::silk_wave_default()
+        }
+    }
+
+    /// Curated defaults for [`VisualizerMode::SpectrumBars`].
+    #[must_use]
+    pub const fn spectrum_bars_default() -> Self {
+        Self {
+            layout: LinearLayout::ClassicLR,
+            reactivity_pct: 75,
+            smoothness_pct: 45,
+            vibrancy_pct: 115,
+            glow_pct: 65,
+            reflex_ratio_pct: 22,
+            peak_style: LinearPeakStyle::GravityEmber,
+            ..Self::silk_wave_default()
+        }
+    }
+
+    /// Curated defaults for [`VisualizerMode::LedMatrix`].
+    #[must_use]
+    pub const fn led_matrix_default() -> Self {
+        Self {
+            layout: LinearLayout::ClassicLR,
+            horizon: HorizonMode::Grounded,
+            agc_mode: AgcMode::Lazy,
+            reactivity_pct: 70,
+            smoothness_pct: 15,
+            vibrancy_pct: 90,
+            glow_pct: 30,
+            beat_accent_pct: 35,
+            reflex_ratio_pct: 0,
+            peak_style: LinearPeakStyle::FadeCap,
+            show_grid: true,
+            idle_breath: false,
+            ..Self::silk_wave_default()
+        }
+    }
+
+    /// Returns the curated default config for `mode`.
+    #[must_use]
+    pub const fn default_for(mode: VisualizerMode) -> Self {
+        match mode {
+            VisualizerMode::NorthernAurora => Self::northern_aurora_default(),
+            VisualizerMode::SpectrumBars => Self::spectrum_bars_default(),
+            VisualizerMode::LedMatrix => Self::led_matrix_default(),
+            VisualizerMode::SilkWave
+            | VisualizerMode::LiquidHalo
+            | VisualizerMode::NebulaRing
+            | VisualizerMode::CircularBars => Self::silk_wave_default(),
         }
     }
 
@@ -1616,7 +1589,7 @@ impl LinearVizConfig {
     ///
     /// # Errors
     /// Returns [`ConfigError`] if any percentage is out of range.
-    pub fn validate(&self) -> Result<(), ConfigError> {
+    pub fn validate(&self, label: &str) -> Result<(), ConfigError> {
         let checks = [
             ("reactivity_pct", i32::from(self.reactivity_pct), 0, 100),
             ("smoothness_pct", i32::from(self.smoothness_pct), 0, 100),
@@ -1628,7 +1601,7 @@ impl LinearVizConfig {
         for (field, val, min, max) in checks {
             if !(min..=max).contains(&val) {
                 return Err(ConfigError::invalid(format!(
-                    "invalid visualizer.spectrum_bars.{field}: {val} (expected {min}..={max})"
+                    "invalid visualizer.{label}.{field}: {val} (expected {min}..={max})"
                 )));
             }
         }
@@ -1642,8 +1615,6 @@ impl LinearVizConfig {
             if v > max { max } else { v }
         }
         Self {
-            preset: self.preset,
-            style: self.style,
             layout: self.layout,
             horizon: self.horizon,
             agc_mode: self.agc_mode,
@@ -1700,8 +1671,6 @@ impl LinearVizConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct LinearVizConfigPatch {
-    preset: Option<LinearPreset>,
-    style: Option<LinearStyle>,
     layout: Option<LinearLayout>,
     horizon: Option<HorizonMode>,
     #[serde(rename = "auto_gain")]
@@ -1725,34 +1694,97 @@ struct LinearVizConfigPatch {
     idle_breath: Option<bool>,
 }
 
+impl LinearVizConfigPatch {
+    const fn apply_to(self, base: LinearVizConfig) -> LinearVizConfig {
+        LinearVizConfig {
+            layout: match self.layout {
+                Some(v) => v,
+                None => base.layout,
+            },
+            horizon: match self.horizon {
+                Some(v) => v,
+                None => base.horizon,
+            },
+            agc_mode: match self.agc_mode {
+                Some(v) => v,
+                None => base.agc_mode,
+            },
+            reactivity_pct: match self.reactivity_pct {
+                Some(v) => v,
+                None => base.reactivity_pct,
+            },
+            smoothness_pct: match self.smoothness_pct {
+                Some(v) => v,
+                None => base.smoothness_pct,
+            },
+            vibrancy_pct: match self.vibrancy_pct {
+                Some(v) => v,
+                None => base.vibrancy_pct,
+            },
+            glow_pct: match self.glow_pct {
+                Some(v) => v,
+                None => base.glow_pct,
+            },
+            beat_accent_pct: match self.beat_accent_pct {
+                Some(v) => v,
+                None => base.beat_accent_pct,
+            },
+            reflex_ratio_pct: match self.reflex_ratio_pct {
+                Some(v) => v,
+                None => base.reflex_ratio_pct,
+            },
+            peak_style: match self.peak_style {
+                Some(v) => v,
+                None => base.peak_style,
+            },
+            led_pitch: match self.led_pitch {
+                Some(v) => v,
+                None => base.led_pitch,
+            },
+            show_grid: match self.show_grid {
+                Some(v) => v,
+                None => base.show_grid,
+            },
+            idle_breath: match self.idle_breath {
+                Some(v) => v,
+                None => base.idle_breath,
+            },
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for LinearVizConfig {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
         let patch = LinearVizConfigPatch::deserialize(deserializer)?;
-        let preset = patch.preset.unwrap_or_default();
-        let mut base = Self::for_preset(preset);
-        base.preset = preset;
-        base.style = patch.style.unwrap_or(base.style);
-        base.layout = patch.layout.unwrap_or(base.layout);
-        base.horizon = patch.horizon.unwrap_or(base.horizon);
-        base.agc_mode = patch.agc_mode.unwrap_or(base.agc_mode);
-        base.reactivity_pct = patch.reactivity_pct.unwrap_or(base.reactivity_pct);
-        base.smoothness_pct = patch.smoothness_pct.unwrap_or(base.smoothness_pct);
-        base.vibrancy_pct = patch.vibrancy_pct.unwrap_or(base.vibrancy_pct);
-        base.glow_pct = patch.glow_pct.unwrap_or(base.glow_pct);
-        base.beat_accent_pct = patch.beat_accent_pct.unwrap_or(base.beat_accent_pct);
-        base.reflex_ratio_pct = patch.reflex_ratio_pct.unwrap_or(base.reflex_ratio_pct);
-        base.peak_style = patch.peak_style.unwrap_or(base.peak_style);
-        base.led_pitch = patch.led_pitch.unwrap_or(base.led_pitch);
-        base.show_grid = patch.show_grid.unwrap_or(base.show_grid);
-        base.idle_breath = patch.idle_breath.unwrap_or(base.idle_breath);
-        if preset != LinearPreset::Custom && base != Self::for_preset(preset) {
-            base.preset = LinearPreset::Custom;
-        }
-        Ok(base)
+        Ok(patch.apply_to(Self::silk_wave_default()))
     }
+}
+
+fn deserialize_northern_aurora<'de, D>(deserializer: D) -> Result<LinearVizConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let patch = LinearVizConfigPatch::deserialize(deserializer)?;
+    Ok(patch.apply_to(LinearVizConfig::northern_aurora_default()))
+}
+
+fn deserialize_spectrum_bars<'de, D>(deserializer: D) -> Result<LinearVizConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let patch = LinearVizConfigPatch::deserialize(deserializer)?;
+    Ok(patch.apply_to(LinearVizConfig::spectrum_bars_default()))
+}
+
+fn deserialize_led_matrix<'de, D>(deserializer: D) -> Result<LinearVizConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let patch = LinearVizConfigPatch::deserialize(deserializer)?;
+    Ok(patch.apply_to(LinearVizConfig::led_matrix_default()))
 }
 
 /// Shared DSP parameters and per-visualizer customization profiles persisted in [`CoreConfig`].
@@ -1777,8 +1809,17 @@ pub struct VisualizerSettings {
     /// Settings for [`VisualizerMode::CircularBars`].
     #[serde(deserialize_with = "deserialize_circular_bars")]
     pub circular_bars: RadialVizConfig,
-    /// Settings for [`VisualizerMode::LinearSpectrum`].
+    /// Settings for [`VisualizerMode::SilkWave`].
+    pub silk_wave: LinearVizConfig,
+    /// Settings for [`VisualizerMode::NorthernAurora`].
+    #[serde(deserialize_with = "deserialize_northern_aurora")]
+    pub northern_aurora: LinearVizConfig,
+    /// Settings for [`VisualizerMode::SpectrumBars`].
+    #[serde(deserialize_with = "deserialize_spectrum_bars")]
     pub spectrum_bars: LinearVizConfig,
+    /// Settings for [`VisualizerMode::LedMatrix`].
+    #[serde(deserialize_with = "deserialize_led_matrix")]
+    pub led_matrix: LinearVizConfig,
 }
 
 impl Default for VisualizerSettings {
@@ -1789,7 +1830,10 @@ impl Default for VisualizerSettings {
             liquid_halo: RadialVizConfig::liquid_halo_default(),
             nebula_ring: RadialVizConfig::nebula_ring_default(),
             circular_bars: RadialVizConfig::circular_bars_default(),
-            spectrum_bars: LinearVizConfig::default(),
+            silk_wave: LinearVizConfig::silk_wave_default(),
+            northern_aurora: LinearVizConfig::northern_aurora_default(),
+            spectrum_bars: LinearVizConfig::spectrum_bars_default(),
+            led_matrix: LinearVizConfig::led_matrix_default(),
         }
     }
 }
@@ -1842,22 +1886,28 @@ impl VisualizerSettings {
         self.liquid_halo.validate("liquid_halo")?;
         self.nebula_ring.validate("nebula_ring")?;
         self.circular_bars.validate("circular_bars")?;
-        self.spectrum_bars.validate()?;
+        self.silk_wave.validate("silk_wave")?;
+        self.northern_aurora.validate("northern_aurora")?;
+        self.spectrum_bars.validate("spectrum_bars")?;
+        self.led_matrix.validate("led_matrix")?;
         Ok(())
     }
 
-    /// Returns the radial config for `mode`, or `None` for [`VisualizerMode::LinearSpectrum`].
+    /// Returns the radial config for `mode`, or `None` for linear modes.
     #[must_use]
     pub const fn radial_config(&self, mode: VisualizerMode) -> Option<RadialVizConfig> {
         match mode {
             VisualizerMode::LiquidHalo => Some(self.liquid_halo.sanitized()),
             VisualizerMode::NebulaRing => Some(self.nebula_ring.sanitized()),
             VisualizerMode::CircularBars => Some(self.circular_bars.sanitized()),
-            VisualizerMode::LinearSpectrum => None,
+            VisualizerMode::SilkWave
+            | VisualizerMode::NorthernAurora
+            | VisualizerMode::SpectrumBars
+            | VisualizerMode::LedMatrix => None,
         }
     }
 
-    /// Returns a mutable reference to the radial config for `mode` (`None` for `LinearSpectrum`).
+    /// Returns a mutable reference to the radial config for `mode` (`None` for linear modes).
     #[must_use]
     pub const fn radial_config_mut(
         &mut self,
@@ -1867,7 +1917,10 @@ impl VisualizerSettings {
             VisualizerMode::LiquidHalo => Some(&mut self.liquid_halo),
             VisualizerMode::NebulaRing => Some(&mut self.nebula_ring),
             VisualizerMode::CircularBars => Some(&mut self.circular_bars),
-            VisualizerMode::LinearSpectrum => None,
+            VisualizerMode::SilkWave
+            | VisualizerMode::NorthernAurora
+            | VisualizerMode::SpectrumBars
+            | VisualizerMode::LedMatrix => None,
         }
     }
 
@@ -1875,6 +1928,44 @@ impl VisualizerSettings {
     pub fn reset_radial_mode(&mut self, mode: VisualizerMode) {
         if let Some(cfg) = self.radial_config_mut(mode) {
             *cfg = RadialVizConfig::default_for(mode);
+        }
+    }
+
+    /// Returns the linear config for `mode`, or `None` for radial modes.
+    #[must_use]
+    pub const fn linear_config(&self, mode: VisualizerMode) -> Option<LinearVizConfig> {
+        match mode {
+            VisualizerMode::SilkWave => Some(self.silk_wave.sanitized()),
+            VisualizerMode::NorthernAurora => Some(self.northern_aurora.sanitized()),
+            VisualizerMode::SpectrumBars => Some(self.spectrum_bars.sanitized()),
+            VisualizerMode::LedMatrix => Some(self.led_matrix.sanitized()),
+            VisualizerMode::LiquidHalo
+            | VisualizerMode::NebulaRing
+            | VisualizerMode::CircularBars => None,
+        }
+    }
+
+    /// Returns a mutable reference to the linear config for `mode` (`None` for radial modes).
+    #[must_use]
+    pub const fn linear_config_mut(
+        &mut self,
+        mode: VisualizerMode,
+    ) -> Option<&mut LinearVizConfig> {
+        match mode {
+            VisualizerMode::SilkWave => Some(&mut self.silk_wave),
+            VisualizerMode::NorthernAurora => Some(&mut self.northern_aurora),
+            VisualizerMode::SpectrumBars => Some(&mut self.spectrum_bars),
+            VisualizerMode::LedMatrix => Some(&mut self.led_matrix),
+            VisualizerMode::LiquidHalo
+            | VisualizerMode::NebulaRing
+            | VisualizerMode::CircularBars => None,
+        }
+    }
+
+    /// Resets `mode`'s linear settings back to its curated defaults.
+    pub fn reset_linear_mode(&mut self, mode: VisualizerMode) {
+        if let Some(cfg) = self.linear_config_mut(mode) {
+            *cfg = LinearVizConfig::default_for(mode);
         }
     }
 }

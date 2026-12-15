@@ -83,26 +83,32 @@ component TwoOptionSegmented inherits Rectangle {
     in property <bool> right_selected;
     callback select_right(bool);
 
-    width: 168px * TouchScale.widget_scale;
+    width: Math.max(168px * TouchScale.widget_scale, seg_layout.preferred-width);
     height: MaterialStyleMetrics.size_36;
     border-width: 1px;
     border-radius: self.height / 2;
     border-color: MaterialPalette.outline;
+    clip: true;
 
-    HorizontalLayout {
+    seg_layout := HorizontalLayout {
         spacing: 0px;
 
         Rectangle {
             horizontal-stretch: 1;
             background: !root.right_selected ? MaterialPalette.secondary_container : transparent;
 
-            MaterialText {
-                text: root.left_label;
-                style: MaterialTypography.label_large;
-                color: !root.right_selected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                wrap: no-wrap;
+            HorizontalLayout {
+                padding-left: MaterialStyleMetrics.spacing_12;
+                padding-right: MaterialStyleMetrics.spacing_12;
+
+                MaterialText {
+                    text: root.left_label;
+                    style: MaterialTypography.label_large;
+                    color: !root.right_selected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: no-wrap;
+                }
             }
 
             TouchArea {
@@ -119,13 +125,18 @@ component TwoOptionSegmented inherits Rectangle {
             horizontal-stretch: 1;
             background: root.right_selected ? MaterialPalette.secondary_container : transparent;
 
-            MaterialText {
-                text: root.right_label;
-                style: MaterialTypography.label_large;
-                color: root.right_selected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                wrap: no-wrap;
+            HorizontalLayout {
+                padding-left: MaterialStyleMetrics.spacing_12;
+                padding-right: MaterialStyleMetrics.spacing_12;
+
+                MaterialText {
+                    text: root.right_label;
+                    style: MaterialTypography.label_large;
+                    color: root.right_selected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: no-wrap;
+                }
             }
 
             TouchArea {
@@ -436,7 +447,10 @@ export component SettingsView inherits VerticalLayout {
     in property <[SettingRowItem]> viz_liquid_halo_settings;
     in property <[SettingRowItem]> viz_nebula_ring_settings;
     in property <[SettingRowItem]> viz_circular_bars_settings;
+    in property <[SettingRowItem]> viz_silk_wave_settings;
+    in property <[SettingRowItem]> viz_aurora_settings;
     in property <[SettingRowItem]> viz_spectrum_bars_settings;
+    in property <[SettingRowItem]> viz_led_matrix_settings;
     in property <[SettingRowItem]> advanced_settings;
 
     callback bluetooth_clicked();
@@ -666,7 +680,10 @@ export component SettingsView inherits VerticalLayout {
             { title: "Liquid Halo" },
             { title: "Nebula Ring" },
             { title: "Circular Bars" },
+            { title: "Silk Wave" },
+            { title: "Northern Aurora" },
             { title: "Spectrum Bars" },
+            { title: "LED Matrix" },
         ] : ExpressiveListRow {
             title: entry.title;
             show_leading: false;
@@ -682,12 +699,15 @@ export component SettingsView inherits VerticalLayout {
         }
     }
 
-    // View 2c-i: Dedicated per-visualizer customization sub-screen (0..=3) with Reset to Defaults.
+    // View 2c-i: Dedicated per-visualizer customization sub-screen (0..=6) with Reset to Defaults.
     if root.show_visualizer && root.active_visualizer_subscreen >= 0 && !root.show_themes && !root.show_cover_art : SettingSubScreen {
         rows: root.active_visualizer_subscreen == 0 ? root.viz_liquid_halo_settings
             : root.active_visualizer_subscreen == 1 ? root.viz_nebula_ring_settings
             : root.active_visualizer_subscreen == 2 ? root.viz_circular_bars_settings
-            : root.viz_spectrum_bars_settings;
+            : root.active_visualizer_subscreen == 3 ? root.viz_silk_wave_settings
+            : root.active_visualizer_subscreen == 4 ? root.viz_aurora_settings
+            : root.active_visualizer_subscreen == 5 ? root.viz_spectrum_bars_settings
+            : root.viz_led_matrix_settings;
         setting_step(id, dir) => { root.setting_step(id, dir); }
         setting_toggle(id, right) => { root.setting_toggle(id, right); }
 
