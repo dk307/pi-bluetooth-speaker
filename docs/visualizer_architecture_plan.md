@@ -67,7 +67,7 @@ All radial visualizers share **one** single-pass GLES 3.1 FBO shader (`radial_gp
        - **Northern Aurora** → dedicated sub-screen (`LinearVizConfig` for `NorthernAurora`)
        - **Spectrum Bars** → dedicated sub-screen (`LinearVizConfig` for `SpectrumBars`)
        - **LED Matrix** → dedicated sub-screen (`LinearVizConfig` for `LedMatrix`, including `LED Pitch`)
-     - Persisted cleanly in `CoreConfig` (`config.json`) with per-visualizer config structs defaulting to each visualizer's curated preset values (and partial JSON `preset` inheritance) and validated on load.
+     - Persisted cleanly in `CoreConfig` (`config.json`) with per-visualizer config structs defaulting to each visualizer's curated defaults (and partial JSON inheritance per mode) and validated on load.
 
 ---
 
