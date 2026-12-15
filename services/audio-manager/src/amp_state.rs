@@ -127,6 +127,18 @@ impl AmpTuning {
         u16::try_from(144_i16 + i16::from(clamped_db)).unwrap_or(144)
     }
 
+    /// Returns `true` when all hardware-register-backed tuning fields match
+    /// (`pm_profile`, `limiter_threshold_dbfs`, `limiter_attack`,
+    /// `limiter_release`, and `soft_clip`), ignoring `profile` and `volume_cap_db`.
+    #[must_use]
+    pub const fn has_same_hw_regs(&self, other: &Self) -> bool {
+        self.pm_profile as u8 == other.pm_profile as u8
+            && self.limiter_threshold_dbfs == other.limiter_threshold_dbfs
+            && self.limiter_attack as u8 == other.limiter_attack as u8
+            && self.limiter_release as u8 == other.limiter_release as u8
+            && self.soft_clip == other.soft_clip
+    }
+
     /// Applies a [`ListeningProfile`] preset while preserving `volume_cap_db`.
     #[must_use]
     pub const fn with_profile(self, profile: ListeningProfile) -> Self {

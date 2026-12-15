@@ -866,17 +866,48 @@ mod hardware_device_tests {
 
     #[test]
     fn hardware_device_write_power_mode_ctrl_encodes_pm_man() {
-        let bus = MockBus::new().with_register(REG_PM_CTRL, 0x00);
+        // Seed bit 7 (reserved) and bits 3:0 (0xD reset default) alongside PM_man=3.
+        let bus = MockBus::new().with_register(REG_PM_CTRL, 0xBD);
         let mut dev = HardwareDevice::new(bus.clone(), addr());
 
-        // Write PM_man = 2 (PMP2) -> should encode as 0x40 | (2 << 4) = 0x60
+        // Write PM_man = 2 (PMP2) -> preserves bit 7 and bits 3:0:
+        // (0xBD & !0x70) | 0x40 | (2 << 4) = 0xED
         dev.write_power_mode_ctrl(PowerModeCtrl::Pm2).unwrap();
-        assert_eq!(bus.get_register(REG_PM_CTRL), Some(0x60));
+        assert_eq!(bus.get_register(REG_PM_CTRL), Some(0xED));
 
-        // Transition manual PM2 -> Dynamic: manualPM (bit 6) and PM_man
-        // must both clear (upstream R.Power Mode value 0x10 semantics).
+        // Transition manual PM2 -> Dynamic: clears only manualPM (bit 6, mask 0x40),
+        // preserving reserved bit 7, PM_man bits 5:4, and bits 3:0.
         dev.write_power_mode_ctrl(PowerModeCtrl::Dynamic).unwrap();
-        assert_eq!(bus.get_register(REG_PM_CTRL), Some(0x00)); // manualPM=0, dynamic
+        assert_eq!(bus.get_register(REG_PM_CTRL), Some(0xAD));
+        assert_eq!(PowerModeCtrl::from_register(0xAD), PowerModeCtrl::Dynamic);
+    }
+
+    #[test]
+    fn hardware_device_write_master_volume_rmw_preserves_0x41_reserved_bits() {
+        // Seed 0x41 with factory-reserved bits 7:2 set (0xA8) and fractional bits 1:0 set (0x03).
+        let bus = MockBus::new()
+            .with_register(REG_VOL_DB_MASTER, 0x18)
+            .with_register(REG_VOL_LSB_MASTER, 0xAB);
+        let mut dev = HardwareDevice::new(bus.clone(), addr());
+
+        dev.write_master_volume(144).unwrap();
+        assert_eq!(bus.get_register(REG_VOL_DB_MASTER), Some(0x18));
+        // Bits 1:0 cleared, factory-reserved bits 7:2 (0xA8) preserved.
+        assert_eq!(bus.get_register(REG_VOL_LSB_MASTER), Some(0xA8));
+    }
+
+    #[test]
+    fn hardware_device_enable_dc_shutdown_rmw_preserves_other_bits() {
+        use speaker_hardware::amp::{EH_DC_SHDN_MASK, REG_EH_DC_SHDN};
+
+        let bus = MockBus::new().with_register(REG_EH_DC_SHDN, 0xA1);
+        let mut dev = HardwareDevice::new(bus.clone(), addr());
+
+        dev.enable_dc_shutdown().unwrap();
+        assert_eq!(
+            bus.get_register(REG_EH_DC_SHDN),
+            Some(0xA1 | EH_DC_SHDN_MASK)
+        );
     }
 
     #[test]

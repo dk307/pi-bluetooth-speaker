@@ -237,7 +237,7 @@ impl AmpController {
         let i2c_address: Box<str> = self.device.i2c_address().to_string().into();
         let profile_label: Box<str> = tuning.profile.label().into();
         let hw_settings = self.device.read_settings_async().await.ok();
-        let limiter_enabled = Some(hw_settings.is_none_or(|s| s.limiter_enabled));
+        let limiter_enabled = hw_settings.map(|s| s.limiter_enabled);
         let limiter_threshold_dbfs =
             Some(hw_settings.map_or(tuning.limiter_threshold_dbfs, |s| s.limiter_threshold_dbfs));
         let (atk, rel) = hw_settings.map_or((tuning.limiter_attack, tuning.limiter_release), |s| {
@@ -524,7 +524,9 @@ impl AmpController {
             }
             AmpCommandKind::SetListeningProfile(profile) => {
                 let new_tuning = self.state.tuning.with_profile(profile);
-                self.apply_tuning_registers(&new_tuning).await?;
+                if !self.state.tuning.has_same_hw_regs(&new_tuning) {
+                    self.apply_tuning_registers(&new_tuning, None).await?;
+                }
                 self.commit_tuning(new_tuning).await;
                 info!(?profile, "SetListeningProfile applied");
             }
@@ -608,31 +610,8 @@ impl AmpController {
             AmpCommandKind::ResetAmpDefaults => {
                 let new_tuning = AmpTuning::default();
                 let new_effective = self.effective_raw_for(self.state.level_raw, &new_tuning);
-                let level_changed = new_effective != self.effective_raw();
-                let was_unmuted = !self.hardware_muted;
-                if was_unmuted {
-                    self.backend.set_serial_mute(true).await?;
-                    self.hardware_muted = true;
-                }
-                let res = async {
-                    self.write_tuning_regs_raw(&new_tuning).await?;
-                    if level_changed {
-                        let hw_state = AmpState::new(new_effective, self.hardware_muted)?;
-                        self.backend.write_state(&hw_state).await?;
-                    }
-                    Ok::<(), crate::error::AmpError>(())
-                }
-                .await;
-                if was_unmuted {
-                    if res.is_ok() {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
-                    if let Err(unmute_err) = self.backend.set_serial_mute(false).await {
-                        return res.and(Err(unmute_err));
-                    }
-                    self.hardware_muted = false;
-                }
-                res?;
+                let new_level = (new_effective != self.effective_raw()).then_some(new_effective);
+                self.apply_tuning_registers(&new_tuning, new_level).await?;
                 self.commit_tuning(new_tuning).await;
                 info!("ResetAmpDefaults applied");
             }
@@ -877,6 +856,7 @@ impl AmpController {
         // clear pulse (0x2D bit 2, 0→1→0) comes FIRST so boot-time faults
         // latched while the bus was idle never masquerade as fresh faults.
         self.device.clear_latched_errors_async().await?;
+        self.device.enable_dc_shutdown_async().await?;
         self.device
             .write_power_mode_ctrl_async(PowerModeCtrl::Dynamic)
             .await?;
@@ -900,40 +880,71 @@ impl AmpController {
 
     /// Writes all tuning registers (`0x1D`, `0x35` slew, `0x47..0x4B`, `0x0A`)
     /// without muting/unmuting (caller owns the mute window).
-    async fn write_tuning_regs_raw(&self, tuning: &AmpTuning) -> AmpResult<()> {
-        self.device
-            .write_power_mode_profile_async(tuning.pm_profile)
+    async fn write_tuning_regs_raw(
+        dev: &speaker_hardware::AmpDevice,
+        tuning: &AmpTuning,
+    ) -> AmpResult<()> {
+        dev.write_power_mode_profile_async(tuning.pm_profile)
             .await?;
-        self.device
-            .configure_limiter_slew_async(tuning.limiter_attack, tuning.limiter_release)
+        dev.configure_limiter_slew_async(tuning.limiter_attack, tuning.limiter_release)
             .await?;
-        self.device
-            .write_limiter_thresholds_async(tuning.limiter_threshold_dbfs)
+        dev.write_limiter_thresholds_async(tuning.limiter_threshold_dbfs)
             .await?;
-        self.device.write_soft_clip_async(tuning.soft_clip).await?;
+        dev.write_soft_clip_async(tuning.soft_clip).await?;
         Ok(())
     }
 
-    /// Applies all tuning registers using the muted switch sequence when live.
-    async fn apply_tuning_registers(&mut self, tuning: &AmpTuning) -> AmpResult<()> {
-        let tuning = *tuning;
-        self.with_muted_switch(move |dev| {
-            Box::pin(async move {
-                dev.write_power_mode_profile_async(tuning.pm_profile)
-                    .await?;
-                dev.configure_limiter_slew_async(tuning.limiter_attack, tuning.limiter_release)
-                    .await?;
-                dev.write_limiter_thresholds_async(tuning.limiter_threshold_dbfs)
-                    .await?;
-                dev.write_soft_clip_async(tuning.soft_clip).await?;
-                Ok(())
-            })
-        })
-        .await
+    /// Applies all tuning registers (and optional volume level) inside the
+    /// muted switch window. On mid-sequence failure, attempts best-effort
+    /// rollback to `self.state.tuning` while still muted; if rollback also
+    /// fails, invalidates `regs_initialized` so recovery re-initializes the chip.
+    async fn apply_tuning_registers(
+        &mut self,
+        new_tuning: &AmpTuning,
+        new_level: Option<u16>,
+    ) -> AmpResult<()> {
+        let prev_tuning = self.state.tuning;
+        let prev_level = self.effective_raw();
+        let target = *new_tuning;
+        let was_unmuted = !self.hardware_muted;
+        if was_unmuted {
+            self.backend.set_serial_mute(true).await?;
+            self.hardware_muted = true;
+        }
+        let res = async {
+            Self::write_tuning_regs_raw(&self.device, &target).await?;
+            if let Some(level) = new_level {
+                self.backend.write_level(level).await?;
+            }
+            Ok::<(), crate::error::AmpError>(())
+        }
+        .await;
+        if res.is_err() {
+            let rb = async {
+                Self::write_tuning_regs_raw(&self.device, &prev_tuning).await?;
+                if new_level.is_some() {
+                    self.backend.write_level(prev_level).await?;
+                }
+                Ok::<(), crate::error::AmpError>(())
+            }
+            .await;
+            if rb.is_err() {
+                self.regs_initialized = false;
+            }
+        }
+        if was_unmuted {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if let Err(unmute_err) = self.backend.set_serial_mute(false).await {
+                return res.and(Err(unmute_err));
+            }
+            self.hardware_muted = false;
+        }
+        res
     }
 
     /// Executes a register-write closure inside the muted switch sequence when
-    /// live, updating `self.hardware_muted` transactionally after each mute write.
+    /// live, updating `self.hardware_muted` transactionally after each mute write
+    /// and always waiting the 100 ms settle delay before unmuting.
     async fn with_muted_switch<F>(&mut self, op: F) -> AmpResult<()>
     where
         F: FnOnce(
@@ -953,9 +964,7 @@ impl AmpController {
         }
         let res = op(&self.device).await.map_err(crate::error::AmpError::from);
         if was_unmuted {
-            if res.is_ok() {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
             if let Err(unmute_err) = self.backend.set_serial_mute(false).await {
                 return res.and(Err(unmute_err));
             }
@@ -973,8 +982,10 @@ impl AmpController {
         }
         let step_ms = (150_u64 / u64::from(steps)).clamp(5, 30);
         for raw in (to_raw..from_raw).rev() {
-            self.write_hw_level(raw).await?;
-            tokio::time::sleep(Duration::from_millis(step_ms)).await;
+            self.backend.write_level(raw).await?;
+            if raw > to_raw {
+                tokio::time::sleep(Duration::from_millis(step_ms)).await;
+            }
         }
         Ok(())
     }

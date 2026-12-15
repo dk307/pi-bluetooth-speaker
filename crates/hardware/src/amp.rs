@@ -397,6 +397,13 @@ pub const REG_SOFT_CLIP: u8 = 0x0A;
 /// `0x0A` bit 7 `lf_clamp_en` mask (soft-clipping enable).
 pub const SOFT_CLIP_ENABLE_MASK: u8 = 0x80;
 
+/// MA12070P DC protection shutdown register address (`0x26`).
+/// Bit 2: `Eh_dcShdn` (`1` = DC shutdown protection enabled).
+pub const REG_EH_DC_SHDN: u8 = 0x26;
+
+/// `0x26` bit 2 `Eh_dcShdn` mask (DC shutdown protection enable).
+pub const EH_DC_SHDN_MASK: u8 = 0x04;
+
 /// MA12070P audio processor control register address (0x36).
 /// Bit 7: `audio_proc_mute` (1 = mute, 0 = play)
 pub const REG_AUDIO_PROC: u8 = 0x36;
@@ -1756,6 +1763,7 @@ struct MockState {
     // on the shared byte, exactly like `HardwareDevice`, so mask-preservation
     // interactions between writers are exercised.
     mock_reg_0x0a: u8,
+    mock_reg_0x26: u8,
     mock_reg_0x35: u8,
     mock_reg_0x36: u8,
     mock_limiter_thresholds_dbfs: i16,
@@ -1800,7 +1808,8 @@ impl AmpDeviceMock {
                 mock_pm_ctrl: 0x30,    // manualPM=0, PM_man=3 (auto PM)
                 mock_pm_profile: 0,    // PMP0 (silicon reset default)
                 mock_audio_in_mode: 0, // 20dB gain
-                mock_reg_0x0a: 0x00,   // soft-clipping disabled (reset default)
+                mock_reg_0x0a: 0x0C,   // soft-clipping disabled, OCP latch enabled (reset default)
+                mock_reg_0x26: 0x04,   // Eh_dcShdn bit 2 = 1 (reset default)
                 mock_reg_0x35: 0x01,   // Left-Justified (reset default per datasheet)
                 mock_reg_0x36: 0x01,   // bit0 set (live reset default); unmuted
                 mock_limiter_thresholds_dbfs: -15, // driver probe default
@@ -1999,12 +2008,12 @@ impl AmpDeviceMock {
         if state.take_transient_write_failure() {
             return Err(AmpError::mock_fault(Box::from("transient write failure")));
         }
-        // Store the same encoded register value as hardware: Dynamic
-        // clears manualPM/PM_man (upstream `0x10` control value is
-        // manualPM=0); PM1-PM3 encode `0x40 | pm << 4`.
+        // Store the same encoded register value as hardware: Dynamic clears
+        // only `manualPM` (bit 6, mask 0x40), preserving bit 7 and `PM_man`;
+        // PM1-PM3 set `manualPM` and `PM_man` (mask 0x70).
         state.mock_pm_ctrl = match pm {
-            PowerModeCtrl::Dynamic => 0x00,
-            other => 0x40 | ((other.as_u8() & 0x03) << 4),
+            PowerModeCtrl::Dynamic => state.mock_pm_ctrl & !0x40,
+            other => (state.mock_pm_ctrl & !0x70) | 0x40 | ((other.as_u8() & 0x03) << 4),
         };
         Ok(())
     }
@@ -2107,6 +2116,18 @@ impl AmpDeviceMock {
         Ok(())
     }
 
+    fn enable_dc_shutdown(&self) -> Result<(), AmpError> {
+        let mut state = self.state.write().expect("mock lock poisoned");
+        if let Some(ref fault) = state.fault {
+            return Err(AmpError::mock_fault(fault.clone()));
+        }
+        if state.take_transient_write_failure() {
+            return Err(AmpError::mock_fault(Box::from("transient write failure")));
+        }
+        state.mock_reg_0x26 |= EH_DC_SHDN_MASK;
+        Ok(())
+    }
+
     fn write_limiter_thresholds(&self, dbfs: i16) -> Result<(), AmpError> {
         let mut state = self.state.write().expect("mock lock poisoned");
         if let Some(ref fault) = state.fault {
@@ -2143,6 +2164,15 @@ impl AmpDeviceMock {
     #[must_use]
     pub fn mock_soft_clip_enabled(&self) -> bool {
         self.state.read().expect("mock lock poisoned").mock_reg_0x0a & SOFT_CLIP_ENABLE_MASK != 0
+    }
+
+    /// Returns `true` when mocked DC shutdown protection is enabled (`0x26` bit 2).
+    ///
+    /// # Panics
+    /// Panics if the mock state lock is poisoned.
+    #[must_use]
+    pub fn mock_dc_shutdown_enabled(&self) -> bool {
+        self.state.read().expect("mock lock poisoned").mock_reg_0x26 & EH_DC_SHDN_MASK != 0
     }
 
     /// Returns `true` when the mocked limiter is enabled (`0x36` bit 6).
@@ -2441,8 +2471,10 @@ where
             return Err(AmpError::invalid_argument("master_volume_raw", raw));
         }
         let int_reg = (VLP_NEG144_DB_REG - raw) as u8;
-        let frac_reg = 0; // [`PERCENT_TO_RAW`] yields integer dB; 0.25 dB steps reserved
-        self.write_regs(&[(REG_VOL_DB_MASTER, int_reg), (REG_VOL_LSB_MASTER, frac_reg)])
+        self.write_reg(REG_VOL_DB_MASTER, int_reg)?;
+        // RMW `0x41` bits `1:0` only so factory-reserved bits `7:2` are preserved.
+        let frac_cur = self.read_reg(REG_VOL_LSB_MASTER)?;
+        self.write_reg(REG_VOL_LSB_MASTER, frac_cur & !0x03)
     }
 
     /// Enable the VLP (Volume & Limiter Processor): RMW set `0x35` bit 3
@@ -2533,13 +2565,13 @@ where
     /// Returns [`AmpError`] if communication fails.
     pub fn write_power_mode_ctrl(&mut self, pm: PowerModeCtrl) -> Result<(), AmpError> {
         let reg = self.read_reg(REG_PM_CTRL)?;
-        // Upstream semantics (ma120x0p `R.Power Mode` control): Dynamic
-        // clears `manualPM` (bit 6) and `PM_man`; PM1-PM3 set `manualPM`
-        // and the field. Never write `manualPM=1` with `PM_man=00` — that
-        // combination is undefined on silicon.
+        // Datasheet §8.5 (`0x00` reset `0x3D`): Dynamic clears `manualPM`
+        // (bit 6, mask `0x40`) while preserving reserved bit 7, `PM_man`,
+        // and bits `3:0`; PM1-PM3 set `manualPM=1` and `PM_man` (mask `0x70`).
+        // Never write `manualPM=1` with `PM_man=00` — undefined on silicon.
         let desired = match pm {
-            PowerModeCtrl::Dynamic => reg & 0x0F,
-            other => (reg & 0x0F) | 0x40 | ((other.as_u8() & 0x03) << 4),
+            PowerModeCtrl::Dynamic => reg & !0x40,
+            other => (reg & !0x70) | 0x40 | ((other.as_u8() & 0x03) << 4),
         };
         self.write_reg(REG_PM_CTRL, desired)
     }
@@ -2620,6 +2652,16 @@ where
             reg & !SOFT_CLIP_ENABLE_MASK
         };
         self.write_reg(REG_SOFT_CLIP, desired)
+    }
+
+    /// RMW of DC protection shutdown register `0x26` bit 2 (`Eh_dcShdn = 1`),
+    /// preserving all other bits.
+    ///
+    /// # Errors
+    /// Returns [`AmpError`] if communication fails.
+    pub fn enable_dc_shutdown(&mut self) -> Result<(), AmpError> {
+        let reg = self.read_reg(REG_EH_DC_SHDN)?;
+        self.write_reg(REG_EH_DC_SHDN, reg | EH_DC_SHDN_MASK)
     }
 }
 
@@ -3373,6 +3415,38 @@ impl AmpDevice {
         let this = self.clone();
         run_blocking("MA12070P write soft clip", move || {
             this.write_soft_clip(enabled)
+        })
+        .await
+    }
+
+    /// RMW DC protection shutdown register `0x26` bit 2 (`Eh_dcShdn = 1`).
+    ///
+    /// # Errors
+    /// Returns [`AmpError`] if communication fails.
+    ///
+    /// # Panics
+    /// Panics if an internal mutex lock is poisoned.
+    pub fn enable_dc_shutdown(&self) -> Result<(), AmpError> {
+        match self.inner.as_ref() {
+            Backend::Hardware { device, .. } => device
+                .lock()
+                .expect("hardware device lock poisoned")
+                .enable_dc_shutdown(),
+            Backend::Mock(mock) => mock.enable_dc_shutdown(),
+        }
+    }
+
+    /// Asynchronously enable DC protection shutdown (`0x26` bit 2 `Eh_dcShdn = 1`).
+    ///
+    /// # Errors
+    /// Returns [`AmpError`] if communication fails.
+    ///
+    /// # Panics
+    /// Panics if the underlying blocking task panics.
+    pub async fn enable_dc_shutdown_async(&self) -> Result<(), AmpError> {
+        let this = self.clone();
+        run_blocking("MA12070P enable DC shutdown", move || {
+            this.enable_dc_shutdown()
         })
         .await
     }
