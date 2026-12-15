@@ -48,15 +48,15 @@ impl AmpListeningProfile {
         }
     }
 
-    /// Human-readable UI label.
+    /// Human-readable UI label (sourced from `speaker_hardware::ListeningProfile`).
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Reference => "Reference",
-            Self::Everyday => "Everyday",
-            Self::HighOutput => "High-Output",
-            Self::LateNight => "Late-Night",
-            Self::Custom => "Custom",
+            Self::Reference => speaker_hardware::ListeningProfile::Reference.label(),
+            Self::Everyday => speaker_hardware::ListeningProfile::Everyday.label(),
+            Self::HighOutput => speaker_hardware::ListeningProfile::HighOutput.label(),
+            Self::LateNight => speaker_hardware::ListeningProfile::LateNight.label(),
+            Self::Custom => speaker_hardware::ListeningProfile::Custom.label(),
         }
     }
 
@@ -75,27 +75,29 @@ impl AmpListeningProfile {
         }
     }
 
-    /// Cycle through the 4 selectable presets (`Reference -> Everyday -> High-Output -> Late-Night`).
+    /// Cycle through all 5 profiles (`Reference -> Everyday -> High-Output -> Late-Night -> Custom`).
     #[must_use]
     pub const fn step(self, dir: i32) -> Self {
-        const PRESETS: [AmpListeningProfile; 4] = [
+        const ALL: [AmpListeningProfile; 5] = [
             AmpListeningProfile::Reference,
             AmpListeningProfile::Everyday,
             AmpListeningProfile::HighOutput,
             AmpListeningProfile::LateNight,
+            AmpListeningProfile::Custom,
         ];
         let idx = match self {
             Self::Reference => 0,
-            Self::Everyday | Self::Custom => 1,
+            Self::Everyday => 1,
             Self::HighOutput => 2,
             Self::LateNight => 3,
+            Self::Custom => 4,
         };
         let next = if dir >= 0 {
-            (idx + 1) % PRESETS.len()
+            (idx + 1) % ALL.len()
         } else {
-            (idx + PRESETS.len() - 1) % PRESETS.len()
+            (idx + ALL.len() - 1) % ALL.len()
         };
-        PRESETS[next]
+        ALL[next]
     }
 }
 
@@ -123,9 +125,9 @@ impl AmpAutoSwitchPolicy {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::LastPlay => "Last Play",
-            Self::FirstPlay => "First Play",
-            Self::Priority => "Priority",
+            Self::LastPlay => "Last Played",
+            Self::FirstPlay => "Keep Current",
+            Self::Priority => "By Priority",
         }
     }
 
@@ -184,13 +186,13 @@ impl AmpPowerModeProfile {
         }
     }
 
-    /// Human-readable UI label.
+    /// Human-readable UI label (sourced from `speaker_hardware::PowerModeProfile`).
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Pmp0 => "PMP0",
-            Self::Pmp2 => "PMP2",
-            Self::Pmp4 => "PMP4",
+            Self::Pmp0 => speaker_hardware::PowerModeProfile::Pmp0.label(),
+            Self::Pmp2 => speaker_hardware::PowerModeProfile::Pmp2.label(),
+            Self::Pmp4 => speaker_hardware::PowerModeProfile::Pmp4.label(),
         }
     }
 
@@ -249,13 +251,13 @@ impl AmpLimiterSlew {
         }
     }
 
-    /// Human-readable UI label.
+    /// Human-readable UI label (sourced from `speaker_hardware::LimiterSlew`).
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Slow => "Slow",
-            Self::Normal => "Normal",
-            Self::Fast => "Fast",
+            Self::Slow => speaker_hardware::LimiterSlew::Slow.label(),
+            Self::Normal => speaker_hardware::LimiterSlew::Normal.label(),
+            Self::Fast => speaker_hardware::LimiterSlew::Fast.label(),
         }
     }
 
@@ -435,6 +437,7 @@ pub struct AmpSettingRow {
     pub id: AmpSettingId,
     pub label: &'static str,
     pub is_advanced: bool,
+    pub readonly: bool,
     pub kind: AmpControlKind,
     pub value_text: String,
     pub can_decrease: bool,
@@ -447,26 +450,33 @@ pub struct AmpSettingRow {
 fn selector_row(
     id: AmpSettingId,
     label: &'static str,
-    is_advanced: bool,
+    readonly: bool,
     value_text: &str,
 ) -> AmpSettingRow {
     AmpSettingRow {
         id,
         label,
-        is_advanced,
+        is_advanced: false,
+        readonly,
         kind: AmpControlKind::Selector,
         value_text: value_text.to_string(),
-        can_decrease: true,
-        can_increase: true,
+        can_decrease: !readonly,
+        can_increase: !readonly,
         left_label: "",
         right_label: "",
         right_selected: false,
     }
 }
 
-/// Projects the Basic Amplifier Settings rows.
+/// Projects all Amplifier Settings rows onto a single page.
+///
+/// Profile-controlled settings (`PowerModeProfile`, `LimiterThresholdDbfs`,
+/// `LimiterAttack`, `LimiterRelease`, `SoftClip`) are marked `readonly: true`
+/// when a preset is active and become editable only when `ListeningProfile::Custom`
+/// is selected.
 #[must_use]
-pub fn amp_basic_rows(s: &AmpSettingsSnapshot) -> Vec<AmpSettingRow> {
+pub fn amp_rows(s: &AmpSettingsSnapshot) -> Vec<AmpSettingRow> {
+    let ro = s.listening_profile != AmpListeningProfile::Custom;
     vec![
         selector_row(
             AmpSettingId::ListeningProfile,
@@ -476,8 +486,9 @@ pub fn amp_basic_rows(s: &AmpSettingsSnapshot) -> Vec<AmpSettingRow> {
         ),
         AmpSettingRow {
             id: AmpSettingId::VolumeCapDb,
-            label: "Master Volume Cap",
+            label: "Max Volume Limit",
             is_advanced: false,
+            readonly: false,
             kind: AmpControlKind::Stepper,
             value_text: format!("{} dB", s.volume_cap_db),
             can_decrease: s.volume_cap_db > MIN_VOLUME_CAP_DB,
@@ -488,31 +499,25 @@ pub fn amp_basic_rows(s: &AmpSettingsSnapshot) -> Vec<AmpSettingRow> {
         },
         selector_row(
             AmpSettingId::AutoSwitchPolicy,
-            "Source Auto-Switch",
+            "Source Switching",
             false,
             s.auto_switch_policy.label(),
         ),
-    ]
-}
-
-/// Projects the Advanced Amplifier Settings rows.
-#[must_use]
-pub fn amp_advanced_rows(s: &AmpSettingsSnapshot) -> Vec<AmpSettingRow> {
-    vec![
         selector_row(
             AmpSettingId::PowerModeProfile,
-            "Power Mode Profile",
-            true,
+            "Amp Power Mode",
+            ro,
             s.pm_profile.label(),
         ),
         AmpSettingRow {
             id: AmpSettingId::LimiterThresholdDbfs,
             label: "Limiter Threshold",
-            is_advanced: true,
+            is_advanced: false,
+            readonly: ro,
             kind: AmpControlKind::Stepper,
             value_text: format!("{} dBFS", s.limiter_threshold_dbfs),
-            can_decrease: s.limiter_threshold_dbfs > MIN_LIMITER_THRESHOLD_DBFS,
-            can_increase: s.limiter_threshold_dbfs < MAX_LIMITER_THRESHOLD_DBFS,
+            can_decrease: !ro && s.limiter_threshold_dbfs > MIN_LIMITER_THRESHOLD_DBFS,
+            can_increase: !ro && s.limiter_threshold_dbfs < MAX_LIMITER_THRESHOLD_DBFS,
             left_label: "",
             right_label: "",
             right_selected: false,
@@ -520,19 +525,20 @@ pub fn amp_advanced_rows(s: &AmpSettingsSnapshot) -> Vec<AmpSettingRow> {
         selector_row(
             AmpSettingId::LimiterAttack,
             "Limiter Attack",
-            true,
+            ro,
             s.limiter_attack.label(),
         ),
         selector_row(
             AmpSettingId::LimiterRelease,
             "Limiter Release",
-            true,
+            ro,
             s.limiter_release.label(),
         ),
         AmpSettingRow {
             id: AmpSettingId::SoftClip,
             label: "Soft-Clipping",
-            is_advanced: true,
+            is_advanced: false,
+            readonly: ro,
             kind: AmpControlKind::TwoOption,
             value_text: String::new(),
             can_decrease: false,
@@ -588,12 +594,17 @@ pub fn apply_amp_step(
             Some(AmpSettingCommand::SetAutoSwitchPolicy(next))
         }
         AmpSettingId::PowerModeProfile => {
+            if snapshot.listening_profile != AmpListeningProfile::Custom {
+                return None;
+            }
             let next = snapshot.pm_profile.step(dir);
             snapshot.pm_profile = next;
-            snapshot.listening_profile = AmpListeningProfile::Custom;
             Some(AmpSettingCommand::SetPowerModeProfile(next))
         }
         AmpSettingId::LimiterThresholdDbfs => {
+            if snapshot.listening_profile != AmpListeningProfile::Custom {
+                return None;
+            }
             let next = snapshot
                 .limiter_threshold_dbfs
                 .saturating_add(step)
@@ -602,22 +613,25 @@ pub fn apply_amp_step(
                 return None;
             }
             snapshot.limiter_threshold_dbfs = next;
-            snapshot.listening_profile = AmpListeningProfile::Custom;
             Some(AmpSettingCommand::SetLimiterThreshold(next))
         }
         AmpSettingId::LimiterAttack => {
+            if snapshot.listening_profile != AmpListeningProfile::Custom {
+                return None;
+            }
             let next = snapshot.limiter_attack.step(dir);
             snapshot.limiter_attack = next;
-            snapshot.listening_profile = AmpListeningProfile::Custom;
             Some(AmpSettingCommand::SetLimiterSlew(
                 next,
                 snapshot.limiter_release,
             ))
         }
         AmpSettingId::LimiterRelease => {
+            if snapshot.listening_profile != AmpListeningProfile::Custom {
+                return None;
+            }
             let next = snapshot.limiter_release.step(dir);
             snapshot.limiter_release = next;
-            snapshot.listening_profile = AmpListeningProfile::Custom;
             Some(AmpSettingCommand::SetLimiterSlew(
                 snapshot.limiter_attack,
                 next,
@@ -636,11 +650,12 @@ pub fn apply_amp_toggle(
 ) -> Option<AmpSettingCommand> {
     match id {
         AmpSettingId::SoftClip => {
-            if snapshot.soft_clip == right_selected {
+            if snapshot.listening_profile != AmpListeningProfile::Custom
+                || snapshot.soft_clip == right_selected
+            {
                 return None;
             }
             snapshot.soft_clip = right_selected;
-            snapshot.listening_profile = AmpListeningProfile::Custom;
             Some(AmpSettingCommand::SetSoftClip(right_selected))
         }
         _ => None,
@@ -702,6 +717,131 @@ impl LiveAmpSettingsBackend {
         .await
         .map_err(|e| format!("sources D-Bus proxy failed: {e}"))
     }
+
+    async fn get_prop<T>(proxy: &Proxy<'_>, name: &str) -> Result<T, String>
+    where
+        T: TryFrom<zbus::zvariant::OwnedValue>,
+        T::Error: Into<zbus::Error>,
+    {
+        proxy.get_property(name).await.map_err(|e| e.to_string())
+    }
+
+    async fn call_amp<B: serde::Serialize + zbus::zvariant::DynamicType>(
+        conn: &Connection,
+        method: &str,
+        body: &B,
+    ) -> Result<(), String> {
+        Self::amp_proxy(conn)
+            .await?
+            .call_method(method, body)
+            .await
+            .map(|_reply| ())
+            .map_err(|e| e.to_string())
+    }
+
+    async fn call_sources<B: serde::Serialize + zbus::zvariant::DynamicType>(
+        conn: &Connection,
+        method: &str,
+        body: &B,
+    ) -> Result<(), String> {
+        Self::sources_proxy(conn)
+            .await?
+            .call_method(method, body)
+            .await
+            .map(|_reply| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Fetches the current [`AmpSettingsSnapshot`] over an existing D-Bus [`Connection`].
+    ///
+    /// # Errors
+    /// Returns a descriptive error string on D-Bus failure or invalid property values.
+    pub async fn fetch_snapshot_on(conn: &Connection) -> Result<AmpSettingsSnapshot, String> {
+        let amp = Self::amp_proxy(conn).await?;
+        let sources = Self::sources_proxy(conn).await?;
+
+        let fut = async {
+            let profile_str: String = Self::get_prop(&amp, "ListeningProfile").await?;
+            let volume_cap_raw: i16 = Self::get_prop(&amp, "VolumeCapDb").await?;
+            let pm_str: String = Self::get_prop(&amp, "PowerModeProfile").await?;
+            let limiter_threshold_dbfs: i16 = Self::get_prop(&amp, "LimiterThresholdDbfs").await?;
+            let attack_str: String = Self::get_prop(&amp, "LimiterAttack").await?;
+            let release_str: String = Self::get_prop(&amp, "LimiterRelease").await?;
+            let soft_clip: bool = Self::get_prop(&amp, "SoftClip").await?;
+            let policy_str: String = Self::get_prop(&sources, "AutoSwitchPolicy").await?;
+
+            let volume_cap_db = i8::try_from(
+                volume_cap_raw.clamp(i16::from(MIN_VOLUME_CAP_DB), i16::from(MAX_VOLUME_CAP_DB)),
+            )
+            .unwrap_or(MAX_VOLUME_CAP_DB);
+
+            Ok::<AmpSettingsSnapshot, String>(AmpSettingsSnapshot {
+                listening_profile: AmpListeningProfile::parse(&profile_str)?,
+                volume_cap_db,
+                auto_switch_policy: AmpAutoSwitchPolicy::parse(&policy_str)?,
+                pm_profile: AmpPowerModeProfile::parse(&pm_str)?,
+                limiter_threshold_dbfs: limiter_threshold_dbfs
+                    .clamp(MIN_LIMITER_THRESHOLD_DBFS, MAX_LIMITER_THRESHOLD_DBFS),
+                limiter_attack: AmpLimiterSlew::parse(&attack_str)?,
+                limiter_release: AmpLimiterSlew::parse(&release_str)?,
+                soft_clip,
+            })
+        };
+
+        tokio::time::timeout(DBUS_CALL_TIMEOUT, fut)
+            .await
+            .map_err(|_elapsed| "D-Bus amp settings fetch timed out".to_string())?
+    }
+
+    /// Applies one [`AmpSettingCommand`] over an existing D-Bus [`Connection`].
+    ///
+    /// # Errors
+    /// Returns a descriptive error string on D-Bus failure.
+    pub async fn apply_command_on(conn: &Connection, cmd: AmpSettingCommand) -> Result<(), String> {
+        let fut = async {
+            match cmd {
+                AmpSettingCommand::SetListeningProfile(p) => {
+                    Self::call_amp(conn, "SetListeningProfile", &(p.as_dbus_str(),)).await
+                }
+                AmpSettingCommand::SetVolumeCapDb(db) => {
+                    Self::call_amp(conn, "SetVolumeCapDb", &(i16::from(db),)).await
+                }
+                AmpSettingCommand::SetAutoSwitchPolicy(policy) => {
+                    Self::call_sources(conn, "SetAutoSwitchPolicy", &(policy.as_dbus_str(),)).await
+                }
+                AmpSettingCommand::SetPowerModeProfile(pm) => {
+                    Self::call_amp(conn, "SetPowerModeProfile", &(pm.as_dbus_str(),)).await
+                }
+                AmpSettingCommand::SetLimiterThreshold(dbfs) => {
+                    Self::call_amp(conn, "SetLimiterThresholdDbfs", &(dbfs,)).await
+                }
+                AmpSettingCommand::SetLimiterSlew(attack, release) => {
+                    Self::call_amp(
+                        conn,
+                        "SetLimiterSlew",
+                        &(attack.as_dbus_str(), release.as_dbus_str()),
+                    )
+                    .await
+                }
+                AmpSettingCommand::SetSoftClip(enabled) => {
+                    Self::call_amp(conn, "SetSoftClip", &(enabled,)).await
+                }
+                AmpSettingCommand::ResetDefaults => {
+                    Self::call_amp(conn, "ResetAmpDefaults", &()).await?;
+                    Self::call_sources(
+                        conn,
+                        "SetAutoSwitchPolicy",
+                        &(AmpAutoSwitchPolicy::LastPlay.as_dbus_str(),),
+                    )
+                    .await
+                }
+            }
+        };
+
+        tokio::time::timeout(DBUS_CALL_TIMEOUT, fut)
+            .await
+            .map_err(|_elapsed| "D-Bus amp settings command timed out".to_string())?
+    }
 }
 
 impl AmpSettingsBackend for LiveAmpSettingsBackend {
@@ -714,64 +854,7 @@ impl AmpSettingsBackend for LiveAmpSettingsBackend {
             let conn = Connection::system()
                 .await
                 .map_err(|e| format!("system D-Bus connect failed: {e}"))?;
-            let amp = Self::amp_proxy(&conn).await?;
-            let sources = Self::sources_proxy(&conn).await?;
-
-            let fut = async {
-                let profile_str: String = amp
-                    .get_property("ListeningProfile")
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let volume_cap_raw: i16 = amp
-                    .get_property("VolumeCapDb")
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let volume_cap_db = i8::try_from(
-                    volume_cap_raw
-                        .clamp(i16::from(MIN_VOLUME_CAP_DB), i16::from(MAX_VOLUME_CAP_DB)),
-                )
-                .unwrap_or(MAX_VOLUME_CAP_DB);
-                let pm_str: String = amp
-                    .get_property("PowerModeProfile")
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let limiter_threshold_dbfs: i16 = amp
-                    .get_property("LimiterThresholdDbfs")
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let attack_str: String = amp
-                    .get_property("LimiterAttack")
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let release_str: String = amp
-                    .get_property("LimiterRelease")
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let soft_clip: bool = amp
-                    .get_property("SoftClip")
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let policy_str: String = sources
-                    .get_property("AutoSwitchPolicy")
-                    .await
-                    .map_err(|e| e.to_string())?;
-
-                Ok::<AmpSettingsSnapshot, String>(AmpSettingsSnapshot {
-                    listening_profile: AmpListeningProfile::parse(&profile_str)?,
-                    volume_cap_db: volume_cap_db.clamp(MIN_VOLUME_CAP_DB, MAX_VOLUME_CAP_DB),
-                    auto_switch_policy: AmpAutoSwitchPolicy::parse(&policy_str)?,
-                    pm_profile: AmpPowerModeProfile::parse(&pm_str)?,
-                    limiter_threshold_dbfs: limiter_threshold_dbfs
-                        .clamp(MIN_LIMITER_THRESHOLD_DBFS, MAX_LIMITER_THRESHOLD_DBFS),
-                    limiter_attack: AmpLimiterSlew::parse(&attack_str)?,
-                    limiter_release: AmpLimiterSlew::parse(&release_str)?,
-                    soft_clip,
-                })
-            };
-
-            tokio::time::timeout(DBUS_CALL_TIMEOUT, fut)
-                .await
-                .map_err(|_elapsed| "D-Bus amp settings fetch timed out".to_string())?
+            Self::fetch_snapshot_on(&conn).await
         })
     }
 
@@ -783,74 +866,7 @@ impl AmpSettingsBackend for LiveAmpSettingsBackend {
             let conn = Connection::system()
                 .await
                 .map_err(|e| format!("system D-Bus connect failed: {e}"))?;
-            let fut = async {
-                match cmd {
-                    AmpSettingCommand::SetListeningProfile(p) => {
-                        let amp = Self::amp_proxy(&conn).await?;
-                        amp.call_noreply("SetListeningProfile", &(p.as_dbus_str(),))
-                            .await
-                            .map_err(|e| e.to_string())
-                    }
-                    AmpSettingCommand::SetVolumeCapDb(db) => {
-                        let amp = Self::amp_proxy(&conn).await?;
-                        amp.call_noreply("SetVolumeCapDb", &(i16::from(db),))
-                            .await
-                            .map_err(|e| e.to_string())
-                    }
-                    AmpSettingCommand::SetAutoSwitchPolicy(policy) => {
-                        let sources = Self::sources_proxy(&conn).await?;
-                        sources
-                            .call_noreply("SetAutoSwitchPolicy", &(policy.as_dbus_str(),))
-                            .await
-                            .map_err(|e| e.to_string())
-                    }
-                    AmpSettingCommand::SetPowerModeProfile(pm) => {
-                        let amp = Self::amp_proxy(&conn).await?;
-                        amp.call_noreply("SetPowerModeProfile", &(pm.as_dbus_str(),))
-                            .await
-                            .map_err(|e| e.to_string())
-                    }
-                    AmpSettingCommand::SetLimiterThreshold(dbfs) => {
-                        let amp = Self::amp_proxy(&conn).await?;
-                        amp.call_noreply("SetLimiterThresholdDbfs", &(dbfs,))
-                            .await
-                            .map_err(|e| e.to_string())
-                    }
-                    AmpSettingCommand::SetLimiterSlew(attack, release) => {
-                        let amp = Self::amp_proxy(&conn).await?;
-                        amp.call_noreply(
-                            "SetLimiterSlew",
-                            &(attack.as_dbus_str(), release.as_dbus_str()),
-                        )
-                        .await
-                        .map_err(|e| e.to_string())
-                    }
-                    AmpSettingCommand::SetSoftClip(enabled) => {
-                        let amp = Self::amp_proxy(&conn).await?;
-                        amp.call_noreply("SetSoftClip", &(enabled,))
-                            .await
-                            .map_err(|e| e.to_string())
-                    }
-                    AmpSettingCommand::ResetDefaults => {
-                        let amp = Self::amp_proxy(&conn).await?;
-                        amp.call_noreply("ResetAmpDefaults", &())
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        let sources = Self::sources_proxy(&conn).await?;
-                        sources
-                            .call_noreply(
-                                "SetAutoSwitchPolicy",
-                                &(AmpAutoSwitchPolicy::LastPlay.as_dbus_str(),),
-                            )
-                            .await
-                            .map_err(|e| e.to_string())
-                    }
-                }
-            };
-
-            tokio::time::timeout(DBUS_CALL_TIMEOUT, fut)
-                .await
-                .map_err(|_elapsed| "D-Bus amp settings command timed out".to_string())?
+            Self::apply_command_on(&conn, cmd).await
         })
     }
 }

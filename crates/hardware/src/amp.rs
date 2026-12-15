@@ -966,17 +966,89 @@ impl PowerModeProfile {
         }
     }
 
+    /// Returns the canonical UI/diagnostics human-readable label for this power profile.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Pmp0 => "Low Idle (PMP0)",
+            Self::Pmp1 => "Low Idle (PMP1)",
+            Self::Pmp2 => "High Perf (PMP2)",
+            Self::Pmp3 => "Balanced (PMP3)",
+            Self::Pmp4 => "High Eff. (PMP4)",
+            Self::Pmp5Custom => "Custom (PMP5)",
+        }
+    }
+
     /// Returns a human-readable description of this power profile.
     #[must_use]
     pub const fn description(self) -> &'static str {
+        self.label()
+    }
+}
+
+/// Curated amplifier listening profile (24 V PVDD presets + `Custom`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ListeningProfile {
+    /// Unclamped dynamic presentation (`PMP2`, `-2 dBFS`, Fast/Slow, Soft-Clip Off).
+    Reference,
+    /// Balanced daily listening (`PMP2`, `-4 dBFS`, Normal/Normal, Soft-Clip On).
+    #[default]
+    Everyday,
+    /// Maximum headroom (`PMP4`, `-3 dBFS`, Fast/Normal, Soft-Clip On).
+    HighOutput,
+    /// Reduced peak ceiling (`PMP0`, `-18 dBFS`, Normal/Slow, Soft-Clip Off).
+    LateNight,
+    /// User-edited tuning diverging from a named preset.
+    Custom,
+}
+
+impl ListeningProfile {
+    /// Canonical lowercase D-Bus/serde identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Pmp0 => "PMP0 (High Audio Performance / Class D)",
-            Self::Pmp1 => "PMP1 (Low Idle Power Optimization)",
-            Self::Pmp2 => "PMP2 (Default Balanced / Dynamic Power Mode)",
-            Self::Pmp3 => "PMP3 (Custom Profile)",
-            Self::Pmp4 => "PMP4 (Custom Profile)",
-            Self::Pmp5Custom => "PMP5 (Custom Profile from pm3_man)",
+            Self::Reference => "reference",
+            Self::Everyday => "everyday",
+            Self::HighOutput => "high-output",
+            Self::LateNight => "late-night",
+            Self::Custom => "custom",
         }
+    }
+
+    /// Canonical human-readable UI/diagnostics label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Reference => "Reference",
+            Self::Everyday => "Everyday",
+            Self::HighOutput => "High-Output",
+            Self::LateNight => "Late-Night",
+            Self::Custom => "Custom",
+        }
+    }
+
+    /// Parses a listening profile from a case-insensitive label.
+    ///
+    /// # Errors
+    /// Returns a descriptive error string for unrecognized profile names.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "reference" => Ok(Self::Reference),
+            "everyday" => Ok(Self::Everyday),
+            "high-output" | "high_output" => Ok(Self::HighOutput),
+            "late-night" | "late_night" => Ok(Self::LateNight),
+            "custom" => Ok(Self::Custom),
+            _ => Err(format!(
+                "invalid listening profile '{raw}': expected reference, everyday, high-output, late-night, or custom"
+            )),
+        }
+    }
+}
+
+impl Display for ListeningProfile {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -1012,15 +1084,21 @@ impl PowerModeMon {
         }
     }
 
-    /// Returns a human-readable description of this modulation mode.
+    /// Returns the canonical human-readable label with mode code in parentheses.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Pm0 => "Standby (PM0)",
+            Self::Pm1 => "Low Power (PM1)",
+            Self::Pm2 => "Mid Power (PM2)",
+            Self::Pm3 => "High Power (PM3)",
+        }
+    }
+
+    /// Returns the human-readable description of this modulation mode.
     #[must_use]
     pub const fn description(self) -> &'static str {
-        match self {
-            Self::Pm0 => "PM0",
-            Self::Pm1 => "PM1",
-            Self::Pm2 => "PM2",
-            Self::Pm3 => "PM3",
-        }
+        self.label()
     }
 }
 
@@ -1227,6 +1305,10 @@ impl Display for AmpStatus {
 /// Groups the user-configurable amplifier settings: master volume, serial mute,
 /// manual power mode, power mode profile, I2S format, and audio input gain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "models independent MA12070P register enable bits"
+)]
 pub struct AmpSettings {
     /// Master volume attenuation (`dB = raw − 144`, 0..=144; 0 is full mute, 144 is 0 dB).
     pub master_volume_raw: u16,
@@ -1242,6 +1324,18 @@ pub struct AmpSettings {
     pub i2s_format: I2sFormat,
     /// Audio input mode (bits 7:5 of register 0x25, 0-5).
     pub audio_in_mode: AudioInputMode,
+    /// VLP audio processor enabled (`0x35` bit 3).
+    pub audio_proc_enabled: bool,
+    /// VLP output limiter enabled (`0x36` bit 6).
+    pub limiter_enabled: bool,
+    /// Limiter threshold in dBFS (`0x47`, `dBFS = 24 - reg`).
+    pub limiter_threshold_dbfs: i16,
+    /// Limiter attack slew rate (`0x35` bits 7:6).
+    pub limiter_attack: LimiterSlew,
+    /// Limiter release slew rate (`0x35` bits 5:4).
+    pub limiter_release: LimiterSlew,
+    /// Soft-clipping enabled (`0x0A` bit 7 `lf_clamp_en`).
+    pub soft_clip: bool,
 }
 
 impl AmpSettings {
@@ -1249,6 +1343,15 @@ impl AmpSettings {
     /// `[REG_PM_CTRL, REG_PM_PROFILE, REG_AUDIO_IN_MODE, REG_I2S_FORMAT, REG_AUDIO_PROC, REG_VOL_DB_MASTER, REG_VOL_LSB_MASTER]`.
     #[must_use]
     pub const fn from_raw_registers(regs: [u8; 7]) -> Self {
+        Self::from_raw_registers_extended([
+            regs[0], regs[1], regs[2], regs[3], regs[4], regs[5], regs[6], 0x0C, 0x18,
+        ])
+    }
+
+    /// Decodes a 9-byte register snapshot including `REG_SOFT_CLIP` (`0x0A`)
+    /// and `REG_THR_DB_CH0` (`0x47`).
+    #[must_use]
+    pub const fn from_raw_registers_extended(regs: [u8; 9]) -> Self {
         let [
             pm_ctrl,
             pm_profile,
@@ -1257,6 +1360,8 @@ impl AmpSettings {
             audio_proc,
             vol_int,
             vol_frac,
+            soft_clip_reg,
+            thr_db_ch0,
         ] = regs;
         Self {
             // `as` casts required inside const blocks (From is not const fn);
@@ -1269,6 +1374,12 @@ impl AmpSettings {
             pm_profile: PowerModeProfile::from_raw(pm_profile),
             i2s_format: I2sFormat::from_raw(i2s_format),
             audio_in_mode: AudioInputMode::from_raw(audio_in_mode),
+            audio_proc_enabled: (i2s_format & AUDIO_PROC_ENABLE_MASK) != 0,
+            limiter_enabled: (audio_proc & LIMITER_ENABLE_MASK) != 0,
+            limiter_threshold_dbfs: 24_i16 - (thr_db_ch0 as i16),
+            limiter_attack: LimiterSlew::decode((i2s_format & LIMITER_ATTACK_MASK) >> 6),
+            limiter_release: LimiterSlew::decode((i2s_format & LIMITER_RELEASE_MASK) >> 4),
+            soft_clip: (soft_clip_reg & SOFT_CLIP_ENABLE_MASK) != 0,
         }
     }
 }
@@ -1296,7 +1407,45 @@ impl Display for AmpSettings {
         writeln!(f, "Power Mode            : {}", self.pm_ctrl_pm)?;
         writeln!(f, "Power Mode Profile    : {}", self.pm_profile)?;
         writeln!(f, "I2S Format Select     : {}", self.i2s_format)?;
-        write!(f, "Audio Input Mode      : {}", self.audio_in_mode)?;
+        writeln!(f, "Audio Input Mode      : {}", self.audio_in_mode)?;
+        writeln!(
+            f,
+            "Audio Processor (VLP) : {}",
+            if self.audio_proc_enabled {
+                "Enabled"
+            } else {
+                "Bypassed"
+            }
+        )?;
+        writeln!(
+            f,
+            "Audio Limiter         : {}",
+            if self.limiter_enabled {
+                "Enabled"
+            } else {
+                "Disabled"
+            }
+        )?;
+        writeln!(
+            f,
+            "Limiter Threshold     : {} dBFS",
+            self.limiter_threshold_dbfs
+        )?;
+        writeln!(
+            f,
+            "Limiter Attack/Release: {} / {}",
+            self.limiter_attack.label(),
+            self.limiter_release.label()
+        )?;
+        write!(
+            f,
+            "Soft-Clipping         : {}",
+            if self.soft_clip {
+                "Enabled"
+            } else {
+                "Disabled"
+            }
+        )?;
         Ok(())
     }
 }
@@ -1803,6 +1952,12 @@ impl AmpDeviceMock {
             pm_profile: PowerModeProfile::from_raw(state.mock_pm_profile & 0x07),
             i2s_format: I2sFormat::from_raw(state.mock_reg_0x35 & 0x07),
             audio_in_mode: AudioInputMode::from_raw(state.mock_audio_in_mode),
+            audio_proc_enabled: (state.mock_reg_0x35 & AUDIO_PROC_ENABLE_MASK) != 0,
+            limiter_enabled: (state.mock_reg_0x36 & LIMITER_ENABLE_MASK) != 0,
+            limiter_threshold_dbfs: state.mock_limiter_thresholds_dbfs,
+            limiter_attack: LimiterSlew::decode((state.mock_reg_0x35 & LIMITER_ATTACK_MASK) >> 6),
+            limiter_release: LimiterSlew::decode((state.mock_reg_0x35 & LIMITER_RELEASE_MASK) >> 4),
+            soft_clip: (state.mock_reg_0x0a & SOFT_CLIP_ENABLE_MASK) != 0,
         })
     }
 
@@ -2248,7 +2403,7 @@ where
     /// # Errors
     /// Returns [`AmpError`] if communication fails.
     pub fn read_settings(&mut self) -> Result<AmpSettings, AmpError> {
-        const SETTINGS_REGISTERS: [u8; 7] = [
+        const SETTINGS_REGISTERS: [u8; 9] = [
             REG_PM_CTRL,
             REG_PM_PROFILE,
             REG_AUDIO_IN_MODE,
@@ -2256,8 +2411,10 @@ where
             REG_AUDIO_PROC,
             REG_VOL_DB_MASTER,
             REG_VOL_LSB_MASTER,
+            REG_SOFT_CLIP,
+            REG_THR_DB_CH0,
         ];
-        Ok(AmpSettings::from_raw_registers(
+        Ok(AmpSettings::from_raw_registers_extended(
             self.read_regs(SETTINGS_REGISTERS)?,
         ))
     }
@@ -2488,6 +2645,16 @@ impl LimiterSlew {
         }
     }
 
+    /// Decodes a 2-bit register field (`00` Slow, `01` Normal, `10` Fast).
+    #[must_use]
+    pub const fn decode(bits: u8) -> Self {
+        match bits & 0x03 {
+            0b01 => Self::Normal,
+            0b10 => Self::Fast,
+            _ => Self::Slow,
+        }
+    }
+
     /// Returns the canonical lowercase label (`"slow"`, `"normal"`, `"fast"`).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -2495,6 +2662,16 @@ impl LimiterSlew {
             Self::Slow => "slow",
             Self::Normal => "normal",
             Self::Fast => "fast",
+        }
+    }
+
+    /// Returns the canonical human-readable UI/diagnostics label (`"Slow"`, `"Normal"`, `"Fast"`).
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Slow => "Slow",
+            Self::Normal => "Normal",
+            Self::Fast => "Fast",
         }
     }
 

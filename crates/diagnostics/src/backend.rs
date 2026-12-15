@@ -483,24 +483,42 @@ impl MockDiagnosticsBackend {
         }
     }
 
+    fn default_amp_diag() -> AmpDiag {
+        AmpDiag {
+            health: HealthStatus::Healthy,
+            volume_percent: 45,
+            muted: false,
+            i2c_bus: 1,
+            i2c_address: "0x20".into(),
+            power_mode: Some(speaker_hardware::PowerModeMon::Pm3.label().into()),
+            pm2_config: Some("BD".into()),
+            dcu_monitor: Some("Normal".into()),
+            live_faults: Vec::new(),
+            latched_faults: Vec::new(),
+            error: None,
+            listening_profile: Some(speaker_hardware::ListeningProfile::Everyday.label().into()),
+            volume_cap_db: Some(0),
+            power_mode_profile: Some(speaker_hardware::PowerModeProfile::Pmp2.label().into()),
+            limiter_enabled: Some(true),
+            limiter_threshold_dbfs: Some(-4),
+            limiter_slew: Some(
+                format!(
+                    "{} / {}",
+                    speaker_hardware::LimiterSlew::Normal.label(),
+                    speaker_hardware::LimiterSlew::Normal.label()
+                )
+                .into(),
+            ),
+            soft_clip: Some(true),
+        }
+    }
+
     /// Returns a copy of the default healthy snapshot.
     #[must_use]
     pub fn default_snapshot() -> DiagnosticsSnapshot {
         DiagnosticsSnapshot {
             updated_at: "12:00:00".into(),
-            amp: AmpDiag {
-                health: HealthStatus::Healthy,
-                volume_percent: 45,
-                muted: false,
-                i2c_bus: 1,
-                i2c_address: "0x20".into(),
-                power_mode: Some("PM3".into()),
-                pm2_config: Some("BD".into()),
-                dcu_monitor: Some("Normal".into()),
-                live_faults: Vec::new(),
-                latched_faults: Vec::new(),
-                error: None,
-            },
+            amp: Self::default_amp_diag(),
             dsp: DspDiag {
                 health: HealthStatus::Healthy,
                 service: ServiceState::Active,

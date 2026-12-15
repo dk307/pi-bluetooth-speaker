@@ -20,24 +20,30 @@
 
 ---
 
-## 2. Settings Catalog (Basic vs. Advanced)
+## 2. Settings Catalog (Single-Page Amplifier Screen)
 
-### Basic Settings
+All settings live on one scrollable **Amplifier** screen. Selecting a built-in **Listening Profile** (`Reference`, `Everyday`, `High-Output`, `Late-Night`) applies that preset and renders the five profile-driven rows **read-only** (dimmed in UI and rejected by `audio-manager`). Selecting **`Custom`** unlocks those five rows for individual tuning.
+
+### Global Settings *(always editable, independent of profiles)*
 | Setting | Control | Options / Range | Default | Scope / Backing |
 |---|---|---|---|---|
-| **Listening Profile** | Selector | `Reference`, `Everyday`, `High-Output`, `Late-Night`, `Custom` | `Everyday` | Applies profile bundle (see §3); `Custom` auto-activates when any Advanced setting is edited |
-| **Master Volume Cap** | Stepper | `-24..=0 dB` (step `1 dB`, never `> 0 dB`) | `0 dB` | Global (independent of profiles); caps MA12070P `0x40` (`0x18..=0x30`), smooth ramp down (100–200 ms) if lowered below live volume |
-| **Source Auto-Switch Policy** | Selector | `Last Play`, `First Play`, `Priority` | `Last Play` | Global (independent of profiles); reuses `org.speaker.AudioSources1.SetAutoSwitchPolicy` |
+| **Listening Profile** | Selector | `Reference`, `Everyday`, `High-Output`, `Late-Night`, `Custom` | `Everyday` | Applies preset bundle (see §3); `Custom` unlocks individual tuning rows |
+| **Max Volume Limit** | Stepper | `-24..=0 dB` (step `1 dB`, never `> 0 dB`) | `0 dB` | Global; caps MA12070P `0x40` (`0x18..=0x30`), smooth `1 dB` ramp-down (~150 ms) if lowered below live volume |
+| **Source Switching** | Selector | `Last Played`, `Keep Current`, `By Priority` | `Last Played` | Global; reuses `org.speaker.AudioSources1.SetAutoSwitchPolicy` |
 
-### Advanced Settings *(editing any item switches Listening Profile → `Custom`)*
+### Profile-Driven Tuning *(read-only on presets; editable when Listening Profile = `Custom`)*
 | Setting | Control | Options / Range | Default (`Everyday`) | Register / Mask |
 |---|---|---|---|---|
-| **Power Mode Profile** | Selector | `PMP0`, `PMP2`, `PMP4` | `PMP2` | `REG_PM_PROFILE` (`0x1D`, mask `0x07`) |
+| **Amp Power Mode** | Selector | `Low Idle (PMP0)`, `High Perf (PMP2)`, `High Eff. (PMP4)` | `High Perf (PMP2)` | `REG_PM_PROFILE` (`0x1D`, mask `0x07`) |
 | **Limiter Threshold** | Stepper | `-24..=-2 dBFS` (step `1 dB`) | `-4 dBFS` | `0x47..0x4A` (`reg = 24 - dB`), `0x4B = 0x00` |
 | **Limiter Attack** | Selector | `Slow`, `Normal`, `Fast` | `Normal` | `REG_I2S_FORMAT` (`0x35`, bits 7:6, mask `0xC0`) |
 | **Limiter Release** | Selector | `Slow`, `Normal`, `Fast` | `Normal` | `REG_I2S_FORMAT` (`0x35`, bits 5:4, mask `0x30`) |
 | **Soft-Clipping** | Two-option | `Off` / `On` | `On` | `REG_SOFT_CLIP` (`0x0A`, bit 7 `lf_clamp_en`, mask `0x80`) |
-| **Reset to Defaults** | Action | Restores `Everyday` profile, `0 dB` Volume Cap, and `Last Play` Auto-Switch | — | Resets amp + source policy to defaults |
+
+### Action
+| Action | Behavior |
+|---|---|
+| **Reset to Defaults** | Restores `Everyday` profile, `0 dB` Max Volume Limit, and `Last Played` Source Switching |
 
 ---
 
@@ -76,39 +82,42 @@
 ### Phase 1: Hardware Driver (`crates/hardware/src/amp.rs`)
 1. Add `REG_SOFT_CLIP: u8 = 0x0A` and `SOFT_CLIP_ENABLE_MASK: u8 = 0x80` (`lf_clamp_en`).
 2. Add `write_soft_clip(&mut self, enabled: bool)` / `write_soft_clip_async(&self, enabled: bool)` (RMW on `0x0A` bit 7) and mock support in `AmpDeviceMock`.
-3. Add `Serialize, Deserialize, Display` and string/field helpers on `LimiterSlew` as needed.
-4. Add integration tests in `crates/hardware/tests/amp_device_integration.rs` covering `write_soft_clip(true/false)` RMW preservation of other `0x0A` bits, `write_power_mode_profile`, `configure_limiter_slew`, and `write_limiter_thresholds`.
+3. Extend `AmpSettings` / `read_settings()` to decode 9 registers (`0x00, 0x1D, 0x25, 0x35, 0x36, 0x40, 0x41, 0x0A, 0x47`), exposing `audio_proc_enabled`, `limiter_enabled`, `limiter_threshold_dbfs`, `limiter_attack`, `limiter_release`, and `soft_clip`.
+4. Centralize human-readable labels in `speaker_hardware::amp` (`PowerModeProfile::label()`, `PowerModeMon::label()`, `LimiterSlew::label()`, and `ListeningProfile::label()`) so `amp-info`, `diagnostics`, `audio-manager`, and `screen-manager` share one source of truth.
+5. Add integration tests in `crates/hardware/tests/amp_device_integration.rs` covering `write_soft_clip(true/false)` RMW preservation of other `0x0A` bits, `read_settings()` extended decoding, `write_power_mode_profile`, `configure_limiter_slew`, `write_limiter_thresholds`, and unified labels.
 
 ### Phase 2: `audio-manager` State, Profiles, Controller & D-Bus (`services/audio-manager`)
 1. **Domain Models & Persistence (`amp_state.rs`, `state_file.rs`):**
-   - Add `ListeningProfile` (`Reference`, `Everyday` [default], `HighOutput`, `LateNight`, `Custom`) and `AmpTuning` (`profile`, `volume_cap_db`, `pm_profile`, `limiter_threshold_dbfs`, `limiter_attack`, `limiter_release`, `soft_clip`) embedded in `AmpState` with `#[serde(default)]`.
-   - Enforce domain invariants: `volume_cap_db` in `-24..=0`, `limiter_threshold_dbfs` in `-24..=-2`, `pm_profile` in `{Pmp0, Pmp2, Pmp4}`.
-   - Editing any individual tuning parameter automatically sets `profile = ListeningProfile::Custom` (or matches a preset if desired; spec: any Advanced override transitions to `Custom`).
+   - Re-export `ListeningProfile` from `speaker_hardware::amp` and add `AmpTuning` (`profile`, `volume_cap_db`, `pm_profile`, `limiter_threshold_dbfs`, `limiter_attack`, `limiter_release`, `soft_clip`) embedded in `AmpState` with `#[serde(default)]`.
+   - Enforce domain invariants in `StateFile::load()` and `AmpController::boot_init()`: `volume_cap_db` in `-24..=0`, `limiter_threshold_dbfs` in `-24..=-2`, `pm_profile` in `{Pmp0, Pmp2, Pmp4}`.
+   - Reject individual tuning mutations (`SetPowerModeProfile`, `SetLimiterThreshold`, `SetLimiterSlew`, `SetSoftClip`) unless `profile == ListeningProfile::Custom`.
 2. **Controller (`amp_controller.rs`):**
-   - Update `reinit_registers()` to apply persisted `AmpTuning` (`Dynamic`, `StandardI2s`, `audio_proc_enable`, `limiter_enable`, `pm_profile`, `limiter_slew`, `limiter_threshold`, `soft_clip`).
-   - Apply `volume_cap_db` in effective hardware volume calculation, with smooth `100–200 ms` ramp-down when lowering the cap below current live level.
-   - Add `AmpCommandKind` variants (`SetListeningProfile`, `SetVolumeCapDb`, `SetPowerModeProfile`, `SetLimiterThreshold`, `SetLimiterSlew`, `SetSoftClip`, `ResetAmpDefaults`) using the muted switch sequence for register tuning changes.
+   - Update `reinit_registers_with()` to apply persisted `AmpTuning` (`Dynamic`, `StandardI2s`, `audio_proc_enable`, `limiter_enable`, `pm_profile`, `limiter_slew`, `limiter_threshold`, `soft_clip`) while holding `/MUTE` LOW during boot and fault recovery.
+   - Apply `volume_cap_db` in effective hardware volume calculation, with smooth `1 dB` ramp-down (~150 ms) when lowering the cap below current live level.
+   - Add `AmpCommandKind` variants (`SetListeningProfile`, `SetVolumeCapDb`, `SetPowerModeProfile`, `SetLimiterThreshold`, `SetLimiterSlew`, `SetSoftClip`, `ResetAmpDefaults`) using the muted switch sequence (`with_muted_switch`, `100 ms` settle, transactional `hardware_muted`).
 3. **D-Bus (`dbus_api.rs`):**
    - Expose methods & `#[zbus(property)]` getters (emitting `PropertiesChanged` on success) on `org.speaker.AudioManager1`:
      - `set_listening_profile(profile: &str)` / `listening_profile`
-     - `set_volume_cap_db(db: i8)` / `volume_cap_db`
+     - `set_volume_cap_db(db: i16)` / `volume_cap_db` *(wire type `i16`, validated into `i8` `-24..=0`)*
      - `set_power_mode_profile(profile: &str)` / `power_mode_profile`
      - `set_limiter_threshold_dbfs(dbfs: i16)` / `limiter_threshold_dbfs`
      - `set_limiter_slew(attack: &str, release: &str)` / `limiter_attack`, `limiter_release`
      - `set_soft_clip(enabled: bool)` / `soft_clip`
      - `reset_amp_defaults()`
    - Reuse existing `org.speaker.AudioSources1.SetAutoSwitchPolicy` / `auto_switch_policy`.
-4. Add integration tests in `services/audio-manager/tests/` for profile presets, `Custom` transition, volume cap clamping & ramp, muted switch sequence, persistence round-trip, fault-recovery re-apply, and D-Bus validation.
+4. Add integration tests in `services/audio-manager/tests/` (including `dbus_amp_settings_integration.rs` on a private `dbus-daemon`) for profile presets, `Custom` guard enforcement, volume cap clamping & ramp, muted switch sequence, persistence round-trip, fault-recovery re-apply, and D-Bus validation.
 
-### Phase 3: `screen-manager` UI & D-Bus Client (`services/screen-manager`)
-1. **D-Bus Client:**
-   - Add an async mockable client wrapping `org.speaker.AudioManager1` amp settings + `org.speaker.AudioSources1` `auto_switch_policy`.
-2. **UI (`ui/settings_view.slint` + Slint sub-views):**
-   - Add an **Amplifier** tile to the `SettingsView` grid using [`assets/icons/amplifier.svg`](../assets/icons/amplifier.svg).
-   - **Basic view:** `Listening Profile`, `Master Volume Cap`, `Source Auto-Switch Policy`, and an **Advanced** navigation row.
-   - **Advanced view:** `Power Mode Profile`, `Limiter Threshold`, `Limiter Attack`, `Limiter Release`, `Soft-Clipping`, and a **Reset to Defaults** action.
-   - Wire callbacks in `src/daemon.rs` to dispatch D-Bus updates asynchronously and sync UI state from D-Bus responses / `PropertiesChanged`.
-3. Add host integration tests in `services/screen-manager/tests/` covering row projection, bounds, `Custom` profile transitions, and mock D-Bus round-trips.
+### Phase 3: `screen-manager` UI, Diagnostics & `amp-info`
+1. **D-Bus Client & Serialized Worker (`services/screen-manager/src/amp_settings.rs`, `src/ui/shell.rs`):**
+   - Add a mockable async backend (`AmpSettingsBackend` / `LiveAmpSettingsBackend`) wrapping `org.speaker.AudioManager1` amp settings and `org.speaker.AudioSources1` `auto_switch_policy`.
+   - Serialize all UI edits through a single FIFO `UnboundedSender<AmpWorkerRequest>` worker using `call_method` (not `call_noreply`) so D-Bus errors trigger automatic UI snapshot reconciliation.
+2. **Single-Page Amplifier UI (`ui/settings_view.slint`, `ui/viewport.slint`, `ui/appwindow.slint`):**
+   - Add an **Amplifier** tile to `SettingsView` using [`assets/icons/amplifier.svg`](../assets/icons/amplifier.svg).
+   - Render all 8 settings + **Reset to Defaults** on one scrollable page, with `readonly: bool` disabling/dimming the 5 profile-driven rows whenever a built-in preset is active.
+3. **Diagnostics & `amp-info` (`crates/diagnostics/src/{types.rs, backend.rs}`, `tools/diagnostics/src/cli/amp.rs`):**
+   - Extend `AmpDiag` and `amp-info` (text + `--json`) with active profile, volume cap, power mode profile, limiter threshold/slew, and soft-clipping state.
+   - Remove static/never-changing rows (`Hardware Bus`, `Modulation`, locked `Audio Limiter`) from Diagnostics and display `Live Power Mode` with `PowerModeMon::label()`.
+4. Add host integration tests in `services/screen-manager/tests/amp_settings_integration.rs` covering row projection, read-only preset locking, `Custom` editing, bounds, and private `dbus-daemon` round-trips.
 
 ---
 

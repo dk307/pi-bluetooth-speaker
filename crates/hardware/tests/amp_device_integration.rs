@@ -122,7 +122,8 @@ fn power_mode_profile_and_decoding() {
         assert_eq!(expected.as_u8(), expected.as_u8());
         // Every profile carries a non-empty human-readable description.
         assert_ne!(expected.description(), "");
-        assert!(expected.description().starts_with("PMP"));
+        assert!(expected.description().contains("PMP"));
+        assert_eq!(expected.description(), expected.label());
     }
     for (idx, profile) in [
         PowerModeProfile::Pmp0,
@@ -202,7 +203,7 @@ fn amp_status_display_and_formatting() {
     };
 
     let formatted = status_ok.to_string();
-    assert!(formatted.contains("PM Monitor (live)     : PM2"));
+    assert!(formatted.contains("PM Monitor (live)     : Mid Power (PM2)"));
     assert!(formatted.contains("PM2 Modulation Config : spread: off | dt: 3 steps | baltype: 1"));
     assert!(formatted.contains("Ch0: Active / Regulated | Ch1: Active / Regulated"));
     assert!(formatted.contains("[OK] Normal operation (No faults detected)"));

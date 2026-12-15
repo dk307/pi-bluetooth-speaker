@@ -3,66 +3,13 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+pub use speaker_hardware::ListeningProfile;
 use speaker_hardware::{LimiterSlew, PowerModeProfile};
 
 use crate::error::AmpResult;
 
 /// Type alias for the percent-to-raw curve table.
 type PercentToRaw = [u16; 101];
-
-/// Curated amplifier listening profile (24 V PVDD presets + `Custom`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ListeningProfile {
-    /// Unclamped dynamic presentation (`PMP2`, `-2 dBFS`, Fast/Slow, Soft-Clip Off).
-    Reference,
-    /// Balanced daily listening (`PMP2`, `-4 dBFS`, Normal/Normal, Soft-Clip On).
-    #[default]
-    Everyday,
-    /// Maximum headroom (`PMP4`, `-3 dBFS`, Fast/Normal, Soft-Clip On).
-    HighOutput,
-    /// Reduced peak ceiling (`PMP0`, `-18 dBFS`, Normal/Slow, Soft-Clip Off).
-    LateNight,
-    /// User-edited Advanced parameters diverging from a named preset.
-    Custom,
-}
-
-impl ListeningProfile {
-    /// Canonical lowercase identifier (`"reference"`, `"everyday"`, `"high-output"`, `"late-night"`, `"custom"`).
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Reference => "reference",
-            Self::Everyday => "everyday",
-            Self::HighOutput => "high-output",
-            Self::LateNight => "late-night",
-            Self::Custom => "custom",
-        }
-    }
-
-    /// Parses a listening profile from a case-insensitive label.
-    ///
-    /// # Errors
-    /// Returns a descriptive error string for unrecognized profile names.
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "reference" => Ok(Self::Reference),
-            "everyday" => Ok(Self::Everyday),
-            "high-output" | "high_output" => Ok(Self::HighOutput),
-            "late-night" | "late_night" => Ok(Self::LateNight),
-            "custom" => Ok(Self::Custom),
-            _ => Err(format!(
-                "invalid listening profile '{raw}': expected reference, everyday, high-output, late-night, or custom"
-            )),
-        }
-    }
-}
-
-impl fmt::Display for ListeningProfile {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
 
 /// Persisted amplifier tuning, profile, and global volume cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

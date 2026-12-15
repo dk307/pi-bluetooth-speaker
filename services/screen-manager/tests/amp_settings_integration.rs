@@ -4,8 +4,7 @@ use screen_manager::amp_settings::{
     AmpAutoSwitchPolicy, AmpControlKind, AmpLimiterSlew, AmpListeningProfile, AmpPowerModeProfile,
     AmpSettingCommand, AmpSettingId, AmpSettingsBackend, AmpSettingsSnapshot,
     MAX_LIMITER_THRESHOLD_DBFS, MAX_VOLUME_CAP_DB, MIN_LIMITER_THRESHOLD_DBFS, MIN_VOLUME_CAP_DB,
-    MockAmpSettingsBackend, amp_advanced_rows, amp_basic_rows, apply_amp_step, apply_amp_toggle,
-    reset_amp_snapshot,
+    MockAmpSettingsBackend, amp_rows, apply_amp_step, apply_amp_toggle, reset_amp_snapshot,
 };
 
 #[test]
@@ -26,11 +25,15 @@ fn enums_parse_step_and_round_trip() {
     );
     assert_eq!(
         AmpListeningProfile::Reference.step(-1),
-        AmpListeningProfile::LateNight
+        AmpListeningProfile::Custom
     );
     assert_eq!(
         AmpListeningProfile::Custom.step(1),
-        AmpListeningProfile::HighOutput
+        AmpListeningProfile::Reference
+    );
+    assert_eq!(
+        AmpListeningProfile::LateNight.step(1),
+        AmpListeningProfile::Custom
     );
 
     for pol in [
@@ -94,22 +97,35 @@ fn setting_ids_and_row_projections_match_bounds() {
     assert_eq!(AmpSettingId::from_key("unknown"), None);
 
     let snap = AmpSettingsSnapshot::default();
-    let basic = amp_basic_rows(&snap);
-    assert_eq!(basic.len(), 3);
-    assert_eq!(basic[0].value_text, "Everyday");
-    assert_eq!(basic[1].value_text, "0 dB");
-    assert!(basic[1].can_decrease);
-    assert!(!basic[1].can_increase);
-    assert_eq!(basic[2].value_text, "Last Play");
+    let rows = amp_rows(&snap);
+    assert_eq!(rows.len(), 8);
+    assert_eq!(rows[0].value_text, "Everyday");
+    assert!(!rows[0].readonly);
+    assert_eq!(rows[1].value_text, "0 dB");
+    assert!(!rows[1].readonly);
+    assert!(rows[1].can_decrease);
+    assert!(!rows[1].can_increase);
+    assert_eq!(rows[2].value_text, "Last Played");
+    assert!(!rows[2].readonly);
 
-    let adv = amp_advanced_rows(&snap);
-    assert_eq!(adv.len(), 5);
-    assert_eq!(adv[0].value_text, "PMP2");
-    assert_eq!(adv[1].value_text, "-4 dBFS");
-    assert!(adv[1].can_decrease);
-    assert!(adv[1].can_increase);
-    assert_eq!(adv[4].kind, AmpControlKind::TwoOption);
-    assert!(adv[4].right_selected);
+    // Preset active -> tuning rows 3..8 are readonly.
+    assert_eq!(rows[3].value_text, "High Perf (PMP2)");
+    assert!(rows[3].readonly);
+    assert_eq!(rows[4].value_text, "-4 dBFS");
+    assert!(rows[4].readonly);
+    assert!(!rows[4].can_decrease);
+    assert!(!rows[4].can_increase);
+    assert_eq!(rows[7].kind, AmpControlKind::TwoOption);
+    assert!(rows[7].readonly);
+    assert!(rows[7].right_selected);
+
+    // Custom active -> tuning rows 3..8 are editable.
+    let custom_rows = amp_rows(&snap.with_profile(AmpListeningProfile::Custom));
+    assert!(!custom_rows[3].readonly);
+    assert!(!custom_rows[4].readonly);
+    assert!(custom_rows[4].can_decrease);
+    assert!(custom_rows[4].can_increase);
+    assert!(!custom_rows[7].readonly);
 }
 
 #[test]
@@ -153,41 +169,81 @@ fn step_toggle_custom_transition_and_reset() {
     let cust_snap = ev_snap.with_profile(AmpListeningProfile::Custom);
     assert_eq!(cust_snap.listening_profile, AmpListeningProfile::Custom);
 
-    // Step auto-switch, power mode, attack, release, and soft-clip (no-op on step).
+    // Step auto-switch (works in any profile), then verify preset read-only guard.
     assert_eq!(
         apply_amp_step(&mut snap, AmpSettingId::AutoSwitchPolicy, 1),
         Some(AmpSettingCommand::SetAutoSwitchPolicy(
             AmpAutoSwitchPolicy::FirstPlay
         ))
     );
+    assert_eq!(apply_amp_step(&mut snap, AmpSettingId::SoftClip, 1), None);
+
+    // While a preset is active, tuning rows are read-only (return None).
+    assert_eq!(
+        apply_amp_step(&mut snap, AmpSettingId::PowerModeProfile, 1),
+        None
+    );
+    assert_eq!(
+        apply_amp_step(&mut snap, AmpSettingId::LimiterThresholdDbfs, -1),
+        None
+    );
+    assert_eq!(
+        apply_amp_step(&mut snap, AmpSettingId::LimiterAttack, 1),
+        None
+    );
+    assert_eq!(
+        apply_amp_step(&mut snap, AmpSettingId::LimiterRelease, 1),
+        None
+    );
+    assert_eq!(
+        apply_amp_toggle(&mut snap, AmpSettingId::SoftClip, false),
+        None
+    );
+
+    // Switching to Custom unlocks individual tuning rows.
+    assert_eq!(
+        apply_amp_step(&mut snap, AmpSettingId::ListeningProfile, 2),
+        Some(AmpSettingCommand::SetListeningProfile(
+            AmpListeningProfile::LateNight
+        ))
+    );
+    assert_eq!(
+        apply_amp_step(&mut snap, AmpSettingId::ListeningProfile, 1),
+        Some(AmpSettingCommand::SetListeningProfile(
+            AmpListeningProfile::Custom
+        ))
+    );
+    assert_eq!(snap.listening_profile, AmpListeningProfile::Custom);
+
+    assert_eq!(
+        apply_amp_step(&mut snap, AmpSettingId::LimiterThresholdDbfs, -1),
+        Some(AmpSettingCommand::SetLimiterThreshold(-19))
+    );
     assert_eq!(
         apply_amp_step(&mut snap, AmpSettingId::PowerModeProfile, 1),
         Some(AmpSettingCommand::SetPowerModeProfile(
-            AmpPowerModeProfile::Pmp0
+            AmpPowerModeProfile::Pmp2
         ))
     );
     assert_eq!(
         apply_amp_step(&mut snap, AmpSettingId::LimiterAttack, -1),
         Some(AmpSettingCommand::SetLimiterSlew(
-            AmpLimiterSlew::Normal,
-            AmpLimiterSlew::Normal
+            AmpLimiterSlew::Slow,
+            AmpLimiterSlew::Slow
         ))
     );
     assert_eq!(
         apply_amp_step(&mut snap, AmpSettingId::LimiterRelease, 1),
         Some(AmpSettingCommand::SetLimiterSlew(
-            AmpLimiterSlew::Normal,
-            AmpLimiterSlew::Fast
+            AmpLimiterSlew::Slow,
+            AmpLimiterSlew::Normal
         ))
     );
-    assert_eq!(apply_amp_step(&mut snap, AmpSettingId::SoftClip, 1), None);
+}
 
-    // Advanced edits switch ListeningProfile -> Custom.
-    assert_eq!(
-        apply_amp_step(&mut snap, AmpSettingId::LimiterThresholdDbfs, -1),
-        Some(AmpSettingCommand::SetLimiterThreshold(-4))
-    );
-    assert_eq!(snap.listening_profile, AmpListeningProfile::Custom);
+#[test]
+fn step_toggle_bounds_and_reset() {
+    let mut snap = AmpSettingsSnapshot::default().with_profile(AmpListeningProfile::Custom);
 
     snap.limiter_threshold_dbfs = MIN_LIMITER_THRESHOLD_DBFS;
     assert_eq!(
@@ -280,4 +336,185 @@ async fn mock_backend_applies_and_fetches_snapshot() {
         backend.fetch_snapshot().await.unwrap(),
         AmpSettingsSnapshot::default()
     );
+}
+
+struct MockDbusAmp {
+    state: std::sync::Arc<std::sync::Mutex<AmpSettingsSnapshot>>,
+}
+
+#[zbus::interface(name = "org.speaker.AudioManager1")]
+impl MockDbusAmp {
+    fn set_listening_profile(&self, p: &str) {
+        let parsed = AmpListeningProfile::parse(p).unwrap();
+        let mut s = self.state.lock().unwrap();
+        *s = s.with_profile(parsed);
+    }
+    fn set_volume_cap_db(&self, db: i16) {
+        self.state.lock().unwrap().volume_cap_db = i8::try_from(db).unwrap();
+    }
+    fn set_power_mode_profile(&self, p: &str) {
+        let mut s = self.state.lock().unwrap();
+        s.pm_profile = AmpPowerModeProfile::parse(p).unwrap();
+        s.listening_profile = AmpListeningProfile::Custom;
+    }
+    fn set_limiter_threshold_dbfs(&self, dbfs: i16) {
+        let mut s = self.state.lock().unwrap();
+        s.limiter_threshold_dbfs = dbfs;
+        s.listening_profile = AmpListeningProfile::Custom;
+    }
+    fn set_limiter_slew(&self, attack: &str, release: &str) {
+        let mut s = self.state.lock().unwrap();
+        s.limiter_attack = AmpLimiterSlew::parse(attack).unwrap();
+        s.limiter_release = AmpLimiterSlew::parse(release).unwrap();
+        s.listening_profile = AmpListeningProfile::Custom;
+    }
+    fn set_soft_clip(&self, enabled: bool) {
+        let mut s = self.state.lock().unwrap();
+        s.soft_clip = enabled;
+        s.listening_profile = AmpListeningProfile::Custom;
+    }
+    fn reset_amp_defaults(&self) {
+        let mut s = self.state.lock().unwrap();
+        let pol = s.auto_switch_policy;
+        *s = AmpSettingsSnapshot {
+            auto_switch_policy: pol,
+            ..AmpSettingsSnapshot::default()
+        };
+    }
+    #[zbus(property)]
+    fn listening_profile(&self) -> String {
+        self.state
+            .lock()
+            .unwrap()
+            .listening_profile
+            .as_dbus_str()
+            .to_string()
+    }
+    #[zbus(property)]
+    fn volume_cap_db(&self) -> i16 {
+        i16::from(self.state.lock().unwrap().volume_cap_db)
+    }
+    #[zbus(property)]
+    fn power_mode_profile(&self) -> String {
+        self.state
+            .lock()
+            .unwrap()
+            .pm_profile
+            .as_dbus_str()
+            .to_string()
+    }
+    #[zbus(property)]
+    fn limiter_threshold_dbfs(&self) -> i16 {
+        self.state.lock().unwrap().limiter_threshold_dbfs
+    }
+    #[zbus(property)]
+    fn limiter_attack(&self) -> String {
+        self.state
+            .lock()
+            .unwrap()
+            .limiter_attack
+            .as_dbus_str()
+            .to_string()
+    }
+    #[zbus(property)]
+    fn limiter_release(&self) -> String {
+        self.state
+            .lock()
+            .unwrap()
+            .limiter_release
+            .as_dbus_str()
+            .to_string()
+    }
+    #[zbus(property)]
+    fn soft_clip(&self) -> bool {
+        self.state.lock().unwrap().soft_clip
+    }
+}
+
+struct MockDbusSources {
+    state: std::sync::Arc<std::sync::Mutex<AmpSettingsSnapshot>>,
+}
+
+#[zbus::interface(name = "org.speaker.AudioSources1")]
+impl MockDbusSources {
+    fn set_auto_switch_policy(&self, policy: &str) {
+        self.state.lock().unwrap().auto_switch_policy = AmpAutoSwitchPolicy::parse(policy).unwrap();
+    }
+    #[zbus(property)]
+    fn auto_switch_policy(&self) -> String {
+        self.state
+            .lock()
+            .unwrap()
+            .auto_switch_policy
+            .as_dbus_str()
+            .to_string()
+    }
+}
+
+#[tokio::test]
+async fn live_backend_fetch_and_apply_over_private_dbus() {
+    use screen_manager::amp_settings::LiveAmpSettingsBackend;
+
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(AmpSettingsSnapshot::default()));
+    let (_bus, addr) = speaker_common::diag::spawn_private_bus();
+    let _server = zbus::connection::Builder::address(addr.as_str())
+        .unwrap()
+        .name("org.speaker.AudioManager")
+        .unwrap()
+        .serve_at(
+            "/org/speaker/amp",
+            MockDbusAmp {
+                state: std::sync::Arc::clone(&shared),
+            },
+        )
+        .unwrap()
+        .serve_at(
+            "/org/speaker/sources",
+            MockDbusSources {
+                state: std::sync::Arc::clone(&shared),
+            },
+        )
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let client = zbus::connection::Builder::address(addr.as_str())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+
+    for cmd in [
+        AmpSettingCommand::SetListeningProfile(AmpListeningProfile::HighOutput),
+        AmpSettingCommand::SetVolumeCapDb(-8),
+        AmpSettingCommand::SetAutoSwitchPolicy(AmpAutoSwitchPolicy::Priority),
+        AmpSettingCommand::SetPowerModeProfile(AmpPowerModeProfile::Pmp0),
+        AmpSettingCommand::SetLimiterThreshold(-12),
+        AmpSettingCommand::SetLimiterSlew(AmpLimiterSlew::Fast, AmpLimiterSlew::Slow),
+        AmpSettingCommand::SetSoftClip(false),
+    ] {
+        LiveAmpSettingsBackend::apply_command_on(&client, cmd)
+            .await
+            .unwrap();
+    }
+
+    let snap = LiveAmpSettingsBackend::fetch_snapshot_on(&client)
+        .await
+        .unwrap();
+    assert_eq!(snap.listening_profile, AmpListeningProfile::Custom);
+    assert_eq!(snap.volume_cap_db, -8);
+    assert_eq!(snap.auto_switch_policy, AmpAutoSwitchPolicy::Priority);
+    assert_eq!(snap.pm_profile, AmpPowerModeProfile::Pmp0);
+    assert_eq!(snap.limiter_threshold_dbfs, -12);
+    assert_eq!(snap.limiter_attack, AmpLimiterSlew::Fast);
+    assert_eq!(snap.limiter_release, AmpLimiterSlew::Slow);
+    assert!(!snap.soft_clip);
+
+    LiveAmpSettingsBackend::apply_command_on(&client, AmpSettingCommand::ResetDefaults)
+        .await
+        .unwrap();
+    let reset = LiveAmpSettingsBackend::fetch_snapshot_on(&client)
+        .await
+        .unwrap();
+    assert_eq!(reset, AmpSettingsSnapshot::default());
 }

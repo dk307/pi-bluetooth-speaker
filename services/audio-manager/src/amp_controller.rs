@@ -232,8 +232,23 @@ impl AmpController {
     async fn read_diagnostics_snapshot(&self) -> diagnostics::AmpDiag {
         let volume_percent = self.state.level_percent(&PERCENT_TO_RAW);
         let muted = self.state.muted;
+        let tuning = self.state.tuning;
         let i2c_bus = self.device.i2c_bus();
         let i2c_address: Box<str> = self.device.i2c_address().to_string().into();
+        let profile_label: Box<str> = tuning.profile.label().into();
+        let hw_settings = self.device.read_settings_async().await.ok();
+        let limiter_enabled = Some(hw_settings.is_none_or(|s| s.limiter_enabled));
+        let limiter_threshold_dbfs =
+            Some(hw_settings.map_or(tuning.limiter_threshold_dbfs, |s| s.limiter_threshold_dbfs));
+        let (atk, rel) = hw_settings.map_or((tuning.limiter_attack, tuning.limiter_release), |s| {
+            (s.limiter_attack, s.limiter_release)
+        });
+        let limiter_slew: Box<str> = format!("{} / {}", atk.label(), rel.label()).into();
+        let soft_clip = Some(hw_settings.map_or(tuning.soft_clip, |s| s.soft_clip));
+        let pmp_display: Box<str> = hw_settings
+            .map_or(tuning.pm_profile, |s| s.pm_profile)
+            .label()
+            .into();
         match self.device.read_status_async().await {
             Ok(status) => {
                 let live_faults: Vec<Box<str>> = status
@@ -261,12 +276,19 @@ impl AmpController {
                     muted,
                     i2c_bus,
                     i2c_address,
-                    power_mode: Some(status.pm_mon.to_string().into()),
+                    power_mode: Some(status.pm_mon.label().into()),
                     pm2_config: Some(status.pm2_config.to_string().into()),
                     dcu_monitor: Some(status.dcu_monitor.to_string().into()),
                     live_faults,
                     latched_faults,
                     error: None,
+                    listening_profile: Some(profile_label),
+                    volume_cap_db: Some(tuning.volume_cap_db),
+                    power_mode_profile: Some(pmp_display),
+                    limiter_enabled,
+                    limiter_threshold_dbfs,
+                    limiter_slew: Some(limiter_slew),
+                    soft_clip,
                 }
             }
             Err(e) => diagnostics::AmpDiag {
@@ -281,6 +303,13 @@ impl AmpController {
                 live_faults: Vec::new(),
                 latched_faults: Vec::new(),
                 error: Some(e.summary().into()),
+                listening_profile: Some(profile_label),
+                volume_cap_db: Some(tuning.volume_cap_db),
+                power_mode_profile: Some(pmp_display),
+                limiter_enabled,
+                limiter_threshold_dbfs,
+                limiter_slew: Some(limiter_slew),
+                soft_clip,
             },
         }
     }
@@ -519,6 +548,11 @@ impl AmpController {
                 info!(volume_cap_db = db, "SetVolumeCapDb applied");
             }
             AmpCommandKind::SetPowerModeProfile(pm) => {
+                if self.state.tuning.profile != ListeningProfile::Custom {
+                    return Err(crate::error::AmpError::internal(
+                        "power mode profile is read-only unless listening profile is 'custom'",
+                    ));
+                }
                 let new_tuning = self
                     .state
                     .tuning
@@ -530,6 +564,11 @@ impl AmpController {
                 info!(?pm, "SetPowerModeProfile applied");
             }
             AmpCommandKind::SetLimiterThreshold(dbfs) => {
+                if self.state.tuning.profile != ListeningProfile::Custom {
+                    return Err(crate::error::AmpError::internal(
+                        "limiter threshold is read-only unless listening profile is 'custom'",
+                    ));
+                }
                 let new_tuning = self
                     .state
                     .tuning
@@ -541,6 +580,11 @@ impl AmpController {
                 info!(limiter_threshold_dbfs = dbfs, "SetLimiterThreshold applied");
             }
             AmpCommandKind::SetLimiterSlew(attack, release) => {
+                if self.state.tuning.profile != ListeningProfile::Custom {
+                    return Err(crate::error::AmpError::internal(
+                        "limiter slew is read-only unless listening profile is 'custom'",
+                    ));
+                }
                 let new_tuning = self.state.tuning.with_limiter_slew(attack, release);
                 self.with_muted_switch(|dev| {
                     Box::pin(dev.configure_limiter_slew_async(attack, release))
@@ -550,6 +594,11 @@ impl AmpController {
                 info!(?attack, ?release, "SetLimiterSlew applied");
             }
             AmpCommandKind::SetSoftClip(enabled) => {
+                if self.state.tuning.profile != ListeningProfile::Custom {
+                    return Err(crate::error::AmpError::internal(
+                        "soft-clipping is read-only unless listening profile is 'custom'",
+                    ));
+                }
                 let new_tuning = self.state.tuning.with_soft_clip(enabled);
                 self.with_muted_switch(|dev| Box::pin(dev.write_soft_clip_async(enabled)))
                     .await?;

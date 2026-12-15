@@ -238,14 +238,19 @@ impl AudioManagerInterface {
             return serde_json::to_string(&diag).map_err(|e| ZBusError::Failed(e.to_string()));
         }
 
-        let (volume_percent, muted) = {
+        let (volume_percent, muted, tuning) = {
             let state = self.state.lock().await;
-            (state.level_percent(&PERCENT_TO_RAW), state.muted)
+            (
+                state.level_percent(&PERCENT_TO_RAW),
+                state.muted,
+                state.tuning,
+            )
         };
 
         let diag = if let Some(dev) = &self.device {
             let i2c_bus = dev.i2c_bus();
             let i2c_address: Box<str> = dev.i2c_address().to_string().into();
+            let profile_label: Box<str> = tuning.profile.label().into();
             match dev.read_status_async().await {
                 Ok(status) => {
                     let live_faults: Vec<Box<str>> = status
@@ -273,12 +278,26 @@ impl AudioManagerInterface {
                         muted,
                         i2c_bus,
                         i2c_address,
-                        power_mode: Some(status.pm_mon.to_string().into()),
+                        power_mode: Some(status.pm_mon.label().into()),
                         pm2_config: Some(status.pm2_config.to_string().into()),
                         dcu_monitor: Some(status.dcu_monitor.to_string().into()),
                         live_faults,
                         latched_faults,
                         error: None,
+                        listening_profile: Some(profile_label),
+                        volume_cap_db: Some(tuning.volume_cap_db),
+                        power_mode_profile: Some(tuning.pm_profile.label().into()),
+                        limiter_enabled: Some(true),
+                        limiter_threshold_dbfs: Some(tuning.limiter_threshold_dbfs),
+                        limiter_slew: Some(
+                            format!(
+                                "{} / {}",
+                                tuning.limiter_attack.label(),
+                                tuning.limiter_release.label()
+                            )
+                            .into(),
+                        ),
+                        soft_clip: Some(tuning.soft_clip),
                     }
                 }
                 Err(e) => AmpDiag {
@@ -293,6 +312,13 @@ impl AudioManagerInterface {
                     live_faults: Vec::new(),
                     latched_faults: Vec::new(),
                     error: Some(e.summary().into()),
+                    listening_profile: None,
+                    volume_cap_db: None,
+                    power_mode_profile: None,
+                    limiter_enabled: None,
+                    limiter_threshold_dbfs: None,
+                    limiter_slew: None,
+                    soft_clip: None,
                 },
             }
         } else {

@@ -657,6 +657,7 @@ impl AppShell {
                 id: r.id.key().into(),
                 label: r.label.into(),
                 is_advanced: r.is_advanced,
+                readonly: r.readonly,
                 kind: match r.kind {
                     crate::amp_settings::AmpControlKind::Stepper => SettingControlKind::Stepper,
                     crate::amp_settings::AmpControlKind::TwoOption => SettingControlKind::TwoOption,
@@ -676,11 +677,8 @@ impl AppShell {
         window: &MainWindow,
         snapshot: &crate::amp_settings::AmpSettingsSnapshot,
     ) {
-        window.set_amp_basic_settings(ModelRc::from(Rc::new(VecModel::from(
-            Self::build_amp_rows(&crate::amp_settings::amp_basic_rows(snapshot)),
-        ))));
-        window.set_amp_advanced_settings(ModelRc::from(Rc::new(VecModel::from(
-            Self::build_amp_rows(&crate::amp_settings::amp_advanced_rows(snapshot)),
+        window.set_amp_settings(ModelRc::from(Rc::new(VecModel::from(
+            Self::build_amp_rows(&crate::amp_settings::amp_rows(snapshot)),
         ))));
     }
 
@@ -714,6 +712,7 @@ impl AppShell {
                     id: desc.key().into(),
                     label: desc.label.into(),
                     is_advanced: desc.is_advanced(),
+                    readonly: false,
                     kind,
                     value_text: state.value_text.into(),
                     can_decrease: state.can_decrease,
@@ -2832,72 +2831,91 @@ impl AppShell {
         req: AmpWorkerRequest,
     ) {
         let mut slot = worker_tx.borrow_mut();
-        let needs_spawn = slot
+        if slot
             .as_ref()
-            .is_none_or(tokio::sync::mpsc::UnboundedSender::is_closed);
-        if needs_spawn {
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AmpWorkerRequest>();
-            let backend = Arc::clone(backend);
-            let snap_ref = Arc::clone(snap_ref);
-            let win = win.clone();
-            let fut = async move {
-                while let Some(item) = rx.recv().await {
-                    let should_fetch = match item {
-                        AmpWorkerRequest::Fetch => true,
-                        AmpWorkerRequest::Apply(cmd) => {
-                            if let Err(e) = backend.apply_command(cmd).await {
-                                tracing::warn!(
-                                    error = %e,
-                                    ?cmd,
-                                    "Failed to apply amplifier setting over D-Bus; reconciling"
-                                );
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                    };
-                    if should_fetch {
-                        match backend.fetch_snapshot().await {
-                            Ok(fetched) => {
-                                let snap_clone = Arc::clone(&snap_ref);
-                                let win_clone = win.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    *snap_clone
-                                        .lock()
-                                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                                        fetched;
-                                    if let Some(w) = win_clone.upgrade() {
-                                        Self::apply_amp_rows_to_window(&w, &fetched);
-                                    }
-                                });
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    error = %e,
-                                    "Failed to fetch amplifier settings over D-Bus"
-                                );
-                            }
-                        }
-                    }
-                }
-            };
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(fut);
-            } else {
-                std::thread::spawn(move || {
-                    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                    {
-                        rt.block_on(fut);
-                    }
-                });
-            }
+            .is_none_or(tokio::sync::mpsc::UnboundedSender::is_closed)
+        {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AmpWorkerRequest>();
+            Self::spawn_amp_fut(Self::run_amp_worker_loop(
+                rx,
+                Arc::clone(backend),
+                Arc::clone(snap_ref),
+                win.clone(),
+            ));
             *slot = Some(tx);
         }
         if let Some(tx) = slot.as_ref() {
             let _ = tx.send(req);
+        }
+    }
+
+    fn spawn_amp_fut<F>(fut: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(fut);
+        } else {
+            std::thread::spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(fut);
+                }
+            });
+        }
+    }
+
+    async fn run_amp_worker_loop(
+        mut rx: tokio::sync::mpsc::UnboundedReceiver<AmpWorkerRequest>,
+        backend: Arc<dyn crate::amp_settings::AmpSettingsBackend>,
+        snap_ref: Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
+        win: slint::Weak<MainWindow>,
+    ) {
+        while let Some(item) = rx.recv().await {
+            let should_fetch = match item {
+                AmpWorkerRequest::Fetch => true,
+                AmpWorkerRequest::Apply(cmd) => {
+                    if let Err(e) = backend.apply_command(cmd).await {
+                        tracing::warn!(
+                            error = %e,
+                            ?cmd,
+                            "Failed to apply amplifier setting over D-Bus; reconciling"
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            if should_fetch {
+                Self::reconcile_amp_snapshot(&backend, &snap_ref, &win).await;
+            }
+        }
+    }
+
+    async fn reconcile_amp_snapshot(
+        backend: &Arc<dyn crate::amp_settings::AmpSettingsBackend>,
+        snap_ref: &Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
+        win: &slint::Weak<MainWindow>,
+    ) {
+        match backend.fetch_snapshot().await {
+            Ok(fetched) => {
+                let snap_clone = Arc::clone(snap_ref);
+                let win_clone = win.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    *snap_clone
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = fetched;
+                    if let Some(w) = win_clone.upgrade() {
+                        Self::apply_amp_rows_to_window(&w, &fetched);
+                    }
+                });
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "Failed to fetch amplifier settings over D-Bus");
+            }
         }
     }
 

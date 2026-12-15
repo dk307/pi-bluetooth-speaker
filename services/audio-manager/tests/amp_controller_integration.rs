@@ -1602,15 +1602,50 @@ async fn listening_profiles_custom_override_volume_cap_and_reset() {
     assert_eq!(f.amp_mock.mock_limiter_thresholds(), -18);
     assert!(!f.amp_mock.mock_soft_clip_enabled());
 
-    // Advanced override switches profile -> Custom.
+    // Individual tuning overrides are rejected while a preset is active.
+    assert!(
+        f.controller
+            .handle_command(AmpCommandKind::SetPowerModeProfile(PowerModeProfile::Pmp4))
+            .await
+            .is_err()
+    );
+    assert!(
+        f.controller
+            .handle_command(AmpCommandKind::SetLimiterThreshold(-10))
+            .await
+            .is_err()
+    );
+    assert!(
+        f.controller
+            .handle_command(AmpCommandKind::SetLimiterSlew(
+                LimiterSlew::Fast,
+                LimiterSlew::Slow
+            ))
+            .await
+            .is_err()
+    );
+    assert!(
+        f.controller
+            .handle_command(AmpCommandKind::SetSoftClip(true))
+            .await
+            .is_err()
+    );
+
+    // Selecting Custom unlocks individual tuning overrides while keeping current values.
     f.controller
-        .handle_command(AmpCommandKind::SetPowerModeProfile(PowerModeProfile::Pmp4))
+        .handle_command(AmpCommandKind::SetListeningProfile(
+            ListeningProfile::Custom,
+        ))
         .await
         .unwrap();
     assert_eq!(
         f.controller.state().tuning.profile,
         ListeningProfile::Custom
     );
+    f.controller
+        .handle_command(AmpCommandKind::SetPowerModeProfile(PowerModeProfile::Pmp4))
+        .await
+        .unwrap();
     assert_eq!(f.amp_mock.mock_pm_profile(), PowerModeProfile::Pmp4);
 
     // Invalid PM profile and out-of-range threshold are rejected without mutating state.

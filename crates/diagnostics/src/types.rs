@@ -181,6 +181,27 @@ pub struct AmpDiag {
     pub latched_faults: Vec<Box<str>>,
     /// Optional error message if `audio-manager` or I2C read failed.
     pub error: Option<Box<str>>,
+    /// Active listening profile label (e.g. `"Everyday"`, `"Custom"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listening_profile: Option<Box<str>>,
+    /// Global master volume cap in dB (`-24..=0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_cap_db: Option<i8>,
+    /// Active MA12070P power mode profile label (e.g. `"High Perf (PMP2)"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_mode_profile: Option<Box<str>>,
+    /// Whether the hardware output limiter is enabled (`0x36` bit 6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limiter_enabled: Option<bool>,
+    /// Limiter threshold in dBFS (`0x47`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limiter_threshold_dbfs: Option<i16>,
+    /// Limiter attack/release slew label (e.g. `"Normal / Normal"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limiter_slew: Option<Box<str>>,
+    /// Whether MA12070P soft-clipping is enabled (`0x0A` bit 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft_clip: Option<bool>,
 }
 
 impl AmpDiag {
@@ -199,6 +220,13 @@ impl AmpDiag {
             live_faults: Vec::new(),
             latched_faults: Vec::new(),
             error: Some(reason.into()),
+            listening_profile: None,
+            volume_cap_db: None,
+            power_mode_profile: None,
+            limiter_enabled: None,
+            limiter_threshold_dbfs: None,
+            limiter_slew: None,
+            soft_clip: None,
         }
     }
 
@@ -240,19 +268,37 @@ impl AmpDiag {
             DiagRow::with_status("Status", self.health.label(), self.health),
             DiagRow::new("Volume", format!("{}%", self.volume_percent)),
             DiagRow::new("Mute", if self.muted { "Muted" } else { "Unmuted" }),
-            DiagRow::new(
-                "Hardware Bus",
-                format!("Bus {} ({})", self.i2c_bus, self.i2c_address),
-            ),
         ];
         if let Some(pm) = &self.power_mode {
-            rows.push(DiagRow::new("Power Mode", pm.clone()));
-        }
-        if let Some(pm2) = &self.pm2_config {
-            rows.push(DiagRow::new("Modulation", pm2.clone()));
+            rows.push(DiagRow::new("Live Power Mode", pm.clone()));
         }
         if let Some(dcu) = &self.dcu_monitor {
             rows.push(DiagRow::new("Power Stage", dcu.clone()));
+        }
+        if self.listening_profile.is_some()
+            || self.volume_cap_db.is_some()
+            || self.power_mode_profile.is_some()
+            || self.limiter_threshold_dbfs.is_some()
+        {
+            rows.push(DiagRow::header("Configuration"));
+            if let Some(profile) = &self.listening_profile {
+                rows.push(DiagRow::new("Listening Profile", profile.clone()));
+            }
+            if let Some(cap) = self.volume_cap_db {
+                rows.push(DiagRow::new("Max Volume Limit", format!("{cap} dB")));
+            }
+            if let Some(pmp) = &self.power_mode_profile {
+                rows.push(DiagRow::new("Amp Power Mode", pmp.clone()));
+            }
+            if let Some(thr) = self.limiter_threshold_dbfs {
+                rows.push(DiagRow::new("Limiter Threshold", format!("{thr} dBFS")));
+            }
+            if let Some(slew) = &self.limiter_slew {
+                rows.push(DiagRow::new("Limiter Atk / Rel", slew.clone()));
+            }
+            if let Some(sc) = self.soft_clip {
+                rows.push(DiagRow::new("Soft-Clipping", if sc { "On" } else { "Off" }));
+            }
         }
         let live_text = if self.live_faults.is_empty() {
             "None".to_owned()
