@@ -76,20 +76,14 @@ fn spectrum_math_smoothing_coeff_and_dbfs_normalization() {
 
 #[test]
 fn settings_catalog_spectrum_style_and_fps_toggles() {
-    use screen_manager::config::{CoreConfig, LinearLayout, LinearPreset, VisualizerAutoStartSecs};
+    use screen_manager::config::{CoreConfig, LinearLayout, VisualizerAutoStartSecs};
     use screen_manager::settings_catalog::{
         LinearParam, SettingTier, apply_step, find_setting, row_state,
     };
 
     let mut cfg = CoreConfig::default();
-    assert_eq!(
-        cfg.visualizer.spectrum_bars.preset,
-        LinearPreset::LiquidHorizon
-    );
-    assert_eq!(
-        cfg.visualizer.spectrum_bars.layout,
-        LinearLayout::CenterBass
-    );
+    assert_eq!(cfg.visualizer.silk_wave.layout, LinearLayout::CenterBass);
+    assert_eq!(cfg.visualizer.spectrum_bars.layout, LinearLayout::ClassicLR);
     assert!(!cfg.visualizer_force_60fps);
     assert!(cfg.visualizer_auto_start);
     assert_eq!(cfg.visualizer_auto_start_secs.value(), 5);
@@ -97,11 +91,10 @@ fn settings_catalog_spectrum_style_and_fps_toggles() {
 
     assert!(apply_toggle(
         &mut cfg,
-        SettingId::Linear(LinearParam::Layout),
+        SettingId::Linear(VisualizerMode::SilkWave, LinearParam::Layout),
         true
     ));
-    assert_eq!(cfg.visualizer.spectrum_bars.layout, LinearLayout::ClassicLR);
-    assert_eq!(cfg.visualizer.spectrum_bars.preset, LinearPreset::Custom);
+    assert_eq!(cfg.visualizer.silk_wave.layout, LinearLayout::ClassicLR);
     assert!(apply_toggle(&mut cfg, SettingId::VisualizerFps, true));
     assert!(cfg.visualizer_force_60fps);
 
@@ -118,8 +111,36 @@ fn settings_catalog_spectrum_style_and_fps_toggles() {
         SettingTier::Visualizer
     );
     assert_eq!(
-        find_setting(SettingId::Linear(LinearParam::Preset)).tier,
+        find_setting(SettingId::Linear(
+            VisualizerMode::SilkWave,
+            LinearParam::Layout
+        ))
+        .tier,
+        SettingTier::VizSilkWave
+    );
+    assert_eq!(
+        find_setting(SettingId::Linear(
+            VisualizerMode::NorthernAurora,
+            LinearParam::Layout
+        ))
+        .tier,
+        SettingTier::VizNorthernAurora
+    );
+    assert_eq!(
+        find_setting(SettingId::Linear(
+            VisualizerMode::SpectrumBars,
+            LinearParam::Layout
+        ))
+        .tier,
         SettingTier::VizSpectrumBars
+    );
+    assert_eq!(
+        find_setting(SettingId::Linear(
+            VisualizerMode::LedMatrix,
+            LinearParam::LedPitch
+        ))
+        .tier,
+        SettingTier::VizLedMatrix
     );
 
     assert!(apply_toggle(
@@ -157,22 +178,46 @@ fn settings_catalog_spectrum_style_and_fps_toggles() {
     let _ = VisualizerAutoStartSecs::try_from(0).unwrap_err();
     let _ = VisualizerAutoStartSecs::try_from(61).unwrap_err();
     assert_eq!(VisualizerAutoStartSecs::try_from(15).unwrap().value(), 15);
+}
+
+#[test]
+fn visualizer_mode_slug_roundtrip() {
+    assert_eq!(VisualizerMode::COUNT, 7);
     assert_eq!(VisualizerMode::LiquidHalo.slug(), "liquid_halo");
     assert_eq!(VisualizerMode::NebulaRing.slug(), "nebula_ring");
     assert_eq!(VisualizerMode::CircularBars.slug(), "circular_bars");
-    assert_eq!(VisualizerMode::LinearSpectrum.slug(), "linear_spectrum");
-    // Backward-compatible alias for existing config files.
+    assert_eq!(VisualizerMode::SilkWave.slug(), "silk_wave");
+    assert_eq!(VisualizerMode::NorthernAurora.slug(), "northern_aurora");
+    assert_eq!(VisualizerMode::SpectrumBars.slug(), "spectrum_bars");
+    assert_eq!(VisualizerMode::LedMatrix.slug(), "led_matrix");
+    // Backward-compatible aliases for existing config files.
     assert_eq!(
         VisualizerMode::parse_slug("radial_fft"),
         Ok(VisualizerMode::CircularBars)
+    );
+    assert_eq!(
+        VisualizerMode::parse_slug("linear_spectrum"),
+        Ok(VisualizerMode::SpectrumBars)
     );
     assert_eq!(
         VisualizerMode::parse_slug("liquid_halo"),
         Ok(VisualizerMode::LiquidHalo)
     );
     assert_eq!(
-        VisualizerMode::parse_slug("linear_spectrum"),
-        Ok(VisualizerMode::LinearSpectrum)
+        VisualizerMode::parse_slug("silk_wave"),
+        Ok(VisualizerMode::SilkWave)
+    );
+    assert_eq!(
+        VisualizerMode::parse_slug("northern_aurora"),
+        Ok(VisualizerMode::NorthernAurora)
+    );
+    assert_eq!(
+        VisualizerMode::parse_slug("spectrum_bars"),
+        Ok(VisualizerMode::SpectrumBars)
+    );
+    assert_eq!(
+        VisualizerMode::parse_slug("led_matrix"),
+        Ok(VisualizerMode::LedMatrix)
     );
     let _ = VisualizerMode::parse_slug("invalid").unwrap_err();
 }
@@ -190,7 +235,7 @@ fn visualizer_default_mode_and_autostart_config_roundtrip() {
     let cfg = CoreConfig {
         visualizer_auto_start: false,
         visualizer_auto_start_secs: VisualizerAutoStartSecs::new(12),
-        default_visualizer: VisualizerMode::LinearSpectrum,
+        default_visualizer: VisualizerMode::SpectrumBars,
         ..CoreConfig::default()
     };
     shell.apply_config(&cfg);
@@ -198,14 +243,14 @@ fn visualizer_default_mode_and_autostart_config_roundtrip() {
     let roundtrip = shell.current_config();
     assert!(!roundtrip.visualizer_auto_start);
     assert_eq!(roundtrip.visualizer_auto_start_secs.value(), 12);
-    assert_eq!(roundtrip.default_visualizer, VisualizerMode::LinearSpectrum);
+    assert_eq!(roundtrip.default_visualizer, VisualizerMode::SpectrumBars);
 
-    // Opening the visualizer uses the configured default mode (LinearSpectrum = 4).
+    // Opening the visualizer uses the configured default mode (SpectrumBars = 5).
     shell.open_visualizer();
     assert!(shell.is_visualizer_active());
     assert_eq!(
         shell.window().get_visualizer_mode(),
-        VisualizerMode::LinearSpectrum.as_index()
+        VisualizerMode::SpectrumBars.as_index()
     );
     shell.close_visualizer();
 
@@ -224,7 +269,7 @@ fn visualizer_default_mode_and_autostart_config_roundtrip() {
     shell.apply_config(&CoreConfig {
         visualizer_auto_start: true,
         visualizer_auto_start_secs: VisualizerAutoStartSecs::new(1),
-        default_visualizer: VisualizerMode::LinearSpectrum,
+        default_visualizer: VisualizerMode::SpectrumBars,
         ..CoreConfig::default()
     });
     shell.apply_bluetooth_playback(&BtPlaybackState {
@@ -237,7 +282,7 @@ fn visualizer_default_mode_and_autostart_config_roundtrip() {
     assert!(shell.is_visualizer_active());
     assert_eq!(
         shell.window().get_visualizer_mode(),
-        VisualizerMode::LinearSpectrum.as_index()
+        VisualizerMode::SpectrumBars.as_index()
     );
 
     shell.shutdown_visualizer();
@@ -268,8 +313,8 @@ fn visualizer_controller_lifecycle_and_mock_streaming() {
     let radial_out = poll_until_positive(&mut ctrl, Duration::from_secs(10));
     assert!(radial_out.spectrum_bars.iter().any(|&v| v > 0.0));
 
-    // Switching to LinearSpectrum keeps the stream active seamlessly.
-    ctrl.set_active_mode(Some(VisualizerMode::LinearSpectrum), false);
+    // Switching to SpectrumBars keeps the stream active seamlessly.
+    ctrl.set_active_mode(Some(VisualizerMode::SpectrumBars), false);
     let linear_out = poll_until_positive(&mut ctrl, Duration::from_secs(10));
     assert!(linear_out.spectrum_bars.iter().any(|&v| v > 0.0));
 
@@ -362,7 +407,7 @@ fn visualizer_bridge_renders_radial_and_linear_images() {
     assert!(rgba.as_bytes().iter().any(|&b| b != 0));
 
     // Linear mode renders a 376x212 SharedPixelBuffer image with non-zero pixels.
-    bridge.apply_for_mode(&window, VisualizerMode::LinearSpectrum, &settings, &out);
+    bridge.apply_for_mode(&window, VisualizerMode::SpectrumBars, &settings, &out);
     let linear_img = window.get_viz_linear_image();
     assert_eq!(linear_img.size().width, 376);
     assert_eq!(linear_img.size().height, 212);
@@ -881,10 +926,13 @@ fn per_visualizer_settings_subscreens_and_reset_to_defaults() {
     assert!(shell.window().get_viz_liquid_halo_settings().row_count() >= 9);
     assert!(shell.window().get_viz_nebula_ring_settings().row_count() >= 9);
     assert!(shell.window().get_viz_circular_bars_settings().row_count() >= 11);
+    assert_eq!(shell.window().get_viz_silk_wave_settings().row_count(), 12);
+    assert_eq!(shell.window().get_viz_aurora_settings().row_count(), 12);
     assert_eq!(
         shell.window().get_viz_spectrum_bars_settings().row_count(),
-        15
+        12
     );
+    assert_eq!(shell.window().get_viz_led_matrix_settings().row_count(), 13);
 
     // CircularBars supports toggling BarShape between Classic and Organic Petals.
     let shape_id = SettingId::Radial(VisualizerMode::CircularBars, RadialParam::BarShape);
@@ -942,16 +990,16 @@ fn per_visualizer_settings_subscreens_and_reset_to_defaults() {
         screen_manager::config::RadialVizConfig::liquid_halo_default()
     );
 
-    // Resetting Spectrum Bars (mode 3) restores LinearVizConfig defaults.
+    // Resetting Spectrum Bars (mode 5) restores LinearVizConfig::spectrum_bars_default().
     shell
         .window()
         .invoke_setting_toggle("viz_spectrum_bars_show_grid".into(), true);
     assert!(shell.current_config().visualizer.spectrum_bars.show_grid);
-    shell.window().invoke_reset_visualizer_settings(3);
+    shell.window().invoke_reset_visualizer_settings(5);
     assert!(!shell.current_config().visualizer.spectrum_bars.show_grid);
     assert_eq!(
         shell.current_config().visualizer.spectrum_bars,
-        screen_manager::config::LinearVizConfig::default()
+        screen_manager::config::LinearVizConfig::spectrum_bars_default()
     );
 
     // VisualizerSettings::validate rejects out-of-range fields on config load.
@@ -1065,7 +1113,7 @@ fn apply_for_mode_covers_all_modes_and_dirty_checks() {
     settings.circular_bars.bar_shape = screen_manager::config::BarShape::OrganicPetals;
     bridge.apply_for_mode(&window, VisualizerMode::CircularBars, &settings, &out);
 
-    bridge.apply_for_mode(&window, VisualizerMode::LinearSpectrum, &settings, &out);
+    bridge.apply_for_mode(&window, VisualizerMode::SilkWave, &settings, &out);
     assert_eq!(
         window.get_viz_linear_image().size(),
         [
@@ -1074,10 +1122,11 @@ fn apply_for_mode_covers_all_modes_and_dirty_checks() {
         ]
         .into()
     );
-    // Subsequent identical frame skips re-rendering; changing linear config triggers redraw.
-    bridge.apply_for_mode(&window, VisualizerMode::LinearSpectrum, &settings, &out);
-    settings.spectrum_bars.style = screen_manager::config::LinearStyle::Aurora;
-    bridge.apply_for_mode(&window, VisualizerMode::LinearSpectrum, &settings, &out);
+    // Subsequent identical frame skips re-rendering; switching linear modes triggers redraw.
+    bridge.apply_for_mode(&window, VisualizerMode::SilkWave, &settings, &out);
+    bridge.apply_for_mode(&window, VisualizerMode::NorthernAurora, &settings, &out);
+    bridge.apply_for_mode(&window, VisualizerMode::SpectrumBars, &settings, &out);
+    bridge.apply_for_mode(&window, VisualizerMode::LedMatrix, &settings, &out);
 }
 
 #[test]
@@ -1097,13 +1146,13 @@ fn settings_catalog_full_matrix_and_config_validation() {
         let _ = apply_step(&mut cfg, id, -1);
     }
 
-    // LinearSpectrum has no radial_config, so radial toggles/steps return false without panicking.
+    // Linear modes have no radial_config, so radial toggles/steps return false without panicking.
     for param in [
         RadialParam::IdleBreath,
         RadialParam::ShowPeaks,
         RadialParam::Glow,
     ] {
-        let lin_id = SettingId::Radial(VisualizerMode::LinearSpectrum, param);
+        let lin_id = SettingId::Radial(VisualizerMode::SpectrumBars, param);
         assert!(!apply_toggle(&mut cfg, lin_id, true));
         assert!(!apply_step(&mut cfg, lin_id, 1));
     }
@@ -1169,20 +1218,19 @@ fn settings_catalog_full_matrix_and_config_validation() {
 
 #[test]
 fn linear_viz_config_presets_and_validation() {
-    use screen_manager::config::{LinearPreset, LinearVizConfig};
+    use screen_manager::config::LinearVizConfig;
 
-    for preset in [
-        LinearPreset::LiquidHorizon,
-        LinearPreset::NorthernAurora,
-        LinearPreset::LuminousPillars,
-        LinearPreset::CenterPulse,
-        LinearPreset::StudioLed,
+    for mode in [
+        VisualizerMode::SilkWave,
+        VisualizerMode::NorthernAurora,
+        VisualizerMode::SpectrumBars,
+        VisualizerMode::LedMatrix,
     ] {
-        let cfg = LinearVizConfig::for_preset(preset);
-        cfg.validate().expect("curated preset is valid");
-        assert_eq!(cfg.preset, preset);
-        assert_ne!(preset.display_name(), "");
-        assert_ne!(preset.step(1).display_name(), "");
+        let cfg = LinearVizConfig::default_for(mode);
+        cfg.validate(mode.slug())
+            .expect("curated mode default is valid");
+        assert!(mode.is_linear());
+        assert!(mode.linear_style().is_some());
     }
 
     for mut bad in [
@@ -1211,68 +1259,50 @@ fn linear_viz_config_presets_and_validation() {
             ..LinearVizConfig::default()
         },
     ] {
-        let _ = bad.validate().unwrap_err();
+        let _ = bad.validate("test").unwrap_err();
         bad = bad.sanitized();
-        bad.validate().expect("sanitized linear config is valid");
+        bad.validate("test")
+            .expect("sanitized linear config is valid");
     }
 }
 
 #[test]
 fn linear_settings_catalog_roundtrip() {
     use screen_manager::config::{
-        CoreConfig, HorizonMode, LedPitch, LinearLayout, LinearPeakStyle, LinearPreset, LinearStyle,
+        CoreConfig, HorizonMode, LedPitch, LinearPeakStyle, VisualizerSettings,
     };
     use screen_manager::settings_catalog::{
         LinearParam, apply_step, apply_toggle, find_setting, row_state,
     };
 
     let mut cfg = CoreConfig::default();
-    assert!(apply_step(
-        &mut cfg,
-        SettingId::Linear(LinearParam::Preset),
-        1
-    ));
-    assert_eq!(
-        cfg.visualizer.spectrum_bars.preset,
-        LinearPreset::NorthernAurora
-    );
-    assert_eq!(cfg.visualizer.spectrum_bars.style, LinearStyle::Aurora);
-
-    // Modifying an individual parameter switches preset to Custom.
-    assert!(apply_step(
-        &mut cfg,
-        SettingId::Linear(LinearParam::Style),
-        1
-    ));
-    assert_eq!(cfg.visualizer.spectrum_bars.preset, LinearPreset::Custom);
-    assert_eq!(cfg.visualizer.spectrum_bars.style, LinearStyle::LedMatrix);
 
     assert!(apply_step(
         &mut cfg,
-        SettingId::Linear(LinearParam::Horizon),
+        SettingId::Linear(VisualizerMode::SpectrumBars, LinearParam::Horizon),
         1
     ));
-    assert_eq!(cfg.visualizer.spectrum_bars.horizon, HorizonMode::Grounded);
+    assert_eq!(cfg.visualizer.spectrum_bars.horizon, HorizonMode::Symmetric);
 
     assert!(apply_step(
         &mut cfg,
-        SettingId::Linear(LinearParam::PeakStyle),
+        SettingId::Linear(VisualizerMode::SpectrumBars, LinearParam::PeakStyle),
         1
     ));
     assert_eq!(
         cfg.visualizer.spectrum_bars.peak_style,
-        LinearPeakStyle::GravityEmber
+        LinearPeakStyle::FadeCap
     );
 
     assert!(apply_step(
         &mut cfg,
-        SettingId::Linear(LinearParam::LedPitch),
+        SettingId::Linear(VisualizerMode::LedMatrix, LinearParam::LedPitch),
         1
     ));
-    assert_eq!(cfg.visualizer.spectrum_bars.led_pitch, LedPitch::Classic10);
+    assert_eq!(cfg.visualizer.led_matrix.led_pitch, LedPitch::Classic10);
     assert!(apply_step(
         &mut cfg,
-        SettingId::Linear(LinearParam::AgcMode),
+        SettingId::Linear(VisualizerMode::SpectrumBars, LinearParam::AgcMode),
         1
     ));
 
@@ -1284,38 +1314,48 @@ fn linear_settings_catalog_roundtrip() {
         LinearParam::BeatAccent,
         LinearParam::ReflexRatio,
     ] {
-        assert!(apply_step(&mut cfg, SettingId::Linear(param), 1));
-        let _ = row_state(&cfg, find_setting(SettingId::Linear(param)));
+        let id = SettingId::Linear(VisualizerMode::SpectrumBars, param);
+        assert!(apply_step(&mut cfg, id, 1));
+        let _ = row_state(&cfg, find_setting(id));
     }
     assert!(apply_toggle(
         &mut cfg,
-        SettingId::Linear(LinearParam::Layout),
-        true
+        SettingId::Linear(VisualizerMode::SpectrumBars, LinearParam::Layout),
+        false
     ));
 
-    // Partial JSON with only `preset` inherits that preset's curated defaults.
-    let partial: screen_manager::config::LinearVizConfig =
-        serde_json::from_str(r#"{"preset": "studio_led"}"#).expect("partial preset JSON");
+    // Partial per-mode JSON inherits each mode's curated defaults, not SilkWave's.
+    let partial: VisualizerSettings = serde_json::from_str(
+        r#"{"northern_aurora":{"glow_intensity_percent":77},"led_matrix":{"show_grid":false}}"#,
+    )
+    .expect("partial linear settings JSON");
+    assert_eq!(partial.northern_aurora.glow_pct, 77);
     assert_eq!(
-        partial,
-        screen_manager::config::LinearVizConfig::for_preset(LinearPreset::StudioLed)
+        partial.northern_aurora.horizon,
+        screen_manager::config::LinearVizConfig::northern_aurora_default().horizon
+    );
+    assert!(!partial.led_matrix.show_grid);
+    assert_eq!(
+        partial.led_matrix.peak_style,
+        screen_manager::config::LinearVizConfig::led_matrix_default().peak_style
     );
     assert!(apply_toggle(
         &mut cfg,
-        SettingId::Linear(LinearParam::ShowGrid),
+        SettingId::Linear(VisualizerMode::SpectrumBars, LinearParam::ShowGrid),
         true
     ));
     assert!(cfg.visualizer.spectrum_bars.show_grid);
     assert!(apply_toggle(
         &mut cfg,
-        SettingId::Linear(LinearParam::IdleBreath),
+        SettingId::Linear(VisualizerMode::SpectrumBars, LinearParam::IdleBreath),
         false
     ));
     assert!(!cfg.visualizer.spectrum_bars.idle_breath);
 
-    let preset_row = row_state(&cfg, find_setting(SettingId::Linear(LinearParam::Preset)));
-    assert_eq!(preset_row.value_text.as_str(), "Custom");
-    assert_eq!(LinearLayout::CenterBass.toggled(), LinearLayout::ClassicLR);
+    assert_eq!(
+        screen_manager::config::LinearLayout::CenterBass.toggled(),
+        screen_manager::config::LinearLayout::ClassicLR
+    );
 }
 
 #[test]

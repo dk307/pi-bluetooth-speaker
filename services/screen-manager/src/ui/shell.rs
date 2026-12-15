@@ -216,7 +216,10 @@ struct SettingsModels {
     viz_liquid_halo: Rc<VecModel<SettingRowItem>>,
     viz_nebula_ring: Rc<VecModel<SettingRowItem>>,
     viz_circular_bars: Rc<VecModel<SettingRowItem>>,
+    viz_silk_wave: Rc<VecModel<SettingRowItem>>,
+    viz_aurora: Rc<VecModel<SettingRowItem>>,
     viz_spectrum_bars: Rc<VecModel<SettingRowItem>>,
+    viz_led_matrix: Rc<VecModel<SettingRowItem>>,
     advanced: Rc<VecModel<SettingRowItem>>,
 }
 
@@ -589,9 +592,21 @@ impl AppShell {
                 default_cfg,
                 SettingTier::VizCircularBars,
             ))),
+            viz_silk_wave: Rc::new(VecModel::from(Self::build_setting_rows(
+                default_cfg,
+                SettingTier::VizSilkWave,
+            ))),
+            viz_aurora: Rc::new(VecModel::from(Self::build_setting_rows(
+                default_cfg,
+                SettingTier::VizNorthernAurora,
+            ))),
             viz_spectrum_bars: Rc::new(VecModel::from(Self::build_setting_rows(
                 default_cfg,
                 SettingTier::VizSpectrumBars,
+            ))),
+            viz_led_matrix: Rc::new(VecModel::from(Self::build_setting_rows(
+                default_cfg,
+                SettingTier::VizLedMatrix,
             ))),
             advanced: Rc::new(VecModel::from(Self::build_setting_rows(
                 default_cfg,
@@ -608,7 +623,10 @@ impl AppShell {
         window.set_viz_liquid_halo_settings(ModelRc::from(Rc::clone(&models.viz_liquid_halo)));
         window.set_viz_nebula_ring_settings(ModelRc::from(Rc::clone(&models.viz_nebula_ring)));
         window.set_viz_circular_bars_settings(ModelRc::from(Rc::clone(&models.viz_circular_bars)));
+        window.set_viz_silk_wave_settings(ModelRc::from(Rc::clone(&models.viz_silk_wave)));
+        window.set_viz_aurora_settings(ModelRc::from(Rc::clone(&models.viz_aurora)));
         window.set_viz_spectrum_bars_settings(ModelRc::from(Rc::clone(&models.viz_spectrum_bars)));
+        window.set_viz_led_matrix_settings(ModelRc::from(Rc::clone(&models.viz_led_matrix)));
         window.set_advanced_settings(ModelRc::from(Rc::clone(&models.advanced)));
         models
     }
@@ -718,7 +736,10 @@ impl AppShell {
             (SettingTier::VizLiquidHalo, &models.viz_liquid_halo),
             (SettingTier::VizNebulaRing, &models.viz_nebula_ring),
             (SettingTier::VizCircularBars, &models.viz_circular_bars),
+            (SettingTier::VizSilkWave, &models.viz_silk_wave),
+            (SettingTier::VizNorthernAurora, &models.viz_aurora),
             (SettingTier::VizSpectrumBars, &models.viz_spectrum_bars),
+            (SettingTier::VizLedMatrix, &models.viz_led_matrix),
             (SettingTier::Advanced, &models.advanced),
         ] {
             for (idx, row) in Self::build_setting_rows(&config, tier)
@@ -2802,7 +2823,7 @@ impl AppShell {
             if mode.is_radial() {
                 config.visualizer.reset_radial_mode(mode);
             } else {
-                config.visualizer.spectrum_bars = crate::config::LinearVizConfig::default();
+                config.visualizer.reset_linear_mode(mode);
             }
             Self::sync_visualizer_settings_state(
                 &viz_settings_ref,

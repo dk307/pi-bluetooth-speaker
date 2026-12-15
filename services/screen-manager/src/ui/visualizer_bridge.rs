@@ -39,6 +39,7 @@ pub struct VisualizerUiState {
     last_linear_peak_alphas: Cell<[f32; ERB_BAND_COUNT]>,
     last_linear_had_motion: Cell<bool>,
     last_linear_palette: Cell<Option<RadialPalette>>,
+    last_linear_style: Cell<Option<LinearStyle>>,
     last_linear_cfg: Cell<Option<LinearVizConfig>>,
     linear_initialized: Cell<bool>,
     last_radial_bars: Cell<[f32; ERB_BAND_COUNT]>,
@@ -83,6 +84,7 @@ impl VisualizerUiState {
             last_linear_peak_alphas: Cell::new([0.0; ERB_BAND_COUNT]),
             last_linear_had_motion: Cell::new(false),
             last_linear_palette: Cell::new(None),
+            last_linear_style: Cell::new(None),
             last_linear_cfg: Cell::new(None),
             linear_initialized: Cell::new(false),
             last_radial_bars: Cell::new([0.0; ERB_BAND_COUNT]),
@@ -137,8 +139,13 @@ impl VisualizerUiState {
         self.render_radial_to_window(window, &params, default_cfg);
 
         let default_linear = LinearVizConfig::default();
-        let linear_params =
-            build_linear_frame_params(window, radial_palette(window), &zero, default_linear);
+        let linear_params = build_linear_frame_params(
+            window,
+            radial_palette(window),
+            &zero,
+            LinearStyle::SilkWave,
+            default_linear,
+        );
         self.render_linear_to_window(window, &linear_params, default_linear);
     }
 
@@ -180,8 +187,9 @@ impl VisualizerUiState {
                 self.render_radial_to_window(window, &params, cfg);
             }
             self.last_radial_had_motion.set(continuous_motion);
-        } else {
-            let cfg = settings.spectrum_bars.sanitized();
+        } else if let Some(cfg) = settings.linear_config(mode)
+            && let Some(style) = mode.linear_style()
+        {
             let palette = radial_palette(window);
             let gpu_state_changed =
                 self.linear_gpu.borrow().is_ready() != self.linear_gpu_bound.get();
@@ -189,13 +197,14 @@ impl VisualizerUiState {
                 && out.peak_alphas.iter().any(|&a| a > 0.005);
             let continuous_motion = out.idle_mix > 0.002
                 || out.beat_pulse > 0.005
-                || matches!(cfg.style, LinearStyle::Aurora)
+                || matches!(style, LinearStyle::Aurora)
                 || has_active_peak_fade;
             let needs_render = !self.linear_initialized.get()
                 || gpu_state_changed
                 || continuous_motion
                 || self.last_linear_had_motion.get()
                 || self.last_linear_palette.get() != Some(palette)
+                || self.last_linear_style.get() != Some(style)
                 || self.last_linear_cfg.get() != Some(cfg)
                 || bars_changed_with(
                     &self.last_linear_bars.get(),
@@ -218,7 +227,7 @@ impl VisualizerUiState {
                         LINEAR_DEADBAND,
                     )));
             if needs_render {
-                let params = build_linear_frame_params(window, palette, out, cfg);
+                let params = build_linear_frame_params(window, palette, out, style, cfg);
                 self.render_linear_to_window(window, &params, cfg);
             }
             self.last_linear_had_motion.set(continuous_motion);
@@ -276,6 +285,7 @@ impl VisualizerUiState {
         self.last_linear_peaks.set(params.peaks);
         self.last_linear_peak_alphas.set(params.peak_alphas);
         self.last_linear_palette.set(Some(params.palette));
+        self.last_linear_style.set(Some(params.style));
         self.last_linear_cfg.set(Some(cfg));
         self.linear_initialized.set(true);
     }
@@ -285,6 +295,7 @@ fn build_linear_frame_params(
     window: &MainWindow,
     palette: RadialPalette,
     out: &VisualizerOutput,
+    style: LinearStyle,
     cfg: LinearVizConfig,
 ) -> LinearFrameParams {
     let p = window.global::<MaterialPalette>();
@@ -296,7 +307,7 @@ fn build_linear_frame_params(
         palette,
         background: color_rgb(p.get_background()),
         outline: color_rgb(p.get_outline_variant()),
-        style: cfg.style,
+        style,
         layout: cfg.layout,
         horizon: cfg.horizon,
         vibrancy: cfg.vibrancy(),
