@@ -324,6 +324,11 @@ pub struct AppShell {
         Rc<RefCell<Option<tokio::sync::mpsc::UnboundedSender<crate::ui::NetworkCommand>>>>,
     network_rx: Rc<RefCell<Option<std::sync::mpsc::Receiver<crate::ui::NetworkUiUpdate>>>>,
     network_controller: Rc<RefCell<crate::ui::NetworkUiController>>,
+    diagnostics_commands:
+        Rc<RefCell<Option<tokio::sync::mpsc::UnboundedSender<crate::ui::DiagnosticsCommand>>>>,
+    diagnostics_rx: Rc<RefCell<Option<std::sync::mpsc::Receiver<crate::ui::DiagnosticsUiUpdate>>>>,
+    diagnostics_controller: Rc<RefCell<crate::ui::DiagnosticsUiController>>,
+    light_diag_cache: crate::ui::CachedLightAdapter,
     playlist_commands: Rc<RefCell<Option<crate::ui::PlaylistCommandQueue>>>,
     last_toggle: Rc<Cell<std::time::Instant>>,
     visualizer: Rc<VisualizerUiState>,
@@ -433,6 +438,12 @@ impl AppShell {
             network_commands: Rc::new(RefCell::new(None)),
             network_rx: Rc::new(RefCell::new(None)),
             network_controller: Rc::new(RefCell::new(crate::ui::NetworkUiController::default())),
+            diagnostics_commands: Rc::new(RefCell::new(None)),
+            diagnostics_rx: Rc::new(RefCell::new(None)),
+            diagnostics_controller: Rc::new(RefCell::new(
+                crate::ui::DiagnosticsUiController::default(),
+            )),
+            light_diag_cache: crate::ui::CachedLightAdapter::new(),
             playlist_commands: Rc::new(RefCell::new(None)),
             last_toggle: Rc::new(Cell::new(
                 std::time::Instant::now()
@@ -1557,6 +1568,16 @@ impl AppShell {
             self.window.set_ambient_lux_available(lux_available);
         }
         let authoritative_percent = state.brightness_percent.clamp(0.0, 100.0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "authoritative_percent is clamped to 0.0..=100.0"
+        )]
+        self.light_diag_cache.update(
+            state.ambient_lux,
+            state.auto_enabled,
+            authoritative_percent.round() as u8,
+        );
         let (hold_percent, hold_auto) = self
             .last_brightness_command
             .get()
@@ -2399,6 +2420,34 @@ impl AppShell {
         }
     }
 
+    /// Returns a clone of the cached light-sensor telemetry adapter for Diagnostics.
+    #[must_use]
+    pub fn light_diag_adapter(&self) -> crate::ui::CachedLightAdapter {
+        self.light_diag_cache.clone()
+    }
+
+    /// Wires the diagnostics worker channels for live device telemetry.
+    pub fn wire_diagnostics(
+        &self,
+        tx: tokio::sync::mpsc::UnboundedSender<crate::ui::DiagnosticsCommand>,
+        rx: std::sync::mpsc::Receiver<crate::ui::DiagnosticsUiUpdate>,
+    ) {
+        *self.diagnostics_commands.borrow_mut() = Some(tx);
+        *self.diagnostics_rx.borrow_mut() = Some(rx);
+    }
+
+    /// Drains all pending [`crate::ui::DiagnosticsUiUpdate`] messages from the diagnostics worker.
+    pub fn drain_diagnostics_updates(&self) {
+        let mut rx_ref = self.diagnostics_rx.borrow_mut();
+        let Some(rx) = rx_ref.as_mut() else {
+            return;
+        };
+        let mut ctrl = self.diagnostics_controller.borrow_mut();
+        while let Ok(update) = rx.try_recv() {
+            ctrl.apply_update(&self.window, update);
+        }
+    }
+
     /// Wires the MPD transport command queue for Now Playing playback, seek, and mode controls.
     pub fn wire_mpd_transport(&self, commands: &crate::ui::MpdCommandQueue) {
         *self.mpd_commands.borrow_mut() = Some(commands.clone());
@@ -2419,6 +2468,7 @@ impl AppShell {
         self.setup_visualizer_callbacks();
         self.setup_bt_devices_callbacks();
         self.setup_network_callbacks();
+        self.setup_diagnostics_callbacks();
         self.setup_bt_device_dialog_callbacks();
         self.setup_transport_callbacks();
         self.setup_overlay_backdrop_callback();
@@ -2957,6 +3007,70 @@ impl AppShell {
     }
 
     /// Registers `VirtualKeyboard` backspace and Network settings screen callbacks.
+    fn setup_diagnostics_callbacks(&self) {
+        let cmds_open = Rc::clone(&self.diagnostics_commands);
+        let win_open = self.window.as_weak();
+        self.window.on_diagnostics_opened(move || {
+            if let Some(w) = win_open.upgrade() {
+                w.set_diag_status_banner("".into());
+                w.set_diag_status_is_error(false);
+                w.set_diag_action_busy(false);
+            }
+            if let Some(tx) = cmds_open.borrow().as_ref() {
+                let _ = tx.send(crate::ui::DiagnosticsCommand::SetActive(true));
+            }
+        });
+
+        let cmds_close = Rc::clone(&self.diagnostics_commands);
+        self.window.on_diagnostics_closed(move || {
+            if let Some(tx) = cmds_close.borrow().as_ref() {
+                let _ = tx.send(crate::ui::DiagnosticsCommand::SetActive(false));
+            }
+        });
+
+        let cmds_refresh = Rc::clone(&self.diagnostics_commands);
+        self.window.on_diagnostics_refresh(move || {
+            if let Some(tx) = cmds_refresh.borrow().as_ref() {
+                let _ = tx.send(crate::ui::DiagnosticsCommand::RefreshNow);
+            }
+        });
+
+        let ctrl_sel = Rc::clone(&self.diagnostics_controller);
+        let win_sel = self.window.as_weak();
+        self.window.on_diagnostics_subsystem_selected(move |key| {
+            if let Some(w) = win_sel.upgrade() {
+                w.set_diag_status_banner("".into());
+                w.set_diag_status_is_error(false);
+                ctrl_sel.borrow().select_subsystem(&w, key.as_str());
+            }
+        });
+
+        let cmds_act = Rc::clone(&self.diagnostics_commands);
+        let win_act = self.window.as_weak();
+        self.window.on_diagnostics_run_action(move |action_key| {
+            let Some(action) = diagnostics::DiagnosticsAction::from_key(action_key.as_str()) else {
+                return;
+            };
+            let sent = cmds_act.borrow().as_ref().is_some_and(|tx| {
+                tx.send(crate::ui::DiagnosticsCommand::RunAction(action))
+                    .is_ok()
+            });
+            if !sent {
+                if let Some(w) = win_act.upgrade() {
+                    w.set_diag_action_busy(false);
+                    w.set_diag_status_is_error(true);
+                    w.set_diag_status_banner("Diagnostics worker unavailable".into());
+                }
+                return;
+            }
+            if let Some(w) = win_act.upgrade() {
+                w.set_diag_action_busy(true);
+                w.set_diag_status_banner("Running action…".into());
+                w.set_diag_status_is_error(false);
+            }
+        });
+    }
+
     fn setup_network_callbacks(&self) {
         self.setup_virtual_keyboard_callbacks();
         self.setup_network_wifi_callbacks();

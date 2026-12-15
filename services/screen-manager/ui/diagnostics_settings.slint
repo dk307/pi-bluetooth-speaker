@@ -1,0 +1,360 @@
+// Material 3 Device Diagnostics screens for 800x480 touchscreen.
+//
+// Provides a live-updating overview grid of all 7 hardware/system subsystems
+// plus a drill-down detail view with safe troubleshooting actions.
+
+import {
+    FilledButton,
+    MaterialPalette,
+    MaterialStyleMetrics,
+    MaterialText,
+    MaterialTypography,
+    TouchScale,
+} from "@material/material.slint";
+import { ListRowMetrics, ThinScrollBar } from "list_row.slint";
+import { OverlayAppBar } from "screen_app_bar.slint";
+
+export struct DiagSummaryRow {
+    id: string,
+    title: string,
+    summary: string,
+    subtitle: string,
+    badge_text: string,
+    health_level: int,
+}
+
+export struct DiagDetailRow {
+    label: string,
+    value: string,
+    has_status: bool,
+    health_level: int,
+    is_header: bool,
+}
+
+component HealthBadge inherits Rectangle {
+    in property <string> text;
+    in property <int> level: 0;
+
+    min-width: 52px * TouchScale.widget_scale;
+    height: 24px * TouchScale.widget_scale;
+    border-radius: self.height / 2;
+    background: root.level == 0 ? MaterialPalette.primary_container
+              : root.level == 1 ? MaterialPalette.tertiary_container
+              : root.level == 2 ? MaterialPalette.error_container
+              : MaterialPalette.surface_container_highest;
+
+    HorizontalLayout {
+        padding-left: MaterialStyleMetrics.padding_8;
+        padding-right: MaterialStyleMetrics.padding_8;
+        alignment: center;
+
+        MaterialText {
+            text: root.text;
+            style: MaterialTypography.label_small;
+            color: root.level == 0 ? MaterialPalette.on_primary_container
+                 : root.level == 1 ? MaterialPalette.on_tertiary_container
+                 : root.level == 2 ? MaterialPalette.on_error_container
+                 : MaterialPalette.on_surface_variant;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            wrap: no-wrap;
+        }
+    }
+}
+
+component DiagSummaryCard inherits Rectangle {
+    in property <DiagSummaryRow> item;
+    callback clicked();
+
+    min-height: max(84px * TouchScale.widget_scale, card_inner.min-height);
+    border-radius: MaterialStyleMetrics.border_radius_12;
+    background: MaterialPalette.surface_container;
+    border-width: 1px;
+    border-color: root.item.health_level == 2 ? MaterialPalette.error : MaterialPalette.outline_variant;
+    opacity: touch.pressed ? 0.85 : 1.0;
+    animate opacity { duration: 80ms; easing: ease-out; }
+
+    card_inner := HorizontalLayout {
+        padding: MaterialStyleMetrics.padding_12;
+        spacing: MaterialStyleMetrics.spacing_12;
+
+        Image {
+            source: root.item.id == "amp" ? @image-url("../../../assets/icons/volume-3.svg")
+                  : root.item.id == "dsp" ? @image-url("../../../assets/icons/equalizer.svg")
+                  : root.item.id == "bluetooth" ? @image-url("../../../assets/icons/bluetooth.svg")
+                  : root.item.id == "hardware" ? @image-url("../../../assets/icons/diagnostics.svg")
+                  : root.item.id == "system" ? @image-url("../../../assets/icons/disk.svg")
+                  : @image-url("../../../assets/icons/config.svg");
+            colorize: MaterialPalette.primary;
+            width: MaterialStyleMetrics.icon_size_24;
+            height: self.width;
+            image-fit: contain;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+
+            HorizontalLayout {
+                spacing: MaterialStyleMetrics.spacing_8;
+
+                MaterialText {
+                    horizontal-stretch: 1;
+                    text: root.item.title;
+                    style: MaterialTypography.title_medium;
+                    color: MaterialPalette.on_surface;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+
+                HealthBadge {
+                    text: root.item.badge_text;
+                    level: root.item.health_level;
+                }
+            }
+
+            MaterialText {
+                text: root.item.summary;
+                style: MaterialTypography.body_medium;
+                color: MaterialPalette.on_surface;
+                overflow: elide;
+            }
+
+            MaterialText {
+                text: root.item.subtitle;
+                style: MaterialTypography.body_small;
+                color: MaterialPalette.on_surface_variant;
+                overflow: elide;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component DiagSectionHeader inherits Rectangle {
+    in property <string> title;
+
+    min-height: 28px * TouchScale.widget_scale;
+
+    HorizontalLayout {
+        padding-left: MaterialStyleMetrics.padding_8;
+        padding-right: MaterialStyleMetrics.padding_8;
+        padding-top: MaterialStyleMetrics.padding_8;
+        padding-bottom: 2px;
+
+        MaterialText {
+            text: root.title;
+            style: MaterialTypography.label_large;
+            color: MaterialPalette.primary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component DiagKeyValueRow inherits Rectangle {
+    in property <DiagDetailRow> item;
+
+    min-height: max(48px * TouchScale.widget_scale, kv_layout.min-height);
+    border-radius: MaterialStyleMetrics.border_radius_10;
+    background: MaterialPalette.surface_container;
+
+    kv_layout := HorizontalLayout {
+        padding-left: MaterialStyleMetrics.padding_16;
+        padding-right: MaterialStyleMetrics.padding_16;
+        padding-top: MaterialStyleMetrics.padding_10;
+        padding-bottom: MaterialStyleMetrics.padding_10;
+        spacing: MaterialStyleMetrics.spacing_12;
+
+        MaterialText {
+            horizontal-stretch: 1;
+            text: root.item.label;
+            style: MaterialTypography.body_medium;
+            color: MaterialPalette.on_surface_variant;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        MaterialText {
+            text: root.item.value;
+            style: MaterialTypography.title_small;
+            color: !root.item.has_status ? MaterialPalette.on_surface
+                 : root.item.health_level == 0 ? MaterialPalette.primary
+                 : root.item.health_level == 1 ? MaterialPalette.tertiary
+                 : root.item.health_level == 2 ? MaterialPalette.error
+                 : MaterialPalette.on_surface_variant;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            overflow: elide;
+        }
+    }
+}
+
+export component DiagnosticsSettingsScreen inherits Rectangle {
+    in property <string> updated_at: "—";
+    in property <[DiagSummaryRow]> summaries;
+    in property <[DiagDetailRow]> detail_rows;
+    in-out property <string> selected_subsystem: "";
+    in-out property <string> selected_title: "";
+    in property <string> status_banner: "";
+    in property <bool> status_is_error: false;
+    in property <bool> action_busy: false;
+
+    callback back_requested();
+    callback refresh_clicked();
+    callback subsystem_selected(string, string);
+    callback run_action(string);
+
+    background: MaterialPalette.surface;
+
+    // Swallow taps behind overlay
+    TouchArea {}
+
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+
+        OverlayAppBar {
+            title: root.selected_subsystem == ""
+                ? "Diagnostics"
+                : ("Diagnostics · " + root.selected_title);
+            trailing_icon: @image-url("../../../assets/icons/back.svg");
+            trailing_tooltip: "Back";
+            has_action: true;
+            action_icon: @image-url("../../../assets/icons/refresh.svg");
+            action_tooltip: "Refresh";
+            trailing_clicked => {
+                if (root.selected_subsystem != "") {
+                    root.selected_subsystem = "";
+                    root.selected_title = "";
+                } else {
+                    root.back_requested();
+                }
+            }
+            action_clicked => { root.refresh_clicked(); }
+        }
+
+        // Live status strip + optional action feedback banner
+        Rectangle {
+            height: 32px * TouchScale.widget_scale;
+            background: MaterialPalette.surface_container_low;
+
+            HorizontalLayout {
+                padding-left: MaterialStyleMetrics.padding_16;
+                padding-right: MaterialStyleMetrics.padding_16;
+                spacing: MaterialStyleMetrics.spacing_8;
+
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    y: (parent.height - self.height) / 2;
+                    background: MaterialPalette.primary;
+                }
+
+                MaterialText {
+                    text: "Live · " + root.updated_at;
+                    style: MaterialTypography.label_medium;
+                    color: MaterialPalette.on_surface_variant;
+                    vertical-alignment: center;
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                if root.status_banner != "" : MaterialText {
+                    text: root.status_banner;
+                    style: MaterialTypography.label_medium;
+                    color: root.status_is_error ? MaterialPalette.error : MaterialPalette.primary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // Main scrollable viewport
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+
+            diag_flick := Flickable {
+                width: parent.width - ListRowMetrics.scrollbar_width - ListRowMetrics.scrollbar_margin;
+                height: parent.height;
+                mouse-drag-pan-enabled: true;
+                content-width: self.width;
+                content-height: content_col.min-height;
+                interactive: self.content-height > self.height;
+
+                content_col := VerticalLayout {
+                    width: parent.width;
+
+                    // View 1: Overview cards for all 7 subsystems
+                    if root.selected_subsystem == "" : VerticalLayout {
+                        padding: MaterialStyleMetrics.padding_12;
+                        spacing: MaterialStyleMetrics.spacing_12;
+
+                        for item in root.summaries : DiagSummaryCard {
+                            item: item;
+                            clicked => {
+                                root.selected_subsystem = item.id;
+                                root.selected_title = item.title;
+                                root.subsystem_selected(item.id, item.title);
+                            }
+                        }
+                    }
+
+                    // View 2: Subsystem detail telemetry + actions
+                    if root.selected_subsystem != "" : VerticalLayout {
+                        padding: MaterialStyleMetrics.padding_12;
+                        spacing: MaterialStyleMetrics.spacing_8;
+
+                        if root.selected_subsystem == "amp"
+                            || root.selected_subsystem == "dsp"
+                            || root.selected_subsystem == "hardware" : HorizontalLayout {
+                            spacing: MaterialStyleMetrics.spacing_12;
+
+                            if root.selected_subsystem == "amp" : FilledButton {
+                                text: "Clear Latched Faults";
+                                enabled: !root.action_busy;
+                                clicked => { root.run_action("clear_amp_faults"); }
+                            }
+
+                            if root.selected_subsystem == "dsp" : FilledButton {
+                                text: "Reset Clipped Counter";
+                                enabled: !root.action_busy;
+                                clicked => { root.run_action("reset_dsp_clipped"); }
+                            }
+
+                            if root.selected_subsystem == "hardware" : FilledButton {
+                                text: "Test RGB LEDs";
+                                enabled: !root.action_busy;
+                                clicked => { root.run_action("run_encoder_led_test"); }
+                            }
+                        }
+
+                        for kv in root.detail_rows : VerticalLayout {
+                            if kv.is_header : DiagSectionHeader {
+                                title: kv.label;
+                            }
+                            if !kv.is_header : DiagKeyValueRow {
+                                item: kv;
+                            }
+                        }
+                    }
+                }
+            }
+
+            ThinScrollBar {
+                x: parent.width - self.width - ListRowMetrics.scrollbar_margin;
+                y: 0px;
+                width: ListRowMetrics.scrollbar_width;
+                height: parent.height;
+                value: -diag_flick.content-y / 1px;
+                maximum: max(0.0, (diag_flick.content-height - diag_flick.height) / 1px);
+                page: diag_flick.height / 1px;
+            }
+        }
+    }
+}

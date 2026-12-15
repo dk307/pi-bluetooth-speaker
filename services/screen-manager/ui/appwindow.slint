@@ -16,6 +16,7 @@ import { BrightnessHudOverlay } from "brightness_hud.slint";
 import { SourceRowItem, SourceSwitcherOverlay } from "source_switcher.slint";
 import { BluetoothDevicesScreen, BtDeviceRow } from "bluetooth_devices.slint";
 import { NetworkSettingsScreen, WifiNetworkRow } from "network_settings.slint";
+import { DiagnosticsSettingsScreen, DiagSummaryRow, DiagDetailRow } from "diagnostics_settings.slint";
 import { PlaylistBrowserScreen, PlaylistRow, StationRow } from "playlist_browser.slint";
 import { VirtualKeyboardSheet } from "touch_scale_widgets.slint";
 import { SettingControlKind, SettingRowItem } from "settings_view.slint";
@@ -189,6 +190,17 @@ export component MainWindow inherits Window {
 
     // Network settings screen state
     in-out property <bool> network_open: false;
+
+    // Diagnostics settings screen state
+    in-out property <bool> diagnostics_open: false;
+    in property <string> diag_updated_at: "—";
+    in property <[DiagSummaryRow]> diag_summaries;
+    in property <[DiagDetailRow]> diag_detail_rows;
+    in-out property <string> diag_selected_subsystem: "";
+    in-out property <string> diag_selected_title: "";
+    in property <string> diag_status_banner: "";
+    in property <bool> diag_status_is_error: false;
+    in property <bool> diag_action_busy: false;
     in-out property <string> network_header_subtitle: "Manage Wi-Fi & Ethernet";
     in-out property <bool> network_scanning: false;
     in-out property <bool> network_busy: false;
@@ -453,6 +465,32 @@ export component MainWindow inherits Window {
     callback network_checkpoint_revert_clicked();
     callback network_factory_reset_confirm_clicked();
 
+    // Diagnostics settings actions
+    callback diagnostics_opened();
+    callback diagnostics_closed();
+    callback diagnostics_refresh();
+    callback diagnostics_subsystem_selected(string);
+    callback diagnostics_run_action(string);
+
+    public function open_diagnostics() {
+        if (root.visualizer_active) {
+            root.visualizer_active = false;
+            root.close_visualizer();
+        }
+        if (!root.diagnostics_open) {
+            root.previous_tab = root.active_tab;
+        }
+        root.diagnostics_open = true;
+        root.diagnostics_opened();
+    }
+
+    public function close_diagnostics() {
+        root.diagnostics_open = false;
+        root.diag_selected_subsystem = "";
+        root.diag_selected_title = "";
+        root.diagnostics_closed();
+    }
+
     // Opens the Network settings screen from the Settings grid.
     public function open_network_settings() {
         if (root.visualizer_active) {
@@ -510,6 +548,11 @@ export component MainWindow inherits Window {
             root.network_modal_mode = 0;
         } else if (root.network_open) {
             root.close_network_settings();
+        } else if (root.diagnostics_open && root.diag_selected_subsystem != "") {
+            root.diag_selected_subsystem = "";
+            root.diag_selected_title = "";
+        } else if (root.diagnostics_open) {
+            root.close_diagnostics();
         } else if (root.active_tab == 5 && root.show_general) {
             root.show_general = false;
         } else if (root.active_tab == 5 && root.show_widget_preview) {
@@ -695,6 +738,7 @@ export component MainWindow inherits Window {
                 }
                 open_bluetooth_devices => { root.open_bt_devices(); }
                 open_network_settings => { root.open_network_settings(); }
+                open_diagnostics => { root.open_diagnostics(); }
                 volume_changed(val) => { root.volume_changed(val); }
                 select_theme(idx) => { root.select_theme(idx); }
                 cycle_theme => { root.cycle_theme(); }
@@ -744,6 +788,24 @@ export component MainWindow inherits Window {
             prev_visualizer => {
                 root.prev_visualizer();
             }
+        }
+
+        // Diagnostics settings screen: full-window overlay above the tab viewport
+        if root.diagnostics_open: diagnostics_screen := DiagnosticsSettingsScreen {
+            width: 100%;
+            height: 100%;
+            updated_at: root.diag_updated_at;
+            summaries: root.diag_summaries;
+            detail_rows: root.diag_detail_rows;
+            selected_subsystem <=> root.diag_selected_subsystem;
+            selected_title <=> root.diag_selected_title;
+            status_banner: root.diag_status_banner;
+            status_is_error: root.diag_status_is_error;
+            action_busy: root.diag_action_busy;
+            back_requested => { root.close_diagnostics(); }
+            refresh_clicked => { root.diagnostics_refresh(); }
+            subsystem_selected(id, _title) => { root.diagnostics_subsystem_selected(id); }
+            run_action(action) => { root.diagnostics_run_action(action); }
         }
 
         // Network settings screen: full-window overlay above the tab viewport

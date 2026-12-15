@@ -374,6 +374,7 @@ dependencies = [
  "camilladsp-schema",
  "config",
  "ctrlc",
+ "diagnostics",
  "futures-util",
  "libc",
  "nix 0.28.0",
@@ -1271,6 +1272,22 @@ name = "deunicode"
 version = "1.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "abd57806937c9cc163efc8ea3910e00a62e2aeb0b8119f1793a978088f8f6b04"
+
+[[package]]
+name = "diagnostics"
+version = "2.4.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "speaker-bluetooth",
+ "speaker-common",
+ "speaker-dsp",
+ "speaker-hardware",
+ "tokio",
+ "tracing",
+ "zbus",
+]
 
 [[package]]
 name = "digest"
@@ -5162,6 +5179,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "config",
+ "diagnostics",
  "futures-util",
  "glow",
  "i-slint-core",

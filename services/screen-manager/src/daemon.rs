@@ -2446,12 +2446,25 @@ pub fn poll_encoder_input(
     shell: &AppShell,
     encoder_warned: &mut bool,
 ) {
+    poll_encoder_input_with_notify(encoder_dev, encoder_tracker, shell, encoder_warned, || {});
+}
+
+/// Polls the EC12 rotary encoder, invoking `on_change` whenever new input arrived.
+#[cfg(feature = "ui")]
+pub fn poll_encoder_input_with_notify(
+    encoder_dev: Option<&speaker_hardware::EncoderDevice>,
+    encoder_tracker: &mut crate::ui::EncoderVolumeTracker,
+    shell: &AppShell,
+    encoder_warned: &mut bool,
+    on_change: impl FnOnce(),
+) {
     let Some(enc) = encoder_dev else { return };
     match encoder_tracker.poll_and_apply(enc, shell) {
         Ok(changed) => {
             *encoder_warned = false;
             if changed {
                 shell.window().window().request_redraw();
+                on_change();
             }
         }
         Err(e) => {
@@ -2861,6 +2874,7 @@ pub fn decode_cover_bytes(bytes: &[u8]) -> Option<(CoverPixelBuffer, Option<u32>
 #[cfg(feature = "ui")]
 pub fn apply_shared_bt_state(shell: &AppShell, shared_state: &Arc<Mutex<BtSharedUpdate>>) {
     shell.drain_network_updates();
+    shell.drain_diagnostics_updates();
     // A poisoned guard is recovered so a panicked worker cannot permanently
     // freeze the UI; a busy lock is simply skipped until the next frame.
     let lock = match shared_state.try_lock() {
