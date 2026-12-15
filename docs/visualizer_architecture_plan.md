@@ -1,6 +1,6 @@
 # Real-Time Audio Visualizer Architecture & Implementation Plan
 
-**Status:** Implemented (`LiquidHalo`, `NebulaRing`, `CircularBars`, `LinearSpectrum`)  
+**Status:** Implemented (`LiquidHalo`, `NebulaRing`, `CircularBars`, `SilkWave`, `NorthernAurora`, `SpectrumBars`, `LedMatrix`)  
 **Target Platform:** Raspberry Pi 4 Model B (BCM2711 / Cortex-A72 / VideoCore VI `V3D 4.2`, OpenGL ES 3.1, Slint `1.19.0` `renderer-skia-opengl` + `backend-linuxkms`)
 
 ---
@@ -31,14 +31,17 @@ Full-screen (`800×480`) real-time audio visualizer in `speaker-dsp` and `screen
 
 ### 2.2 New Visualizer Roster (`VisualizerMode`, Default = `Liquid Halo`)
 
-All radial visualizers share **one** single-pass GLES 3.1 FBO shader (`radial_gpu.rs`, full-screen `800×480`) and **one** `400×240` 1D-Polar-Profile LUT CPU fallback (`radial_render.rs`), while **Spectrum Bars (`LinearSpectrum`)** uses a dedicated single-pass GLES 3.1 FBO shader (`linear_gpu.rs`, `752×424` / `376×212` for `Aurora`) and `376×212` column-major CPU fallback (`linear_render.rs`), sharing a single Slint `set_rendering_notifier` callback in `visualizer_bridge.rs`.
+All radial visualizers share **one** single-pass GLES 3.1 FBO shader (`radial_gpu.rs`, full-screen `800×480`) and **one** `400×240` 1D-Polar-Profile LUT CPU fallback (`radial_render.rs`), while all linear visualizers share **one** single-pass GLES 3.1 FBO shader (`linear_gpu.rs`, `752×424` / `376×212` for `Aurora`) and **one** `376×212` column-major CPU fallback (`linear_render.rs`), sharing a single Slint `set_rendering_notifier` callback in `visualizer_bridge.rs`.
 
 | Mode | Variant | Config Slug | Display Name | Default Style & Character |
 |---|---|---|---|---|
 | `0` *(default)* | `LiquidHalo` | `"liquid_halo"` | `"Liquid Halo"` | Dual-layer periodic Catmull-Rom silk ribbon + slower translucent echo bloom, `Mirror2`, `3°/s` drift, Normal AGC, parabolic gravity, `idle_breath` |
 | `1` | `NebulaRing` | `"nebula_ring"` | `"Nebula Ring"` | Soft radial corona density + harmonic ripple bleeding across `800×480`, `Lotus3`, `5°/s` drift, Gentle AGC, high smoothness & glow |
 | `2` | `CircularBars` | `"circular_bars"` *(alias `"radial_fft"`)* | `"Circular Bars"` | Unified 48-spoke radial bars with `Bar Shape` (`Classic` rounded bars vs `Organic Petals` capsule SDF + `smin` fillets), `Peak Markers`, `Mirror2` |
-| `3` *(default preset: `Liquid Horizon`)* | `LinearSpectrum` | `"linear_spectrum"` | `"Spectrum Bars"` | Dual-layer Catmull-Rom `SilkWave` (`CenterBass`, `22%` `Reflex`, `Normal` AGC) + `Pillars`, `Aurora`, and procedural `LedMatrix` styles |
+| `3` | `SilkWave` | `"silk_wave"` | `"Silk Wave"` | Dual-layer Catmull-Rom mountain wave (`CenterBass`, `28%` `Reflex`, `Normal` AGC, `idle_breath`) |
+| `4` | `NorthernAurora` | `"northern_aurora"` | `"Northern Aurora"` | Ambient vertical aurora light curtains (`CenterBass`, `Symmetric`, `Lazy` AGC, high smoothness & glow) |
+| `5` | `SpectrumBars` | `"spectrum_bars"` *(alias `"linear_spectrum"`)* | `"Spectrum Bars"` | Rounded 2D SDF capsule pillars (`ClassicLR`, `22%` `Reflex`, `GravityEmber` peaks) |
+| `6` | `LedMatrix` | `"led_matrix"` | `"LED Matrix"` | Aligned procedural LED matrix (`ClassicLR`, `Grounded`, `Lazy` AGC, `FadeCap` peaks, `8 px` pitch, reference grid) |
 
 ### 2.3 Five-Layer Pipeline Architecture (Radial & Linear Modes)
 1. **Adaptive Signal Conditioning (`dsp_math.rs`):**
@@ -60,8 +63,11 @@ All radial visualizers share **one** single-pass GLES 3.1 FBO shader (`radial_gp
        - **Liquid Halo** → dedicated sub-screen (`RadialVizConfig` for `LiquidHalo`)
        - **Nebula Ring** → dedicated sub-screen (`RadialVizConfig` for `NebulaRing`)
        - **Circular Bars** → dedicated sub-screen (`RadialVizConfig` for `CircularBars`, including `Bar Shape`: `Classic` vs `Organic Petals`)
-       - **Spectrum Bars** → dedicated sub-screen (`LinearVizConfig`: `Spectrum Preset`, `Visual Style`, `Frequency Layout`, `Horizon Mode`, `Auto Gain`, `Reactivity`, `Smoothness`, `Vibrancy`, `Glow`, `Beat Accent`, `Reflection`, `Peak Style`, `LED Pitch`, `Reference Grid`, `Idle Breathing`)
-     - Persisted cleanly in `CoreConfig` (`config.json`) with per-visualizer config structs defaulting to each visualizer's curated preset values (and partial JSON `preset` inheritance) and validated on load.
+       - **Silk Wave** → dedicated sub-screen (`LinearVizConfig` for `SilkWave`)
+       - **Northern Aurora** → dedicated sub-screen (`LinearVizConfig` for `NorthernAurora`)
+       - **Spectrum Bars** → dedicated sub-screen (`LinearVizConfig` for `SpectrumBars`)
+       - **LED Matrix** → dedicated sub-screen (`LinearVizConfig` for `LedMatrix`, including `LED Pitch`)
+     - Persisted cleanly in `CoreConfig` (`config.json`) with per-visualizer config structs defaulting to each visualizer's curated defaults (and partial JSON inheritance per mode) and validated on load.
 
 ---
 

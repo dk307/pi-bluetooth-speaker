@@ -284,12 +284,13 @@ impl VisualizerController {
                 radial_cfg.beat_accent(),
             );
         }
-        let linear_cfg = self.settings.spectrum_bars.sanitized();
+        let linear_cfg = self.settings.linear_config(self.mode).unwrap_or_default();
+        let style = self.mode.linear_style().unwrap_or(LinearStyle::SilkWave);
         let params = BallisticsParams {
             reactivity: linear_cfg.reactivity(),
             smoothness: linear_cfg.smoothness(),
             idle_breath: linear_cfg.idle_breath,
-            smoothing_kind: match linear_cfg.style {
+            smoothing_kind: match style {
                 LinearStyle::SilkWave | LinearStyle::Aurora => SpatialSmoothingKind::Gaussian,
                 LinearStyle::Pillars | LinearStyle::LedMatrix => SpatialSmoothingKind::Monstercat,
             },
