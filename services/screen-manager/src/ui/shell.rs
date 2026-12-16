@@ -2911,7 +2911,9 @@ impl AppShell {
                             ?cmd,
                             "Failed to apply amplifier setting over D-Bus; reconciling"
                         );
-                        pending_reconcile = Some(Some(prev));
+                        if !matches!(pending_reconcile, Some(Some(_))) {
+                            pending_reconcile = Some(Some(prev));
+                        }
                     } else if pending_reconcile.is_some() {
                         pending_reconcile = Some(None);
                     }

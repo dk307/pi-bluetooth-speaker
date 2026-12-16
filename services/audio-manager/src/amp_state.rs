@@ -108,6 +108,14 @@ impl AmpTuning {
                 Self::MAX_LIMITER_THRESHOLD_DBFS
             ));
         }
+        if self.profile != ListeningProfile::Custom
+            && !self.has_same_hw_regs(&self.with_profile(self.profile))
+        {
+            return Err(format!(
+                "tuning registers do not match listening profile '{}'",
+                self.profile.as_str()
+            ));
+        }
         Ok(())
     }
 
