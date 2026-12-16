@@ -346,6 +346,7 @@ pub struct AppShell {
     visualizer_settings: Arc<Mutex<crate::config::VisualizerSettings>>,
     cover_art_live_config: Rc<RefCell<Option<speaker_cover_art::SharedCoverArtConfig>>>,
     amp_snapshot: Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
+    amp_confirmed_snapshot: Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
     amp_settings_backend: Arc<dyn crate::amp_settings::AmpSettingsBackend>,
     amp_worker_tx: Rc<RefCell<Option<tokio::sync::mpsc::UnboundedSender<AmpWorkerRequest>>>>,
     amp_req_seq: Arc<std::sync::atomic::AtomicU64>,
@@ -480,6 +481,9 @@ impl AppShell {
             visualizer_settings: Arc::new(Mutex::new(crate::config::VisualizerSettings::default())),
             cover_art_live_config: Rc::new(RefCell::new(None)),
             amp_snapshot: Arc::new(Mutex::new(
+                crate::amp_settings::AmpSettingsSnapshot::default(),
+            )),
+            amp_confirmed_snapshot: Arc::new(Mutex::new(
                 crate::amp_settings::AmpSettingsSnapshot::default(),
             )),
             amp_settings_backend: Arc::new(crate::amp_settings::LiveAmpSettingsBackend::new()),
@@ -2756,6 +2760,7 @@ impl AppShell {
         let viz_settings_ref = Arc::clone(&self.visualizer_settings);
         let viz_ctrl_ref = Rc::clone(&self.visualizer_ctrl);
         let amp_snap_ref = Arc::clone(&self.amp_snapshot);
+        let amp_confirmed_ref = Arc::clone(&self.amp_confirmed_snapshot);
         let amp_backend_ref = Arc::clone(&self.amp_settings_backend);
         let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
         let amp_seq_ref = Arc::clone(&self.amp_req_seq);
@@ -2779,6 +2784,7 @@ impl AppShell {
                         &amp_worker_ref,
                         &amp_backend_ref,
                         &amp_snap_ref,
+                        &amp_confirmed_ref,
                         &amp_seq_ref,
                         &win,
                         AmpWorkerRequest::Apply { seq, cmd },
@@ -2837,6 +2843,7 @@ impl AppShell {
         worker_tx: &Rc<RefCell<Option<tokio::sync::mpsc::UnboundedSender<AmpWorkerRequest>>>>,
         backend: &Arc<dyn crate::amp_settings::AmpSettingsBackend>,
         snap_ref: &Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
+        confirmed_ref: &Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
         seq_ref: &Arc<std::sync::atomic::AtomicU64>,
         win: &slint::Weak<MainWindow>,
         req: AmpWorkerRequest,
@@ -2849,6 +2856,7 @@ impl AppShell {
                     rx,
                     Arc::clone(backend),
                     Arc::clone(snap_ref),
+                    Arc::clone(confirmed_ref),
                     Arc::clone(seq_ref),
                     win.clone(),
                 ));
@@ -2892,12 +2900,10 @@ impl AppShell {
         mut rx: tokio::sync::mpsc::UnboundedReceiver<AmpWorkerRequest>,
         backend: Arc<dyn crate::amp_settings::AmpSettingsBackend>,
         snap_ref: Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
+        confirmed_ref: Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
         seq_ref: Arc<std::sync::atomic::AtomicU64>,
         win: slint::Weak<MainWindow>,
     ) {
-        let mut last_confirmed = *snap_ref
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut needs_reconcile = false;
         let mut rollback_on_fetch_err = false;
         while let Some(item) = rx.recv().await {
@@ -2916,21 +2922,30 @@ impl AppShell {
                         needs_reconcile = true;
                         rollback_on_fetch_err = true;
                     } else {
-                        last_confirmed.apply_confirmed(cmd);
+                        confirmed_ref
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .apply_confirmed(cmd);
                     }
                     seq
                 }
             };
             if rx.is_empty() && needs_reconcile {
                 needs_reconcile = false;
-                let fallback = rollback_on_fetch_err.then_some(last_confirmed);
+                let fallback = rollback_on_fetch_err.then(|| {
+                    *confirmed_ref
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                });
                 rollback_on_fetch_err = false;
                 if let Some(confirmed) = Self::reconcile_amp_snapshot(
                     &backend, &snap_ref, &seq_ref, &win, req_seq, fallback,
                 )
                 .await
                 {
-                    last_confirmed = confirmed;
+                    *confirmed_ref
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = confirmed;
                 }
             }
         }
@@ -2974,6 +2989,7 @@ impl AppShell {
     fn setup_amplifier_callbacks(&self) {
         let win = self.window.as_weak();
         let amp_snap_ref = Arc::clone(&self.amp_snapshot);
+        let amp_confirmed_ref = Arc::clone(&self.amp_confirmed_snapshot);
         let amp_backend_ref = Arc::clone(&self.amp_settings_backend);
         let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
         let amp_seq_ref = Arc::clone(&self.amp_req_seq);
@@ -2983,6 +2999,7 @@ impl AppShell {
                 &amp_worker_ref,
                 &amp_backend_ref,
                 &amp_snap_ref,
+                &amp_confirmed_ref,
                 &amp_seq_ref,
                 &win,
                 AmpWorkerRequest::Fetch { seq },
@@ -2991,6 +3008,7 @@ impl AppShell {
 
         let win_reset = self.window.as_weak();
         let amp_snap_ref = Arc::clone(&self.amp_snapshot);
+        let amp_confirmed_ref = Arc::clone(&self.amp_confirmed_snapshot);
         let amp_backend_ref = Arc::clone(&self.amp_settings_backend);
         let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
         let amp_seq_ref = Arc::clone(&self.amp_req_seq);
@@ -3010,6 +3028,7 @@ impl AppShell {
                 &amp_worker_ref,
                 &amp_backend_ref,
                 &amp_snap_ref,
+                &amp_confirmed_ref,
                 &amp_seq_ref,
                 &win_reset,
                 AmpWorkerRequest::Apply { seq, cmd },
@@ -3028,6 +3047,7 @@ impl AppShell {
         let viz_settings_ref = Arc::clone(&self.visualizer_settings);
         let viz_ctrl_ref = Rc::clone(&self.visualizer_ctrl);
         let amp_snap_ref = Arc::clone(&self.amp_snapshot);
+        let amp_confirmed_ref = Arc::clone(&self.amp_confirmed_snapshot);
         let amp_backend_ref = Arc::clone(&self.amp_settings_backend);
         let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
         let amp_seq_ref = Arc::clone(&self.amp_req_seq);
@@ -3052,6 +3072,7 @@ impl AppShell {
                         &amp_worker_ref,
                         &amp_backend_ref,
                         &amp_snap_ref,
+                        &amp_confirmed_ref,
                         &amp_seq_ref,
                         &win,
                         AmpWorkerRequest::Apply { seq, cmd },
