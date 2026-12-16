@@ -1761,3 +1761,83 @@ async fn custom_profile_switch_skips_mute_and_partial_failure_rolls_back() {
     assert!(err.is_err());
     assert_eq!(f.controller.ctrl_state(), CtrlState::Playing);
 }
+
+#[tokio::test]
+async fn ramp_down_failure_mutes_gpio_without_jumping_louder_and_enters_faulted() {
+    let mut f = fixture();
+    f.controller
+        .boot_init(AmpState::new(144, false).unwrap())
+        .await
+        .unwrap();
+    f.amp_mock.set_live_errors(AmpErrorFlags::NONE);
+    f.controller
+        .handle_command(AmpCommandKind::StreamStarting)
+        .await
+        .unwrap();
+    assert_eq!(f.controller.ctrl_state(), CtrlState::Playing);
+    assert!(!f.gpio_mock.mute_pin_low());
+
+    // Fail the first write in ramp_hw_level_down: must assert GPIO /MUTE and
+    // transition to Faulted rather than jumping back up to 144 unmuted.
+    f.amp_mock.set_transient_write_failures(1);
+    let err = f
+        .controller
+        .handle_command(AmpCommandKind::SetVolumeCapDb(-6))
+        .await;
+    assert!(err.is_err());
+    assert_eq!(f.controller.ctrl_state(), CtrlState::Faulted);
+    assert!(
+        f.gpio_mock.mute_pin_low(),
+        "GPIO /MUTE must be asserted immediately on ramp failure"
+    );
+    assert_eq!(
+        f.controller.state().tuning.volume_cap_db,
+        0,
+        "failed cap change must not commit"
+    );
+
+    // Safety tick recovers from Faulted and resumes live playback.
+    f.controller.handle_safety_tick().await.unwrap();
+    assert_eq!(f.controller.ctrl_state(), CtrlState::Playing);
+    assert!(!f.gpio_mock.mute_pin_low());
+}
+
+#[tokio::test]
+async fn custom_limiter_threshold_updates_and_rolls_back_on_transient_error() {
+    use audio_manager::amp_state::ListeningProfile;
+
+    let mut f = fixture();
+    f.controller
+        .boot_init(AmpState::new(120, false).unwrap())
+        .await
+        .unwrap();
+    f.amp_mock.set_live_errors(AmpErrorFlags::NONE);
+    f.controller
+        .handle_command(AmpCommandKind::StreamStarting)
+        .await
+        .unwrap();
+    f.controller
+        .handle_command(AmpCommandKind::SetListeningProfile(
+            ListeningProfile::Custom,
+        ))
+        .await
+        .unwrap();
+
+    f.controller
+        .handle_command(AmpCommandKind::SetLimiterThreshold(-12))
+        .await
+        .unwrap();
+    assert_eq!(f.amp_mock.mock_limiter_thresholds(), -12);
+    assert_eq!(f.controller.state().tuning.limiter_threshold_dbfs, -12);
+
+    // Transient failure during threshold write rolls back cleanly to -12 dBFS.
+    f.amp_mock.set_transient_write_failures(1);
+    let err = f
+        .controller
+        .handle_command(AmpCommandKind::SetLimiterThreshold(-8))
+        .await;
+    assert!(err.is_err());
+    assert_eq!(f.amp_mock.mock_limiter_thresholds(), -12);
+    assert_eq!(f.controller.state().tuning.limiter_threshold_dbfs, -12);
+    assert_eq!(f.controller.ctrl_state(), CtrlState::Playing);
+}

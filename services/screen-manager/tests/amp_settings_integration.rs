@@ -573,3 +573,69 @@ async fn live_backend_fetch_and_apply_over_private_dbus() {
         .unwrap();
     assert_eq!(reset, AmpSettingsSnapshot::default());
 }
+
+#[tokio::test]
+async fn live_backend_fetch_degrades_gracefully_without_sources_interface() {
+    use screen_manager::amp_settings::LiveAmpSettingsBackend;
+
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(
+        AmpSettingsSnapshot::default().with_profile(AmpListeningProfile::Reference),
+    ));
+    let (_bus, addr) = speaker_common::diag::spawn_private_bus();
+    // Serve ONLY /org/speaker/amp (no /org/speaker/sources, as when dsp_watch_enabled = false).
+    let _server = zbus::connection::Builder::address(addr.as_str())
+        .unwrap()
+        .name("org.speaker.AudioManager")
+        .unwrap()
+        .serve_at(
+            "/org/speaker/amp",
+            MockDbusAmp {
+                state: std::sync::Arc::clone(&shared),
+            },
+        )
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let client = zbus::connection::Builder::address(addr.as_str())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+
+    let snap = LiveAmpSettingsBackend::fetch_snapshot_on(&client)
+        .await
+        .expect("amp settings should load even if AudioSources1 is absent");
+    assert_eq!(snap.listening_profile, AmpListeningProfile::Reference);
+    assert_eq!(snap.limiter_threshold_dbfs, -2);
+    assert_eq!(snap.auto_switch_policy, AmpAutoSwitchPolicy::LastPlay);
+
+    // Exercise apply_confirmed across all command variants.
+    let mut confirmed = AmpSettingsSnapshot::default();
+    confirmed.apply_confirmed(AmpSettingCommand::SetListeningProfile(
+        AmpListeningProfile::Custom,
+    ));
+    confirmed.apply_confirmed(AmpSettingCommand::SetVolumeCapDb(-6));
+    confirmed.apply_confirmed(AmpSettingCommand::SetAutoSwitchPolicy(
+        AmpAutoSwitchPolicy::Priority,
+    ));
+    confirmed.apply_confirmed(AmpSettingCommand::SetPowerModeProfile(
+        AmpPowerModeProfile::Pmp4,
+    ));
+    confirmed.apply_confirmed(AmpSettingCommand::SetLimiterThreshold(-10));
+    confirmed.apply_confirmed(AmpSettingCommand::SetLimiterSlew(
+        AmpLimiterSlew::Fast,
+        AmpLimiterSlew::Slow,
+    ));
+    confirmed.apply_confirmed(AmpSettingCommand::SetSoftClip(false));
+    assert_eq!(confirmed.listening_profile, AmpListeningProfile::Custom);
+    assert_eq!(confirmed.volume_cap_db, -6);
+    assert_eq!(confirmed.auto_switch_policy, AmpAutoSwitchPolicy::Priority);
+    assert_eq!(confirmed.pm_profile, AmpPowerModeProfile::Pmp4);
+    assert_eq!(confirmed.limiter_threshold_dbfs, -10);
+    assert_eq!(confirmed.limiter_attack, AmpLimiterSlew::Fast);
+    assert_eq!(confirmed.limiter_release, AmpLimiterSlew::Slow);
+    assert!(!confirmed.soft_clip);
+    confirmed.apply_confirmed(AmpSettingCommand::ResetDefaults);
+    assert_eq!(confirmed, AmpSettingsSnapshot::default());
+}

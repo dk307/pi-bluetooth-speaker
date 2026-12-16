@@ -359,7 +359,6 @@ enum AmpWorkerRequest {
     Apply {
         seq: u64,
         cmd: crate::amp_settings::AmpSettingCommand,
-        prev: crate::amp_settings::AmpSettingsSnapshot,
     },
 }
 
@@ -662,7 +661,7 @@ impl AppShell {
             .map(|r| SettingRowItem {
                 id: r.id.key().into(),
                 label: r.label.into(),
-                is_advanced: r.is_advanced,
+                is_advanced: false,
                 readonly: r.readonly,
                 kind: match r.kind {
                     crate::amp_settings::AmpControlKind::Stepper => SettingControlKind::Stepper,
@@ -2766,16 +2765,15 @@ impl AppShell {
                     let mut snap = amp_snap_ref
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let prev = *snap;
                     let cmd = crate::amp_settings::apply_amp_step(&mut snap, amp_id, dir);
                     if cmd.is_some()
                         && let Some(w) = win.upgrade()
                     {
                         Self::apply_amp_rows_to_window(&w, &snap);
                     }
-                    cmd.map(|c| (c, prev))
+                    cmd
                 };
-                if let Some((cmd, prev)) = pending {
+                if let Some(cmd) = pending {
                     let seq = amp_seq_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     Self::send_amp_worker_request(
                         &amp_worker_ref,
@@ -2783,7 +2781,7 @@ impl AppShell {
                         &amp_snap_ref,
                         &amp_seq_ref,
                         &win,
-                        AmpWorkerRequest::Apply { seq, cmd, prev },
+                        AmpWorkerRequest::Apply { seq, cmd },
                     );
                 }
                 return;
@@ -2897,36 +2895,43 @@ impl AppShell {
         seq_ref: Arc<std::sync::atomic::AtomicU64>,
         win: slint::Weak<MainWindow>,
     ) {
-        let mut pending_reconcile: Option<Option<crate::amp_settings::AmpSettingsSnapshot>> = None;
+        let mut last_confirmed = *snap_ref
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut needs_reconcile = false;
+        let mut rollback_on_fetch_err = false;
         while let Some(item) = rx.recv().await {
             let req_seq = match item {
                 AmpWorkerRequest::Fetch { seq } => {
-                    pending_reconcile = Some(None);
+                    needs_reconcile = true;
                     seq
                 }
-                AmpWorkerRequest::Apply { seq, cmd, prev } => {
+                AmpWorkerRequest::Apply { seq, cmd } => {
                     if let Err(e) = backend.apply_command(cmd).await {
                         tracing::warn!(
                             error = %e,
                             ?cmd,
                             "Failed to apply amplifier setting over D-Bus; reconciling"
                         );
-                        if !matches!(pending_reconcile, Some(Some(_))) {
-                            pending_reconcile = Some(Some(prev));
-                        }
-                    } else if pending_reconcile.is_some() {
-                        pending_reconcile = Some(None);
+                        needs_reconcile = true;
+                        rollback_on_fetch_err = true;
+                    } else {
+                        last_confirmed.apply_confirmed(cmd);
                     }
                     seq
                 }
             };
-            if rx.is_empty()
-                && let Some(fallback) = pending_reconcile.take()
-            {
-                Self::reconcile_amp_snapshot(
+            if rx.is_empty() && needs_reconcile {
+                needs_reconcile = false;
+                let fallback = rollback_on_fetch_err.then_some(last_confirmed);
+                rollback_on_fetch_err = false;
+                if let Some(confirmed) = Self::reconcile_amp_snapshot(
                     &backend, &snap_ref, &seq_ref, &win, req_seq, fallback,
                 )
-                .await;
+                .await
+                {
+                    last_confirmed = confirmed;
+                }
             }
         }
     }
@@ -2938,12 +2943,12 @@ impl AppShell {
         win: &slint::Weak<MainWindow>,
         req_seq: u64,
         fallback: Option<crate::amp_settings::AmpSettingsSnapshot>,
-    ) {
-        let target = match backend.fetch_snapshot().await {
-            Ok(fetched) => Some(fetched),
+    ) -> Option<crate::amp_settings::AmpSettingsSnapshot> {
+        let (target, fetched) = match backend.fetch_snapshot().await {
+            Ok(fetched) => (Some(fetched), Some(fetched)),
             Err(e) => {
                 tracing::warn!(error = %e, "Failed to fetch amplifier settings over D-Bus");
-                fallback
+                (fallback, None)
             }
         };
         if let Some(resolved) = target {
@@ -2963,6 +2968,7 @@ impl AppShell {
                 }
             });
         }
+        fetched
     }
 
     fn setup_amplifier_callbacks(&self) {
@@ -2989,16 +2995,15 @@ impl AppShell {
         let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
         let amp_seq_ref = Arc::clone(&self.amp_req_seq);
         self.window.on_reset_amp_settings(move || {
-            let (cmd, prev) = {
+            let cmd = {
                 let mut snap = amp_snap_ref
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let prev = *snap;
                 let cmd = crate::amp_settings::reset_amp_snapshot(&mut snap);
                 if let Some(w) = win_reset.upgrade() {
                     Self::apply_amp_rows_to_window(&w, &snap);
                 }
-                (cmd, prev)
+                cmd
             };
             let seq = amp_seq_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             Self::send_amp_worker_request(
@@ -3007,7 +3012,7 @@ impl AppShell {
                 &amp_snap_ref,
                 &amp_seq_ref,
                 &win_reset,
-                AmpWorkerRequest::Apply { seq, cmd, prev },
+                AmpWorkerRequest::Apply { seq, cmd },
             );
         });
     }
@@ -3032,7 +3037,6 @@ impl AppShell {
                     let mut snap = amp_snap_ref
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let prev = *snap;
                     let cmd =
                         crate::amp_settings::apply_amp_toggle(&mut snap, amp_id, right_selected);
                     if cmd.is_some()
@@ -3040,9 +3044,9 @@ impl AppShell {
                     {
                         Self::apply_amp_rows_to_window(&w, &snap);
                     }
-                    cmd.map(|c| (c, prev))
+                    cmd
                 };
-                if let Some((cmd, prev)) = pending {
+                if let Some(cmd) = pending {
                     let seq = amp_seq_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     Self::send_amp_worker_request(
                         &amp_worker_ref,
@@ -3050,7 +3054,7 @@ impl AppShell {
                         &amp_snap_ref,
                         &amp_seq_ref,
                         &win,
-                        AmpWorkerRequest::Apply { seq, cmd, prev },
+                        AmpWorkerRequest::Apply { seq, cmd },
                     );
                 }
                 return;

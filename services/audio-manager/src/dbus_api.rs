@@ -296,7 +296,7 @@ impl AudioManagerInterface {
             .await
     }
 
-    /// Set the MA12070P power mode profile (`pmp0`, `pmp2`, `pmp4`); switches profile to `custom`.
+    /// Set the MA12070P power mode profile (`pmp0`, `pmp2`, `pmp4`); requires `custom` profile.
     pub async fn set_power_mode_profile(
         &self,
         profile: &str,
@@ -307,7 +307,7 @@ impl AudioManagerInterface {
             .await
     }
 
-    /// Set the MA12070P limiter threshold (`-24..=-2 dBFS`); switches profile to `custom`.
+    /// Set the MA12070P limiter threshold (`-24..=-2 dBFS`); requires `custom` profile.
     pub async fn set_limiter_threshold_dbfs(
         &self,
         dbfs: i16,
@@ -327,7 +327,7 @@ impl AudioManagerInterface {
             .await
     }
 
-    /// Set limiter attack and release slew rates (`slow`, `normal`, `fast`); switches profile to `custom`.
+    /// Set limiter attack and release slew rates (`slow`, `normal`, `fast`); requires `custom` profile.
     pub async fn set_limiter_slew(
         &self,
         attack: &str,
@@ -343,7 +343,7 @@ impl AudioManagerInterface {
         .await
     }
 
-    /// Enable or disable MA12070P soft-clipping (`0x0A` bit 7); switches profile to `custom`.
+    /// Enable or disable MA12070P soft-clipping (`0x0A` bit 7); requires `custom` profile.
     pub async fn set_soft_clip(
         &self,
         enabled: bool,

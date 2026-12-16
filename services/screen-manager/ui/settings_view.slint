@@ -789,7 +789,7 @@ export component SettingsView inherits VerticalLayout {
     }
 
     // View 2h: Single-page Amplifier Settings (presets make tuning rows readonly; Custom enables them).
-    if root.show_amplifier && !root.show_themes && !root.show_cover_art && !root.show_visualizer : SettingSubScreen {
+    if root.show_amplifier && !root.show_general && !root.show_themes && !root.show_cover_art && !root.show_visualizer : SettingSubScreen {
         rows: root.amp_settings;
         setting_step(id, dir) => { root.setting_step(id, dir); }
         setting_toggle(id, right) => { root.setting_toggle(id, right); }

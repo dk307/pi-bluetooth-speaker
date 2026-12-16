@@ -198,6 +198,34 @@ impl AmpSettingsSnapshot {
             },
         }
     }
+
+    /// Applies an already-confirmed [`AmpSettingCommand`] to this snapshot.
+    pub const fn apply_confirmed(&mut self, cmd: AmpSettingCommand) {
+        match cmd {
+            AmpSettingCommand::SetListeningProfile(p) => *self = self.with_profile(p),
+            AmpSettingCommand::SetVolumeCapDb(db) => self.volume_cap_db = db,
+            AmpSettingCommand::SetAutoSwitchPolicy(pol) => self.auto_switch_policy = pol,
+            AmpSettingCommand::SetPowerModeProfile(pm) => self.pm_profile = pm,
+            AmpSettingCommand::SetLimiterThreshold(dbfs) => self.limiter_threshold_dbfs = dbfs,
+            AmpSettingCommand::SetLimiterSlew(a, r) => {
+                self.limiter_attack = a;
+                self.limiter_release = r;
+            }
+            AmpSettingCommand::SetSoftClip(en) => self.soft_clip = en,
+            AmpSettingCommand::ResetDefaults => {
+                *self = Self {
+                    listening_profile: AmpListeningProfile::Everyday,
+                    volume_cap_db: 0,
+                    auto_switch_policy: AmpAutoSwitchPolicy::LastPlay,
+                    pm_profile: AmpPowerModeProfile::Pmp2,
+                    limiter_threshold_dbfs: -4,
+                    limiter_attack: AmpLimiterSlew::Normal,
+                    limiter_release: AmpLimiterSlew::Normal,
+                    soft_clip: true,
+                };
+            }
+        }
+    }
 }
 
 /// Identifiers for every Amplifier Settings row.
@@ -276,8 +304,6 @@ pub struct AmpSettingRow {
     pub id: AmpSettingId,
     /// Human-readable row label.
     pub label: &'static str,
-    /// Legacy sub-page flag (always `false` in single-page layout).
-    pub is_advanced: bool,
     /// `true` when locked by an active built-in preset.
     pub readonly: bool,
     /// UI control widget kind.
@@ -305,7 +331,6 @@ fn selector_row(
     AmpSettingRow {
         id,
         label,
-        is_advanced: false,
         readonly,
         kind: AmpControlKind::Selector,
         value_text: value_text.to_string(),
@@ -336,7 +361,6 @@ pub fn amp_rows(s: &AmpSettingsSnapshot) -> Vec<AmpSettingRow> {
         AmpSettingRow {
             id: AmpSettingId::VolumeCapDb,
             label: "Max Volume Limit",
-            is_advanced: false,
             readonly: false,
             kind: AmpControlKind::Stepper,
             value_text: format!("{} dB", s.volume_cap_db),
@@ -361,7 +385,6 @@ pub fn amp_rows(s: &AmpSettingsSnapshot) -> Vec<AmpSettingRow> {
         AmpSettingRow {
             id: AmpSettingId::LimiterThresholdDbfs,
             label: "Limiter Threshold",
-            is_advanced: false,
             readonly: ro,
             kind: AmpControlKind::Stepper,
             value_text: format!("{} dBFS", s.limiter_threshold_dbfs),
@@ -386,7 +409,6 @@ pub fn amp_rows(s: &AmpSettingsSnapshot) -> Vec<AmpSettingRow> {
         AmpSettingRow {
             id: AmpSettingId::SoftClip,
             label: "Soft-Clipping",
-            is_advanced: false,
             readonly: ro,
             kind: AmpControlKind::TwoOption,
             value_text: String::new(),
@@ -629,7 +651,6 @@ impl LiveAmpSettingsBackend {
     /// Returns a descriptive error string on D-Bus failure or invalid property values.
     pub async fn fetch_snapshot_on(conn: &Connection) -> Result<AmpSettingsSnapshot, String> {
         let amp = Self::amp_proxy(conn).await?;
-        let sources = Self::sources_proxy(conn).await?;
 
         let fut = async {
             let profile_str: String = Self::get_prop(&amp, "ListeningProfile").await?;
@@ -639,7 +660,29 @@ impl LiveAmpSettingsBackend {
             let attack_str: String = Self::get_prop(&amp, "LimiterAttack").await?;
             let release_str: String = Self::get_prop(&amp, "LimiterRelease").await?;
             let soft_clip: bool = Self::get_prop(&amp, "SoftClip").await?;
-            let policy_str: String = Self::get_prop(&sources, "AutoSwitchPolicy").await?;
+
+            // `/org/speaker/sources` is only exported when `dsp_watch_enabled` is true;
+            // degrade gracefully to default policy if the sources interface is absent
+            // so amplifier settings from `AudioManager1` still load cleanly.
+            let auto_switch_policy = match Self::sources_proxy(conn).await {
+                Ok(sources) => match Self::get_prop::<String>(&sources, "AutoSwitchPolicy").await {
+                    Ok(policy_str) => AmpAutoSwitchPolicy::parse(&policy_str)?,
+                    Err(e) => {
+                        tracing::debug!(
+                            error = %e,
+                            "AudioSources1.AutoSwitchPolicy unavailable; using default policy"
+                        );
+                        AmpAutoSwitchPolicy::default()
+                    }
+                },
+                Err(e) => {
+                    tracing::debug!(
+                        error = %e,
+                        "AudioSources1 proxy unavailable; using default policy"
+                    );
+                    AmpAutoSwitchPolicy::default()
+                }
+            };
 
             #[expect(
                 clippy::cast_possible_truncation,
@@ -652,7 +695,7 @@ impl LiveAmpSettingsBackend {
             Ok::<AmpSettingsSnapshot, String>(AmpSettingsSnapshot {
                 listening_profile: AmpListeningProfile::parse(&profile_str)?,
                 volume_cap_db,
-                auto_switch_policy: AmpAutoSwitchPolicy::parse(&policy_str)?,
+                auto_switch_policy,
                 pm_profile: AmpPowerModeProfile::parse_allowed(&pm_str)?,
                 limiter_threshold_dbfs: limiter_threshold_dbfs
                     .clamp(MIN_LIMITER_THRESHOLD_DBFS, MAX_LIMITER_THRESHOLD_DBFS),

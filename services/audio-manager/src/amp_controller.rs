@@ -87,13 +87,13 @@ pub enum AmpCommandKind {
     SetListeningProfile(ListeningProfile),
     /// Update the global master volume cap (`-24..=0 dB`).
     SetVolumeCapDb(i8),
-    /// Update `PM_PROFILE` (`Pmp0`, `Pmp2`, `Pmp4`) -> switches profile to `Custom`.
+    /// Update `PM_PROFILE` (`Pmp0`, `Pmp2`, `Pmp4`); requires `ListeningProfile::Custom`.
     SetPowerModeProfile(PowerModeProfile),
-    /// Update limiter threshold (`-24..=-2 dBFS`) -> switches profile to `Custom`.
+    /// Update limiter threshold (`-24..=-2 dBFS`); requires `ListeningProfile::Custom`.
     SetLimiterThreshold(i16),
-    /// Update limiter attack/release slew -> switches profile to `Custom`.
+    /// Update limiter attack/release slew; requires `ListeningProfile::Custom`.
     SetLimiterSlew(LimiterSlew, LimiterSlew),
-    /// Update soft-clipping (`0x0A` bit 7) -> switches profile to `Custom`.
+    /// Update soft-clipping (`0x0A` bit 7); requires `ListeningProfile::Custom`.
     SetSoftClip(bool),
     /// Reset profile and all amp tuning settings to factory defaults (`Everyday`, `0 dB` cap).
     ResetAmpDefaults,
@@ -505,7 +505,7 @@ impl AmpController {
                     .tuning
                     .with_limiter_threshold_dbfs(dbfs)
                     .map_err(crate::error::AmpError::internal)?;
-                self.apply_tuning_registers(&new_tuning, None).await?;
+                self.apply_limiter_threshold_write(new_tuning).await?;
                 info!(limiter_threshold_dbfs = dbfs, "SetLimiterThreshold applied");
             }
             AmpCommandKind::SetLimiterSlew(attack, release) => {
@@ -855,20 +855,52 @@ impl AmpController {
             if rb.is_ok() {
                 safe_to_unmute = true;
             } else {
+                let _ = self.gpio.set_hardware_mute(true);
+                self.hardware_muted = true;
                 self.regs_initialized = false;
                 self.ctrl = CtrlState::Faulted;
             }
         }
-        if was_unmuted && safe_to_unmute {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            if let Err(unmute_err) = self.backend.set_serial_mute(false).await {
-                warn!(error = %unmute_err, "Post-tuning unmute failed; amp stays muted");
-                self.ctrl = CtrlState::Muted;
-                return res.and(Err(unmute_err));
-            }
-            self.hardware_muted = false;
+        self.finish_muted_switch(was_unmuted, safe_to_unmute, res)
+            .await
+    }
+
+    /// Writes `0x47..0x4B` limiter thresholds inside the muted switch window
+    /// without rewriting unrelated tuning registers (`0x1D`, `0x35`, `0x0A`),
+    /// rolling back to the previous threshold on failure.
+    async fn apply_limiter_threshold_write(&mut self, new_tuning: AmpTuning) -> AmpResult<()> {
+        let prev_dbfs = self.state.tuning.limiter_threshold_dbfs;
+        let was_unmuted = !self.hardware_muted;
+        if was_unmuted {
+            self.backend.set_serial_mute(true).await?;
+            self.hardware_muted = true;
         }
-        res
+        let res = self
+            .device
+            .write_limiter_thresholds_async(new_tuning.limiter_threshold_dbfs)
+            .await
+            .map_err(crate::error::AmpError::from);
+        if res.is_ok() {
+            self.commit_tuning(new_tuning).await;
+        }
+        let mut safe_to_unmute = res.is_ok();
+        if res.is_err() {
+            if self
+                .device
+                .write_limiter_thresholds_async(prev_dbfs)
+                .await
+                .is_ok()
+            {
+                safe_to_unmute = true;
+            } else {
+                let _ = self.gpio.set_hardware_mute(true);
+                self.hardware_muted = true;
+                self.regs_initialized = false;
+                self.ctrl = CtrlState::Faulted;
+            }
+        }
+        self.finish_muted_switch(was_unmuted, safe_to_unmute, res)
+            .await
     }
 
     /// Executes a single-register tuning write inside the muted switch
@@ -895,11 +927,28 @@ impl AmpController {
         if res.is_ok() {
             self.commit_tuning(new_tuning).await;
         }
-        if was_unmuted {
+        self.finish_muted_switch(was_unmuted, true, res).await
+    }
+
+    /// Completes a muted tuning switch window: waits 100 ms and clears serial
+    /// mute when safe. If unmuting fails, asserts GPIO `/MUTE` and transitions
+    /// to `CtrlState::Faulted` so the safety tick recovers active playback.
+    async fn finish_muted_switch(
+        &mut self,
+        was_unmuted: bool,
+        safe_to_unmute: bool,
+        res: AmpResult<()>,
+    ) -> AmpResult<()> {
+        if was_unmuted && safe_to_unmute {
             tokio::time::sleep(Duration::from_millis(100)).await;
             if let Err(unmute_err) = self.backend.set_serial_mute(false).await {
-                warn!(error = %unmute_err, "Post-tuning unmute failed; amp stays muted");
-                self.ctrl = CtrlState::Muted;
+                warn!(
+                    error = %unmute_err,
+                    "Post-tuning unmute failed; asserting GPIO mute and entering fault recovery"
+                );
+                let _ = self.gpio.set_hardware_mute(true);
+                self.hardware_muted = true;
+                self.ctrl = CtrlState::Faulted;
                 return res.and(Err(unmute_err));
             }
             self.hardware_muted = false;
@@ -909,6 +958,10 @@ impl AmpController {
 
     /// Ramps hardware level down in `1 dB` steps over ~150 ms to avoid pops
     /// when `Master Volume Cap` is lowered below the live level.
+    ///
+    /// On a mid-ramp write failure, never jumps abruptly back up to `from_raw`;
+    /// instead asserts GPIO `/MUTE` and enters `CtrlState::Faulted` so the
+    /// safety tick recovers cleanly without an upward volume pop.
     async fn ramp_hw_level_down(&mut self, from_raw: u16, to_raw: u16) -> AmpResult<()> {
         let steps = from_raw.saturating_sub(to_raw);
         if steps == 0 {
@@ -917,10 +970,15 @@ impl AmpController {
         let step_ms = (150_u64 / u64::from(steps)).clamp(5, 30);
         for raw in (to_raw..from_raw).rev() {
             if let Err(e) = self.backend.write_level(raw).await {
-                if self.backend.write_level(from_raw).await.is_err() {
-                    self.regs_initialized = false;
-                    self.ctrl = CtrlState::Faulted;
-                }
+                warn!(
+                    error = %e,
+                    raw,
+                    "Volume-cap ramp step failed; asserting GPIO mute and entering fault recovery"
+                );
+                let _ = self.gpio.set_hardware_mute(true);
+                self.hardware_muted = true;
+                self.regs_initialized = false;
+                self.ctrl = CtrlState::Faulted;
                 return Err(e);
             }
             if raw > to_raw {

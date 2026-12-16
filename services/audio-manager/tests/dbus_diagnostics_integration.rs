@@ -137,13 +137,20 @@ async fn controller_diag_channel_serializes_diagnostics_and_clear_faults() {
         .expect("should degrade safely");
     assert_eq!(loaded.level_raw, 100);
     assert!(!loaded.muted);
-    assert_eq!(
-        loaded.tuning,
-        audio_manager::AmpTuning {
-            volume_cap_db: audio_manager::AmpTuning::MIN_VOLUME_CAP_DB,
-            ..audio_manager::AmpTuning::default()
-        }
-    );
+    assert_eq!(loaded.tuning, audio_manager::AmpTuning::default());
+
+    // Mismatched preset fields also degrade cleanly to AmpTuning::default()
+    // without poisoning volume_cap_db to -24 dB on disk.
+    let mismatch_path = dir.path().join("mismatch-amp-state.json");
+    std::fs::write(
+        &mismatch_path,
+        r#"{"level_raw":100,"muted":false,"tuning":{"profile":"reference"}}"#,
+    )
+    .expect("write mismatched state");
+    let loaded_mismatch = StateFile::new(&mismatch_path)
+        .load()
+        .expect("should degrade mismatched preset safely");
+    assert_eq!(loaded_mismatch.tuning, audio_manager::AmpTuning::default());
 
     shutdown_tx.send(()).await.expect("shutdown");
     task.await.expect("controller task");

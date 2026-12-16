@@ -2642,8 +2642,9 @@ where
         Ok(())
     }
 
-    /// RMW of `PM_CTRL` (0x00): `Dynamic` clears `manualPM`/`PM_man`
-    /// (profile-driven mode); `Pm1`-`Pm3` set `manualPM=1` and the field.
+    /// RMW of `PM_CTRL` (0x00): `Dynamic` clears `manualPM` (bit 6, mask `0x40`)
+    /// while preserving `PM_man` and reserved bits; `Pm1`-`Pm3` set `manualPM=1`
+    /// and the `PM_man` field (mask `0x70`).
     ///
     /// # Errors
     /// Returns [`AmpError`] if communication fails.
