@@ -15,12 +15,19 @@ type PercentToRaw = [u16; 101];
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AmpTuning {
+    /// Active listening profile (`Reference`, `Everyday`, `HighOutput`, `LateNight`, `Custom`).
     pub profile: ListeningProfile,
+    /// Global master volume cap in dB (`-24..=0`, never positive gain).
     pub volume_cap_db: i8,
+    /// MA12070P power mode profile (`Pmp0`, `Pmp2`, `Pmp4`).
     pub pm_profile: PowerModeProfile,
+    /// MA12070P VLP limiter threshold in dBFS (`-24..=-2`).
     pub limiter_threshold_dbfs: i16,
+    /// Limiter attack slew rate (`Slow`, `Normal`, `Fast`).
     pub limiter_attack: LimiterSlew,
+    /// Limiter release slew rate (`Slow`, `Normal`, `Fast`).
     pub limiter_release: LimiterSlew,
+    /// MA12070P soft-clipping (`0x0A` bit 7 `lf_clamp_en`).
     pub soft_clip: bool,
 }
 

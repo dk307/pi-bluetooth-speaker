@@ -348,12 +348,16 @@ pub struct AppShell {
     amp_snapshot: Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
     amp_settings_backend: Arc<dyn crate::amp_settings::AmpSettingsBackend>,
     amp_worker_tx: Rc<RefCell<Option<tokio::sync::mpsc::UnboundedSender<AmpWorkerRequest>>>>,
+    amp_req_seq: Arc<std::sync::atomic::AtomicU64>,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum AmpWorkerRequest {
-    Fetch,
+    Fetch {
+        seq: u64,
+    },
     Apply {
+        seq: u64,
         cmd: crate::amp_settings::AmpSettingCommand,
         prev: crate::amp_settings::AmpSettingsSnapshot,
     },
@@ -481,6 +485,7 @@ impl AppShell {
             )),
             amp_settings_backend: Arc::new(crate::amp_settings::LiveAmpSettingsBackend::new()),
             amp_worker_tx: Rc::new(RefCell::new(None)),
+            amp_req_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
 
         // One-shot seed, not runtime config: the blur pipeline crops at
@@ -2754,6 +2759,7 @@ impl AppShell {
         let amp_snap_ref = Arc::clone(&self.amp_snapshot);
         let amp_backend_ref = Arc::clone(&self.amp_settings_backend);
         let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
+        let amp_seq_ref = Arc::clone(&self.amp_req_seq);
         self.window.on_setting_step(move |id, dir| {
             if let Some(amp_id) = crate::amp_settings::AmpSettingId::from_key(id.as_str()) {
                 let pending = {
@@ -2770,12 +2776,14 @@ impl AppShell {
                     cmd.map(|c| (c, prev))
                 };
                 if let Some((cmd, prev)) = pending {
+                    let seq = amp_seq_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     Self::send_amp_worker_request(
                         &amp_worker_ref,
                         &amp_backend_ref,
                         &amp_snap_ref,
+                        &amp_seq_ref,
                         &win,
-                        AmpWorkerRequest::Apply { cmd, prev },
+                        AmpWorkerRequest::Apply { seq, cmd, prev },
                     );
                 }
                 return;
@@ -2831,25 +2839,36 @@ impl AppShell {
         worker_tx: &Rc<RefCell<Option<tokio::sync::mpsc::UnboundedSender<AmpWorkerRequest>>>>,
         backend: &Arc<dyn crate::amp_settings::AmpSettingsBackend>,
         snap_ref: &Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
+        seq_ref: &Arc<std::sync::atomic::AtomicU64>,
         win: &slint::Weak<MainWindow>,
         req: AmpWorkerRequest,
     ) {
         let mut slot = worker_tx.borrow_mut();
+        let spawn_new =
+            |slot: &mut Option<tokio::sync::mpsc::UnboundedSender<AmpWorkerRequest>>| {
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AmpWorkerRequest>();
+                Self::spawn_amp_fut(Self::run_amp_worker_loop(
+                    rx,
+                    Arc::clone(backend),
+                    Arc::clone(snap_ref),
+                    Arc::clone(seq_ref),
+                    win.clone(),
+                ));
+                *slot = Some(tx);
+            };
         if slot
             .as_ref()
             .is_none_or(tokio::sync::mpsc::UnboundedSender::is_closed)
         {
-            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AmpWorkerRequest>();
-            Self::spawn_amp_fut(Self::run_amp_worker_loop(
-                rx,
-                Arc::clone(backend),
-                Arc::clone(snap_ref),
-                win.clone(),
-            ));
-            *slot = Some(tx);
+            spawn_new(&mut slot);
         }
-        if let Some(tx) = slot.as_ref() {
-            let _ = tx.send(req);
+        if let Some(tx) = slot.as_ref()
+            && let Err(tokio::sync::mpsc::error::SendError(unsent)) = tx.send(req)
+        {
+            spawn_new(&mut slot);
+            if let Some(retry_tx) = slot.as_ref() {
+                let _ = retry_tx.send(unsent);
+            }
         }
     }
 
@@ -2875,26 +2894,30 @@ impl AppShell {
         mut rx: tokio::sync::mpsc::UnboundedReceiver<AmpWorkerRequest>,
         backend: Arc<dyn crate::amp_settings::AmpSettingsBackend>,
         snap_ref: Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
+        seq_ref: Arc<std::sync::atomic::AtomicU64>,
         win: slint::Weak<MainWindow>,
     ) {
         while let Some(item) = rx.recv().await {
-            let reconcile_fallback = match item {
-                AmpWorkerRequest::Fetch => Some(None),
-                AmpWorkerRequest::Apply { cmd, prev } => {
+            let (req_seq, reconcile_fallback) = match item {
+                AmpWorkerRequest::Fetch { seq } => (seq, Some(None)),
+                AmpWorkerRequest::Apply { seq, cmd, prev } => {
                     if let Err(e) = backend.apply_command(cmd).await {
                         tracing::warn!(
                             error = %e,
                             ?cmd,
                             "Failed to apply amplifier setting over D-Bus; reconciling"
                         );
-                        Some(Some(prev))
+                        (seq, Some(Some(prev)))
                     } else {
-                        None
+                        (seq, None)
                     }
                 }
             };
             if let Some(fallback) = reconcile_fallback {
-                Self::reconcile_amp_snapshot(&backend, &snap_ref, &win, fallback).await;
+                Self::reconcile_amp_snapshot(
+                    &backend, &snap_ref, &seq_ref, &win, req_seq, fallback,
+                )
+                .await;
             }
         }
     }
@@ -2902,7 +2925,9 @@ impl AppShell {
     async fn reconcile_amp_snapshot(
         backend: &Arc<dyn crate::amp_settings::AmpSettingsBackend>,
         snap_ref: &Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,
+        seq_ref: &Arc<std::sync::atomic::AtomicU64>,
         win: &slint::Weak<MainWindow>,
+        req_seq: u64,
         fallback: Option<crate::amp_settings::AmpSettingsSnapshot>,
     ) {
         let target = match backend.fetch_snapshot().await {
@@ -2914,8 +2939,13 @@ impl AppShell {
         };
         if let Some(resolved) = target {
             let snap_clone = Arc::clone(snap_ref);
+            let seq_clone = Arc::clone(seq_ref);
             let win_clone = win.clone();
             let _ = slint::invoke_from_event_loop(move || {
+                // Ignore stale read-backs if a newer UI edit was queued after `req_seq`.
+                if seq_clone.load(std::sync::atomic::Ordering::SeqCst) != req_seq {
+                    return;
+                }
                 *snap_clone
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = resolved;
@@ -2931,13 +2961,16 @@ impl AppShell {
         let amp_snap_ref = Arc::clone(&self.amp_snapshot);
         let amp_backend_ref = Arc::clone(&self.amp_settings_backend);
         let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
+        let amp_seq_ref = Arc::clone(&self.amp_req_seq);
         self.window.on_amplifier_clicked(move || {
+            let seq = amp_seq_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             Self::send_amp_worker_request(
                 &amp_worker_ref,
                 &amp_backend_ref,
                 &amp_snap_ref,
+                &amp_seq_ref,
                 &win,
-                AmpWorkerRequest::Fetch,
+                AmpWorkerRequest::Fetch { seq },
             );
         });
 
@@ -2945,6 +2978,7 @@ impl AppShell {
         let amp_snap_ref = Arc::clone(&self.amp_snapshot);
         let amp_backend_ref = Arc::clone(&self.amp_settings_backend);
         let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
+        let amp_seq_ref = Arc::clone(&self.amp_req_seq);
         self.window.on_reset_amp_settings(move || {
             let (cmd, prev) = {
                 let mut snap = amp_snap_ref
@@ -2957,12 +2991,14 @@ impl AppShell {
                 }
                 (cmd, prev)
             };
+            let seq = amp_seq_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             Self::send_amp_worker_request(
                 &amp_worker_ref,
                 &amp_backend_ref,
                 &amp_snap_ref,
+                &amp_seq_ref,
                 &win_reset,
-                AmpWorkerRequest::Apply { cmd, prev },
+                AmpWorkerRequest::Apply { seq, cmd, prev },
             );
         });
     }
@@ -2980,6 +3016,7 @@ impl AppShell {
         let amp_snap_ref = Arc::clone(&self.amp_snapshot);
         let amp_backend_ref = Arc::clone(&self.amp_settings_backend);
         let amp_worker_ref = Rc::clone(&self.amp_worker_tx);
+        let amp_seq_ref = Arc::clone(&self.amp_req_seq);
         self.window.on_setting_toggle(move |id, right_selected| {
             if let Some(amp_id) = crate::amp_settings::AmpSettingId::from_key(id.as_str()) {
                 let pending = {
@@ -2997,12 +3034,14 @@ impl AppShell {
                     cmd.map(|c| (c, prev))
                 };
                 if let Some((cmd, prev)) = pending {
+                    let seq = amp_seq_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     Self::send_amp_worker_request(
                         &amp_worker_ref,
                         &amp_backend_ref,
                         &amp_snap_ref,
+                        &amp_seq_ref,
                         &win,
-                        AmpWorkerRequest::Apply { cmd, prev },
+                        AmpWorkerRequest::Apply { seq, cmd, prev },
                     );
                 }
                 return;

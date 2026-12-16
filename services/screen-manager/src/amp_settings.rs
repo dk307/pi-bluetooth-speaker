@@ -203,13 +203,21 @@ impl AmpSettingsSnapshot {
 /// Identifiers for every Amplifier Settings row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmpSettingId {
+    /// Listening profile preset selector (`Reference`, `Everyday`, `High-Output`, `Late-Night`, `Custom`).
     ListeningProfile,
+    /// Global master volume cap stepper (`-24..=0 dB`).
     VolumeCapDb,
+    /// Global source auto-switch policy (`Last Played`, `Keep Current`, `By Priority`).
     AutoSwitchPolicy,
+    /// MA12070P power mode profile (`Low Idle (PMP0)`, `High Perf (PMP2)`, `High Eff. (PMP4)`).
     PowerModeProfile,
+    /// MA12070P VLP limiter threshold stepper (`-24..=-2 dBFS`).
     LimiterThresholdDbfs,
+    /// Limiter attack slew rate (`Slow`, `Normal`, `Fast`).
     LimiterAttack,
+    /// Limiter release slew rate (`Slow`, `Normal`, `Fast`).
     LimiterRelease,
+    /// MA12070P soft-clipping two-option toggle (`Off` / `On`).
     SoftClip,
 }
 
@@ -249,8 +257,11 @@ impl AmpSettingId {
 /// Control kind matching Slint's `SettingControlKind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmpControlKind {
+    /// Numeric stepper (`-` / `+` buttons).
     Stepper,
+    /// Two-option segmented toggle (`Off` / `On`).
     TwoOption,
+    /// Multi-option selector (`<` / `>` chevrons).
     Selector,
 }
 
@@ -261,16 +272,27 @@ pub enum AmpControlKind {
     reason = "mirrors Slint SettingRowItem fields"
 )]
 pub struct AmpSettingRow {
+    /// Row identifier.
     pub id: AmpSettingId,
+    /// Human-readable row label.
     pub label: &'static str,
+    /// Legacy sub-page flag (always `false` in single-page layout).
     pub is_advanced: bool,
+    /// `true` when locked by an active built-in preset.
     pub readonly: bool,
+    /// UI control widget kind.
     pub kind: AmpControlKind,
+    /// Formatted current value string (e.g. `"-4 dBFS"`).
     pub value_text: String,
+    /// Whether decrement/previous button is enabled.
     pub can_decrease: bool,
+    /// Whether increment/next button is enabled.
     pub can_increase: bool,
+    /// Left option label for [`AmpControlKind::TwoOption`].
     pub left_label: &'static str,
+    /// Right option label for [`AmpControlKind::TwoOption`].
     pub right_label: &'static str,
+    /// Whether the right option is currently selected.
     pub right_selected: bool,
 }
 
@@ -534,8 +556,9 @@ impl LiveAmpSettingsBackend {
     async fn system_connection(&self) -> Result<&Connection, String> {
         self.conn
             .get_or_try_init(|| async {
-                Connection::system()
+                tokio::time::timeout(DBUS_CALL_TIMEOUT, Connection::system())
                     .await
+                    .map_err(|_elapsed| "system D-Bus connect timed out".to_string())?
                     .map_err(|e| format!("system D-Bus connect failed: {e}"))
             })
             .await

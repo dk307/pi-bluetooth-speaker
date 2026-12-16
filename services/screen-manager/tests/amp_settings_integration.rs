@@ -368,26 +368,46 @@ impl MockDbusAmp {
     fn set_volume_cap_db(&self, db: i16) {
         self.state.lock().unwrap().volume_cap_db = i8::try_from(db).unwrap();
     }
-    fn set_power_mode_profile(&self, p: &str) {
+    fn set_power_mode_profile(&self, p: &str) -> Result<(), zbus::fdo::Error> {
         let mut s = self.state.lock().unwrap();
+        if s.listening_profile != AmpListeningProfile::Custom {
+            return Err(zbus::fdo::Error::Failed(
+                "power mode profile is read-only unless listening profile is 'custom'".into(),
+            ));
+        }
         s.pm_profile = AmpPowerModeProfile::parse_allowed(p).unwrap();
-        s.listening_profile = AmpListeningProfile::Custom;
+        Ok(())
     }
-    fn set_limiter_threshold_dbfs(&self, dbfs: i16) {
+    fn set_limiter_threshold_dbfs(&self, dbfs: i16) -> Result<(), zbus::fdo::Error> {
         let mut s = self.state.lock().unwrap();
+        if s.listening_profile != AmpListeningProfile::Custom {
+            return Err(zbus::fdo::Error::Failed(
+                "limiter threshold is read-only unless listening profile is 'custom'".into(),
+            ));
+        }
         s.limiter_threshold_dbfs = dbfs;
-        s.listening_profile = AmpListeningProfile::Custom;
+        Ok(())
     }
-    fn set_limiter_slew(&self, attack: &str, release: &str) {
+    fn set_limiter_slew(&self, attack: &str, release: &str) -> Result<(), zbus::fdo::Error> {
         let mut s = self.state.lock().unwrap();
+        if s.listening_profile != AmpListeningProfile::Custom {
+            return Err(zbus::fdo::Error::Failed(
+                "limiter slew is read-only unless listening profile is 'custom'".into(),
+            ));
+        }
         s.limiter_attack = AmpLimiterSlew::parse(attack).unwrap();
         s.limiter_release = AmpLimiterSlew::parse(release).unwrap();
-        s.listening_profile = AmpListeningProfile::Custom;
+        Ok(())
     }
-    fn set_soft_clip(&self, enabled: bool) {
+    fn set_soft_clip(&self, enabled: bool) -> Result<(), zbus::fdo::Error> {
         let mut s = self.state.lock().unwrap();
+        if s.listening_profile != AmpListeningProfile::Custom {
+            return Err(zbus::fdo::Error::Failed(
+                "soft-clipping is read-only unless listening profile is 'custom'".into(),
+            ));
+        }
         s.soft_clip = enabled;
-        s.listening_profile = AmpListeningProfile::Custom;
+        Ok(())
     }
     fn reset_amp_defaults(&self) {
         let mut s = self.state.lock().unwrap();
@@ -500,8 +520,27 @@ async fn live_backend_fetch_and_apply_over_private_dbus() {
         .await
         .unwrap();
 
-    for cmd in [
+    // Tuning edits while HighOutput preset is active must fail over D-Bus.
+    LiveAmpSettingsBackend::apply_command_on(
+        &client,
         AmpSettingCommand::SetListeningProfile(AmpListeningProfile::HighOutput),
+    )
+    .await
+    .unwrap();
+    LiveAmpSettingsBackend::apply_command_on(
+        &client,
+        AmpSettingCommand::SetPowerModeProfile(AmpPowerModeProfile::Pmp0),
+    )
+    .await
+    .unwrap_err();
+    LiveAmpSettingsBackend::apply_command_on(
+        &client,
+        AmpSettingCommand::SetListeningProfile(AmpListeningProfile::Custom),
+    )
+    .await
+    .unwrap();
+
+    for cmd in [
         AmpSettingCommand::SetVolumeCapDb(-8),
         AmpSettingCommand::SetAutoSwitchPolicy(AmpAutoSwitchPolicy::Priority),
         AmpSettingCommand::SetPowerModeProfile(AmpPowerModeProfile::Pmp0),
