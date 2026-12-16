@@ -793,17 +793,7 @@ impl AmpController {
             .await?;
         self.device.enable_audio_processor_async().await?;
         self.device.enable_limiter_async().await?;
-        self.device
-            .write_power_mode_profile_async(tuning.pm_profile)
-            .await?;
-        self.device
-            .configure_limiter_slew_async(tuning.limiter_attack, tuning.limiter_release)
-            .await?;
-        self.device
-            .write_limiter_thresholds_async(tuning.limiter_threshold_dbfs)
-            .await?;
-        self.device.write_soft_clip_async(tuning.soft_clip).await?;
-        Ok(())
+        Self::write_tuning_regs_raw(&self.device, tuning).await
     }
 
     /// Writes all tuning registers (`0x1D`, `0x35` slew, `0x47..0x4B`, `0x0A`)

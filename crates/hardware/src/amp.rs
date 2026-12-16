@@ -1425,8 +1425,12 @@ pub struct AmpSettings {
 }
 
 impl AmpSettings {
-    /// Decodes a 7-byte register snapshot read from
+    /// Decodes a legacy 7-byte register snapshot read from
     /// `[REG_PM_CTRL, REG_PM_PROFILE, REG_AUDIO_IN_MODE, REG_I2S_FORMAT, REG_AUDIO_PROC, REG_VOL_DB_MASTER, REG_VOL_LSB_MASTER]`.
+    ///
+    /// Note: `REG_SOFT_CLIP` (`0x0C`) and `REG_THR_DB_CH0` (`0x18`, `0 dBFS`)
+    /// are synthesized using MA12070P datasheet reset-default placeholders; prefer
+    /// [`Self::from_raw_registers_extended`] when reading all 9 registers.
     #[must_use]
     pub const fn from_raw_registers(regs: [u8; 7]) -> Self {
         Self::from_raw_registers_extended([

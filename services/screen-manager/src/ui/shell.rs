@@ -2897,9 +2897,13 @@ impl AppShell {
         seq_ref: Arc<std::sync::atomic::AtomicU64>,
         win: slint::Weak<MainWindow>,
     ) {
+        let mut pending_reconcile: Option<Option<crate::amp_settings::AmpSettingsSnapshot>> = None;
         while let Some(item) = rx.recv().await {
-            let (req_seq, reconcile_fallback) = match item {
-                AmpWorkerRequest::Fetch { seq } => (seq, Some(None)),
+            let req_seq = match item {
+                AmpWorkerRequest::Fetch { seq } => {
+                    pending_reconcile = Some(None);
+                    seq
+                }
                 AmpWorkerRequest::Apply { seq, cmd, prev } => {
                     if let Err(e) = backend.apply_command(cmd).await {
                         tracing::warn!(
@@ -2907,13 +2911,14 @@ impl AppShell {
                             ?cmd,
                             "Failed to apply amplifier setting over D-Bus; reconciling"
                         );
-                        (seq, Some(Some(prev)))
-                    } else {
-                        (seq, None)
+                        pending_reconcile = Some(Some(prev));
                     }
+                    seq
                 }
             };
-            if let Some(fallback) = reconcile_fallback {
+            if rx.is_empty()
+                && let Some(fallback) = pending_reconcile.take()
+            {
                 Self::reconcile_amp_snapshot(
                     &backend, &snap_ref, &seq_ref, &win, req_seq, fallback,
                 )

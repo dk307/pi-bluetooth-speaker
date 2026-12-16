@@ -543,7 +543,7 @@ pub trait AmpSettingsBackend: Send + Sync {
 /// Live system D-Bus backend for Amplifier Settings (reuses a cached system connection).
 #[derive(Debug, Default)]
 pub struct LiveAmpSettingsBackend {
-    conn: tokio::sync::OnceCell<Connection>,
+    conn: tokio::sync::Mutex<Option<Connection>>,
 }
 
 impl LiveAmpSettingsBackend {
@@ -553,15 +553,19 @@ impl LiveAmpSettingsBackend {
         Self::default()
     }
 
-    async fn system_connection(&self) -> Result<&Connection, String> {
-        self.conn
-            .get_or_try_init(|| async {
-                tokio::time::timeout(DBUS_CALL_TIMEOUT, Connection::system())
-                    .await
-                    .map_err(|_elapsed| "system D-Bus connect timed out".to_string())?
-                    .map_err(|e| format!("system D-Bus connect failed: {e}"))
-            })
+    async fn system_connection(&self) -> Result<Connection, String> {
+        let mut guard = self.conn.lock().await;
+        if let Some(conn) = guard.as_ref()
+            && !conn.is_closed()
+        {
+            return Ok(conn.clone());
+        }
+        let conn = tokio::time::timeout(DBUS_CALL_TIMEOUT, Connection::system())
             .await
+            .map_err(|_elapsed| "system D-Bus connect timed out".to_string())?
+            .map_err(|e| format!("system D-Bus connect failed: {e}"))?;
+        *guard = Some(conn.clone());
+        Ok(conn)
     }
     async fn amp_proxy(conn: &Connection) -> Result<Proxy<'_>, String> {
         Proxy::new(
@@ -722,7 +726,7 @@ impl AmpSettingsBackend for LiveAmpSettingsBackend {
     > {
         Box::pin(async move {
             let conn = self.system_connection().await?;
-            Self::fetch_snapshot_on(conn).await
+            Self::fetch_snapshot_on(&conn).await
         })
     }
 
@@ -732,7 +736,7 @@ impl AmpSettingsBackend for LiveAmpSettingsBackend {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async move {
             let conn = self.system_connection().await?;
-            Self::apply_command_on(conn, cmd).await
+            Self::apply_command_on(&conn, cmd).await
         })
     }
 }

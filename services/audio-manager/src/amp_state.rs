@@ -112,12 +112,16 @@ impl AmpTuning {
     }
 
     /// Maximum hardware raw volume (`120..=144`) permitted by `volume_cap_db`.
+    ///
+    /// # Panics
+    /// Never panics: `volume_cap_db` is clamped to `-24..=0`, guaranteeing `120..=144`.
     #[must_use]
     pub fn max_raw_for_cap(&self) -> u16 {
         let clamped_db = self
             .volume_cap_db
             .clamp(Self::MIN_VOLUME_CAP_DB, Self::MAX_VOLUME_CAP_DB);
-        u16::try_from(144_i16 + i16::from(clamped_db)).unwrap_or(144)
+        u16::try_from(144_i16 + i16::from(clamped_db))
+            .expect("volume_cap_db bounds guarantee raw 120..=144")
     }
 
     /// Returns `true` when all hardware-register-backed tuning fields match
