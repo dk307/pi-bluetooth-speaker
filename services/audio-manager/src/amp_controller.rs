@@ -872,9 +872,7 @@ impl AmpController {
         if was_unmuted && safe_to_unmute {
             tokio::time::sleep(Duration::from_millis(100)).await;
             if let Err(unmute_err) = self.backend.set_serial_mute(false).await {
-                if res.is_ok() {
-                    self.ctrl = CtrlState::Muted;
-                }
+                self.ctrl = CtrlState::Muted;
                 return res.and(Err(unmute_err));
             }
             self.hardware_muted = false;
@@ -883,9 +881,8 @@ impl AmpController {
     }
 
     /// Executes a single-register tuning write inside the muted switch
-    /// sequence, committing `new_tuning` on write success and keeping the amp
-    /// muted (`CtrlState::Faulted`) on write failure or `CtrlState::Muted` on
-    /// final unmute failure.
+    /// sequence, committing `new_tuning` on write success and rolling back the
+    /// mute window if the single-register RMW fails (leaving silicon unchanged).
     async fn apply_single_tuning_write<F>(&mut self, new_tuning: AmpTuning, op: F) -> AmpResult<()>
     where
         F: FnOnce(
@@ -904,21 +901,18 @@ impl AmpController {
             self.hardware_muted = true;
         }
         let res = op(&self.device).await.map_err(crate::error::AmpError::from);
-        if res.is_err() {
-            self.regs_initialized = false;
-            self.ctrl = CtrlState::Faulted;
-            return res;
+        if res.is_ok() {
+            self.commit_tuning(new_tuning).await;
         }
-        self.commit_tuning(new_tuning).await;
         if was_unmuted {
             tokio::time::sleep(Duration::from_millis(100)).await;
             if let Err(unmute_err) = self.backend.set_serial_mute(false).await {
                 self.ctrl = CtrlState::Muted;
-                return Err(unmute_err);
+                return res.and(Err(unmute_err));
             }
             self.hardware_muted = false;
         }
-        Ok(())
+        res
     }
 
     /// Ramps hardware level down in `1 dB` steps over ~150 ms to avoid pops

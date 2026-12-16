@@ -291,22 +291,7 @@ impl AudioManagerInterface {
         db: i16,
         #[zbus(signal_emitter)] signal_emitter: SignalEmitter<'_>,
     ) -> Result<(), ZBusError> {
-        let db_i8 = i8::try_from(db).map_err(|_| {
-            ZBusError::Failed(format!(
-                "volume_cap_db {} out of range {}..={}",
-                db,
-                AmpTuning::MIN_VOLUME_CAP_DB,
-                AmpTuning::MAX_VOLUME_CAP_DB
-            ))
-        })?;
-        if !(AmpTuning::MIN_VOLUME_CAP_DB..=AmpTuning::MAX_VOLUME_CAP_DB).contains(&db_i8) {
-            return Err(ZBusError::Failed(format!(
-                "volume_cap_db {} out of range {}..={}",
-                db,
-                AmpTuning::MIN_VOLUME_CAP_DB,
-                AmpTuning::MAX_VOLUME_CAP_DB
-            )));
-        }
+        let db_i8 = AmpTuning::parse_volume_cap_db(db).map_err(ZBusError::Failed)?;
         self.dispatch_tuning_and_emit(AmpCommandKind::SetVolumeCapDb(db_i8), &signal_emitter)
             .await
     }
@@ -440,23 +425,41 @@ impl AudioManagerInterface {
     ) -> Result<(), ZBusError> {
         let before = self.state.lock().await.tuning;
         let res = self.dispatch(cmd).await;
-        if res.is_ok() || self.state.lock().await.tuning != before {
-            self.emit_all_tuning_changed(signal_emitter).await?;
+        let after = self.state.lock().await.tuning;
+        if after != before {
+            self.emit_changed_tuning(&before, &after, signal_emitter)
+                .await?;
         }
         res
     }
 
-    async fn emit_all_tuning_changed(
+    async fn emit_changed_tuning(
         &self,
+        before: &AmpTuning,
+        after: &AmpTuning,
         signal_emitter: &SignalEmitter<'_>,
     ) -> Result<(), ZBusError> {
-        self.listening_profile_changed(signal_emitter).await?;
-        self.volume_cap_db_changed(signal_emitter).await?;
-        self.power_mode_profile_changed(signal_emitter).await?;
-        self.limiter_threshold_dbfs_changed(signal_emitter).await?;
-        self.limiter_attack_changed(signal_emitter).await?;
-        self.limiter_release_changed(signal_emitter).await?;
-        self.soft_clip_changed(signal_emitter).await?;
+        if before.profile != after.profile {
+            self.listening_profile_changed(signal_emitter).await?;
+        }
+        if before.volume_cap_db != after.volume_cap_db {
+            self.volume_cap_db_changed(signal_emitter).await?;
+        }
+        if before.pm_profile != after.pm_profile {
+            self.power_mode_profile_changed(signal_emitter).await?;
+        }
+        if before.limiter_threshold_dbfs != after.limiter_threshold_dbfs {
+            self.limiter_threshold_dbfs_changed(signal_emitter).await?;
+        }
+        if before.limiter_attack != after.limiter_attack {
+            self.limiter_attack_changed(signal_emitter).await?;
+        }
+        if before.limiter_release != after.limiter_release {
+            self.limiter_release_changed(signal_emitter).await?;
+        }
+        if before.soft_clip != after.soft_clip {
+            self.soft_clip_changed(signal_emitter).await?;
+        }
         Ok(())
     }
 }

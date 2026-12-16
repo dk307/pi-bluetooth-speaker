@@ -84,9 +84,12 @@ impl StateFile {
             tracing::warn!(
                 error = %e,
                 path = %self.path.display(),
-                "Invalid persisted amp tuning; reverting tuning to safe defaults"
+                "Invalid persisted amp tuning; reverting tuning to fail-closed defaults"
             );
-            state.tuning = crate::amp_state::AmpTuning::default();
+            state.tuning = crate::amp_state::AmpTuning {
+                volume_cap_db: crate::amp_state::AmpTuning::MIN_VOLUME_CAP_DB,
+                ..crate::amp_state::AmpTuning::default()
+            };
         }
         debug!(path = %self.path.display(), ?state, "Loaded amp state");
         Ok(state)

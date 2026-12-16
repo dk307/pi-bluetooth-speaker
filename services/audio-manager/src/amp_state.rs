@@ -149,6 +149,19 @@ impl AmpTuning {
         }
     }
 
+    /// Validates and converts an `i16` D-Bus volume cap into `i8` (`-24..=0`).
+    ///
+    /// # Errors
+    /// Returns a descriptive error if `db` is outside `-24..=0`.
+    pub fn parse_volume_cap_db(db: i16) -> Result<i8, String> {
+        let min = i16::from(Self::MIN_VOLUME_CAP_DB);
+        let max = i16::from(Self::MAX_VOLUME_CAP_DB);
+        if !(min..=max).contains(&db) {
+            return Err(format!("volume_cap_db {db} out of range {min}..={max}"));
+        }
+        Ok(i8::try_from(db).expect("range-checked above: fits in i8"))
+    }
+
     /// Updates global `volume_cap_db` (`-24..=0`) without changing `profile`.
     ///
     /// # Errors

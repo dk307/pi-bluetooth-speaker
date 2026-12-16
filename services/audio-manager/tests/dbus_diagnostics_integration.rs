@@ -137,7 +137,13 @@ async fn controller_diag_channel_serializes_diagnostics_and_clear_faults() {
         .expect("should degrade safely");
     assert_eq!(loaded.level_raw, 100);
     assert!(!loaded.muted);
-    assert_eq!(loaded.tuning, audio_manager::AmpTuning::default());
+    assert_eq!(
+        loaded.tuning,
+        audio_manager::AmpTuning {
+            volume_cap_db: audio_manager::AmpTuning::MIN_VOLUME_CAP_DB,
+            ..audio_manager::AmpTuning::default()
+        }
+    );
 
     shutdown_tx.send(()).await.expect("shutdown");
     task.await.expect("controller task");
