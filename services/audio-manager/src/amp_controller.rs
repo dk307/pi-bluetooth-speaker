@@ -756,11 +756,11 @@ impl AmpController {
         self.mute_hardware().await?;
         self.reinit_registers().await?;
         // Registers proven again; restore the user's (thermally effective)
-        // volume; keep muted until the next StreamStarting.
-        self.regs_initialized = true;
+        // volume before marking initialized; keep muted until StreamStarting.
         self.device
             .write_master_volume_async(self.effective_raw())
             .await?;
+        self.regs_initialized = true;
         self.device.clear_latched_errors_async().await?;
         warn!("Fault recovery complete; amp re-initialized, muted awaiting stream");
         Ok(())
@@ -933,6 +933,7 @@ impl AmpController {
             if let Err(e) = self.backend.write_level(raw).await {
                 if self.backend.write_level(from_raw).await.is_err() {
                     self.regs_initialized = false;
+                    self.ctrl = CtrlState::Faulted;
                 }
                 return Err(e);
             }

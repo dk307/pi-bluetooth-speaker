@@ -281,10 +281,8 @@ impl AudioManagerInterface {
         #[zbus(signal_emitter)] signal_emitter: SignalEmitter<'_>,
     ) -> Result<(), ZBusError> {
         let parsed = ListeningProfile::parse(profile).map_err(ZBusError::Failed)?;
-        self.dispatch(AmpCommandKind::SetListeningProfile(parsed))
-            .await?;
-        self.emit_all_tuning_changed(&signal_emitter).await?;
-        Ok(())
+        self.dispatch_tuning_and_emit(AmpCommandKind::SetListeningProfile(parsed), &signal_emitter)
+            .await
     }
 
     /// Set the global master volume cap (`-24..=0 dB`).
@@ -309,9 +307,8 @@ impl AudioManagerInterface {
                 AmpTuning::MAX_VOLUME_CAP_DB
             )));
         }
-        self.dispatch(AmpCommandKind::SetVolumeCapDb(db_i8)).await?;
-        self.volume_cap_db_changed(&signal_emitter).await?;
-        Ok(())
+        self.dispatch_tuning_and_emit(AmpCommandKind::SetVolumeCapDb(db_i8), &signal_emitter)
+            .await
     }
 
     /// Set the MA12070P power mode profile (`pmp0`, `pmp2`, `pmp4`); switches profile to `custom`.
@@ -321,11 +318,8 @@ impl AudioManagerInterface {
         #[zbus(signal_emitter)] signal_emitter: SignalEmitter<'_>,
     ) -> Result<(), ZBusError> {
         let parsed = AmpTuning::parse_pm_profile(profile).map_err(ZBusError::Failed)?;
-        self.dispatch(AmpCommandKind::SetPowerModeProfile(parsed))
-            .await?;
-        self.power_mode_profile_changed(&signal_emitter).await?;
-        self.listening_profile_changed(&signal_emitter).await?;
-        Ok(())
+        self.dispatch_tuning_and_emit(AmpCommandKind::SetPowerModeProfile(parsed), &signal_emitter)
+            .await
     }
 
     /// Set the MA12070P limiter threshold (`-24..=-2 dBFS`); switches profile to `custom`.
@@ -344,11 +338,8 @@ impl AudioManagerInterface {
                 AmpTuning::MAX_LIMITER_THRESHOLD_DBFS
             )));
         }
-        self.dispatch(AmpCommandKind::SetLimiterThreshold(dbfs))
-            .await?;
-        self.limiter_threshold_dbfs_changed(&signal_emitter).await?;
-        self.listening_profile_changed(&signal_emitter).await?;
-        Ok(())
+        self.dispatch_tuning_and_emit(AmpCommandKind::SetLimiterThreshold(dbfs), &signal_emitter)
+            .await
     }
 
     /// Set limiter attack and release slew rates (`slow`, `normal`, `fast`); switches profile to `custom`.
@@ -360,15 +351,11 @@ impl AudioManagerInterface {
     ) -> Result<(), ZBusError> {
         let parsed_attack = LimiterSlew::parse(attack).map_err(ZBusError::Failed)?;
         let parsed_release = LimiterSlew::parse(release).map_err(ZBusError::Failed)?;
-        self.dispatch(AmpCommandKind::SetLimiterSlew(
-            parsed_attack,
-            parsed_release,
-        ))
-        .await?;
-        self.limiter_attack_changed(&signal_emitter).await?;
-        self.limiter_release_changed(&signal_emitter).await?;
-        self.listening_profile_changed(&signal_emitter).await?;
-        Ok(())
+        self.dispatch_tuning_and_emit(
+            AmpCommandKind::SetLimiterSlew(parsed_attack, parsed_release),
+            &signal_emitter,
+        )
+        .await
     }
 
     /// Enable or disable MA12070P soft-clipping (`0x0A` bit 7); switches profile to `custom`.
@@ -377,10 +364,8 @@ impl AudioManagerInterface {
         enabled: bool,
         #[zbus(signal_emitter)] signal_emitter: SignalEmitter<'_>,
     ) -> Result<(), ZBusError> {
-        self.dispatch(AmpCommandKind::SetSoftClip(enabled)).await?;
-        self.soft_clip_changed(&signal_emitter).await?;
-        self.listening_profile_changed(&signal_emitter).await?;
-        Ok(())
+        self.dispatch_tuning_and_emit(AmpCommandKind::SetSoftClip(enabled), &signal_emitter)
+            .await
     }
 
     /// Reset listening profile, tuning, and global volume cap to factory defaults (`everyday`, `0 dB`).
@@ -388,9 +373,8 @@ impl AudioManagerInterface {
         &self,
         #[zbus(signal_emitter)] signal_emitter: SignalEmitter<'_>,
     ) -> Result<(), ZBusError> {
-        self.dispatch(AmpCommandKind::ResetAmpDefaults).await?;
-        self.emit_all_tuning_changed(&signal_emitter).await?;
-        Ok(())
+        self.dispatch_tuning_and_emit(AmpCommandKind::ResetAmpDefaults, &signal_emitter)
+            .await
     }
 
     /// Active listening profile (`reference`, `everyday`, `high-output`, `late-night`, `custom`).
@@ -449,6 +433,19 @@ impl AudioManagerInterface {
 }
 
 impl AudioManagerInterface {
+    async fn dispatch_tuning_and_emit(
+        &self,
+        cmd: AmpCommandKind,
+        signal_emitter: &SignalEmitter<'_>,
+    ) -> Result<(), ZBusError> {
+        let before = self.state.lock().await.tuning;
+        let res = self.dispatch(cmd).await;
+        if res.is_ok() || self.state.lock().await.tuning != before {
+            self.emit_all_tuning_changed(signal_emitter).await?;
+        }
+        res
+    }
+
     async fn emit_all_tuning_changed(
         &self,
         signal_emitter: &SignalEmitter<'_>,
