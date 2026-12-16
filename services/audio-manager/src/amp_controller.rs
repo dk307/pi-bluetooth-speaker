@@ -862,6 +862,7 @@ impl AmpController {
         if was_unmuted && safe_to_unmute {
             tokio::time::sleep(Duration::from_millis(100)).await;
             if let Err(unmute_err) = self.backend.set_serial_mute(false).await {
+                warn!(error = %unmute_err, "Post-tuning unmute failed; amp stays muted");
                 self.ctrl = CtrlState::Muted;
                 return res.and(Err(unmute_err));
             }
@@ -897,6 +898,7 @@ impl AmpController {
         if was_unmuted {
             tokio::time::sleep(Duration::from_millis(100)).await;
             if let Err(unmute_err) = self.backend.set_serial_mute(false).await {
+                warn!(error = %unmute_err, "Post-tuning unmute failed; amp stays muted");
                 self.ctrl = CtrlState::Muted;
                 return res.and(Err(unmute_err));
             }
