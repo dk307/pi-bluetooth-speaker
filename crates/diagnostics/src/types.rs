@@ -279,6 +279,8 @@ impl AmpDiag {
             || self.volume_cap_db.is_some()
             || self.power_mode_profile.is_some()
             || self.limiter_threshold_dbfs.is_some()
+            || self.limiter_slew.is_some()
+            || self.soft_clip.is_some()
         {
             rows.push(DiagRow::header("Configuration"));
             if let Some(profile) = &self.listening_profile {

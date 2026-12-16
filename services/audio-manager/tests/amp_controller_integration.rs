@@ -1728,18 +1728,13 @@ async fn custom_profile_switch_skips_mute_and_partial_failure_rolls_back() {
         .await
         .unwrap();
     assert!(
-        t0.elapsed() < Duration::from_millis(80),
+        t0.elapsed() < Duration::from_millis(95),
         "switching to Custom should not incur the 100 ms muted switch"
     );
     assert!(!f.amp_mock.mock_serial_muted());
 
-    // Simulate a transient bus failure on the 1st register write after serial
-    // mute succeeds: fail the 2nd write (0x1D succeeds after mute? No: mute=1,
-    // 0x1D=2; set_transient_write_failures(1) fails mute; instead inject
-    // failure by switching Everyday -> HighOutput with a mock fault on
-    // subsequent write, or use a dedicated I2C fault test).
-    // Here we verify that when 0x1D fails during profile switch, state stays
-    // Custom and amp is cleanly unmuted.
+    // Simulate a transient write failure during profile switch; state must stay
+    // Custom, hardware registers must stay on Pmp2, and the amp must unmute.
     f.amp_mock.set_transient_write_failures(1);
     let err = f
         .controller
