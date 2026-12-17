@@ -8,12 +8,14 @@ async fn mock_backend_write_state() {
     ctrl.set_state(AmpState {
         level_raw: 50,
         muted: false,
+        ..AmpState::default()
     });
 
     let result = backend
         .write_state(&AmpState {
             level_raw: 80,
             muted: false,
+            ..AmpState::default()
         })
         .await
         .unwrap();
@@ -32,12 +34,14 @@ async fn mock_backend_write_state_muted() {
     ctrl.set_state(AmpState {
         level_raw: 50,
         muted: true,
+        ..AmpState::default()
     });
 
     let result = backend
         .write_state(&AmpState {
             level_raw: 80,
             muted: true,
+            ..AmpState::default()
         })
         .await
         .unwrap();
@@ -59,6 +63,7 @@ async fn mock_backend_read_state() {
     ctrl.set_state(AmpState {
         level_raw: 100,
         muted: false,
+        ..AmpState::default()
     });
 
     let state = backend.read_state().await.unwrap();
@@ -92,6 +97,7 @@ async fn mock_backend_write_fail() {
         .write_state(&AmpState {
             level_raw: 50,
             muted: false,
+            ..AmpState::default()
         })
         .await;
     assert!(result.is_err());
@@ -112,6 +118,7 @@ async fn mock_ctrl_call_counts() {
     ctrl.set_state(AmpState {
         level_raw: 50,
         muted: false,
+        ..AmpState::default()
     });
 
     let _ = backend.validate().await;
@@ -119,6 +126,7 @@ async fn mock_ctrl_call_counts() {
         .write_state(&AmpState {
             level_raw: 80,
             muted: false,
+            ..AmpState::default()
         })
         .await;
     let _ = backend.read_state().await;
@@ -162,6 +170,7 @@ async fn mock_write_state_applies_serial_mute() {
         .write_state(&AmpState {
             level_raw: 80,
             muted: true,
+            ..AmpState::default()
         })
         .await
         .unwrap();
@@ -173,6 +182,7 @@ async fn mock_write_state_applies_serial_mute() {
         .write_state(&AmpState {
             level_raw: 80,
             muted: false,
+            ..AmpState::default()
         })
         .await
         .unwrap();
@@ -243,12 +253,14 @@ async fn mock_backend_write_state_preserves_mixer_level() {
     ctrl.set_state(AmpState {
         level_raw: 100,
         muted: true,
+        ..AmpState::default()
     });
 
     let result = backend
         .write_state(&AmpState {
             level_raw: 50,
             muted: false,
+            ..AmpState::default()
         })
         .await
         .unwrap();
@@ -269,6 +281,7 @@ async fn mock_backend_write_state_preserves_muted_flag() {
     ctrl.set_state(AmpState {
         level_raw: 80,
         muted: false,
+        ..AmpState::default()
     });
 
     // Write muted state - hardware_level preserves the mixer level
@@ -277,6 +290,7 @@ async fn mock_backend_write_state_preserves_muted_flag() {
         .write_state(&AmpState {
             level_raw: 80,
             muted: true,
+            ..AmpState::default()
         })
         .await
         .unwrap();
@@ -299,6 +313,7 @@ async fn mock_backend_multiple_writes() {
         .write_state(&AmpState {
             level_raw: 20,
             muted: false,
+            ..AmpState::default()
         })
         .await
         .unwrap();
@@ -306,6 +321,7 @@ async fn mock_backend_multiple_writes() {
         .write_state(&AmpState {
             level_raw: 40,
             muted: true,
+            ..AmpState::default()
         })
         .await
         .unwrap();
@@ -313,6 +329,7 @@ async fn mock_backend_multiple_writes() {
         .write_state(&AmpState {
             level_raw: 60,
             muted: false,
+            ..AmpState::default()
         })
         .await
         .unwrap();
@@ -320,6 +337,7 @@ async fn mock_backend_multiple_writes() {
         .write_state(&AmpState {
             level_raw: 80,
             muted: true,
+            ..AmpState::default()
         })
         .await
         .unwrap();
@@ -345,6 +363,7 @@ async fn mock_backend_write_state_with_fault() {
         .write_state(&AmpState {
             level_raw: 50,
             muted: false,
+            ..AmpState::default()
         })
         .await
         .unwrap_err();
@@ -360,6 +379,7 @@ async fn mock_backend_fault_recovery() {
         .write_state(&AmpState {
             level_raw: 50,
             muted: false,
+            ..AmpState::default()
         })
         .await
         .unwrap_err();
@@ -371,6 +391,7 @@ async fn mock_backend_fault_recovery() {
         .write_state(&AmpState {
             level_raw: 50,
             muted: false,
+            ..AmpState::default()
         })
         .await
         .unwrap();
@@ -384,6 +405,7 @@ async fn mock_backend_persists_state_across_writes() {
     ctrl.set_state(AmpState {
         level_raw: 100,
         muted: false,
+        ..AmpState::default()
     });
 
     // First write
@@ -391,6 +413,7 @@ async fn mock_backend_persists_state_across_writes() {
         .write_state(&AmpState {
             level_raw: 80,
             muted: false,
+            ..AmpState::default()
         })
         .await
         .unwrap();
@@ -399,6 +422,7 @@ async fn mock_backend_persists_state_across_writes() {
         .write_state(&AmpState {
             level_raw: 80,
             muted: true,
+            ..AmpState::default()
         })
         .await
         .unwrap();
@@ -407,6 +431,7 @@ async fn mock_backend_persists_state_across_writes() {
         .write_state(&AmpState {
             level_raw: 80,
             muted: false,
+            ..AmpState::default()
         })
         .await
         .unwrap();

@@ -63,7 +63,12 @@ async fn boot_init_wakes_configures_and_reconciles() {
         f.amp_mock.mock_limiter_enabled(),
         "Limiter must be enabled at boot"
     );
-    assert_eq!(f.amp_mock.mock_limiter_thresholds(), -15);
+    assert_eq!(f.amp_mock.mock_limiter_thresholds(), -4);
+    assert!(f.amp_mock.mock_soft_clip_enabled());
+    assert_eq!(
+        f.amp_mock.mock_pm_profile(),
+        speaker_hardware::PowerModeProfile::Pmp2
+    );
     // Kernel-parity power-up ran (booster + enable + settles).
     assert_eq!(f.gpio_mock.power_up_calls(), 1);
     assert!(f.gpio_mock.booster_on());
@@ -1563,4 +1568,276 @@ async fn subscribe_level_notifies_on_change_and_deduplicates_same_percent() {
         .unwrap();
     assert!(level_rx.has_changed().unwrap());
     assert_eq!(*level_rx.borrow_and_update(), 62);
+}
+
+#[tokio::test]
+async fn listening_profiles_custom_override_volume_cap_and_reset() {
+    use audio_manager::{AmpTuning, ListeningProfile};
+    use speaker_hardware::{LimiterSlew, PowerModeProfile};
+
+    let mut f = fixture();
+    f.controller
+        .boot_init(AmpState::new(144, false).unwrap())
+        .await
+        .unwrap();
+    // Start stream so controller is Playing (exercises muted switch + ramp).
+    f.controller
+        .handle_command(AmpCommandKind::StreamStarting)
+        .await
+        .unwrap();
+    assert_eq!(f.controller.ctrl_state(), CtrlState::Playing);
+
+    // Switch to LateNight: PMP0, -18 dBFS, soft-clip Off.
+    f.controller
+        .handle_command(AmpCommandKind::SetListeningProfile(
+            ListeningProfile::LateNight,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.controller.state().tuning.profile,
+        ListeningProfile::LateNight
+    );
+    assert_eq!(f.amp_mock.mock_pm_profile(), PowerModeProfile::Pmp0);
+    assert_eq!(f.amp_mock.mock_limiter_thresholds(), -18);
+    assert!(!f.amp_mock.mock_soft_clip_enabled());
+
+    // Individual tuning overrides are rejected while a preset is active.
+    assert!(
+        f.controller
+            .handle_command(AmpCommandKind::SetPowerModeProfile(PowerModeProfile::Pmp4))
+            .await
+            .is_err()
+    );
+    assert!(
+        f.controller
+            .handle_command(AmpCommandKind::SetLimiterThreshold(-10))
+            .await
+            .is_err()
+    );
+    assert!(
+        f.controller
+            .handle_command(AmpCommandKind::SetLimiterSlew(
+                LimiterSlew::Fast,
+                LimiterSlew::Slow
+            ))
+            .await
+            .is_err()
+    );
+    assert!(
+        f.controller
+            .handle_command(AmpCommandKind::SetSoftClip(true))
+            .await
+            .is_err()
+    );
+
+    // Selecting Custom unlocks individual tuning overrides while keeping current values.
+    f.controller
+        .handle_command(AmpCommandKind::SetListeningProfile(
+            ListeningProfile::Custom,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.controller.state().tuning.profile,
+        ListeningProfile::Custom
+    );
+    f.controller
+        .handle_command(AmpCommandKind::SetPowerModeProfile(PowerModeProfile::Pmp4))
+        .await
+        .unwrap();
+    assert_eq!(f.amp_mock.mock_pm_profile(), PowerModeProfile::Pmp4);
+
+    // Invalid PM profile and out-of-range threshold are rejected without mutating state.
+    assert!(
+        f.controller
+            .handle_command(AmpCommandKind::SetPowerModeProfile(PowerModeProfile::Pmp1))
+            .await
+            .is_err()
+    );
+    assert!(
+        f.controller
+            .handle_command(AmpCommandKind::SetLimiterThreshold(-1))
+            .await
+            .is_err()
+    );
+
+    // Lowering Volume Cap below live level (144) ramps down smoothly and persists.
+    f.controller
+        .handle_command(AmpCommandKind::SetVolumeCapDb(-6))
+        .await
+        .unwrap();
+    assert_eq!(f.controller.state().tuning.volume_cap_db, -6);
+    assert_eq!(f.amp_mock.mock_master_volume_raw(), 138);
+    // Profile remains Custom (Volume Cap is global).
+    assert_eq!(
+        f.controller.state().tuning.profile,
+        ListeningProfile::Custom
+    );
+
+    // Slew + soft-clip overrides.
+    f.controller
+        .handle_command(AmpCommandKind::SetLimiterSlew(
+            LimiterSlew::Fast,
+            LimiterSlew::Slow,
+        ))
+        .await
+        .unwrap();
+    f.controller
+        .handle_command(AmpCommandKind::SetSoftClip(true))
+        .await
+        .unwrap();
+    assert!(f.amp_mock.mock_soft_clip_enabled());
+
+    // Reset restores Everyday + 0 dB cap and restores live level to 144.
+    f.controller
+        .handle_command(AmpCommandKind::ResetAmpDefaults)
+        .await
+        .unwrap();
+    assert_eq!(f.controller.state().tuning, AmpTuning::default());
+    assert_eq!(f.amp_mock.mock_master_volume_raw(), 144);
+    assert_eq!(f.amp_mock.mock_limiter_thresholds(), -4);
+}
+
+#[tokio::test]
+async fn custom_profile_switch_skips_mute_and_partial_failure_rolls_back() {
+    use audio_manager::amp_state::ListeningProfile;
+    use speaker_hardware::PowerModeProfile;
+
+    let mut f = fixture();
+    f.controller
+        .boot_init(AmpState::new(144, false).unwrap())
+        .await
+        .unwrap();
+    assert!(f.amp_mock.mock_dc_shutdown_enabled());
+
+    f.amp_mock.set_live_errors(AmpErrorFlags::NONE);
+    f.controller
+        .handle_command(AmpCommandKind::StreamStarting)
+        .await
+        .unwrap();
+    assert!(!f.amp_mock.mock_serial_muted());
+
+    // Switching Everyday -> Custom changes no hardware registers, so it must
+    // skip the 100 ms muted switch completely.
+    let t0 = std::time::Instant::now();
+    f.controller
+        .handle_command(AmpCommandKind::SetListeningProfile(
+            ListeningProfile::Custom,
+        ))
+        .await
+        .unwrap();
+    assert!(
+        t0.elapsed() < Duration::from_millis(95),
+        "switching to Custom should not incur the 100 ms muted switch"
+    );
+    assert!(!f.amp_mock.mock_serial_muted());
+
+    // Simulate a transient write failure during profile switch; state must stay
+    // Custom, hardware registers must stay on Pmp2, and the amp must unmute.
+    f.amp_mock.set_transient_write_failures(1);
+    let err = f
+        .controller
+        .handle_command(AmpCommandKind::SetListeningProfile(
+            ListeningProfile::HighOutput,
+        ))
+        .await;
+    assert!(err.is_err());
+    assert_eq!(
+        f.controller.state().tuning.profile,
+        ListeningProfile::Custom
+    );
+    assert_eq!(f.amp_mock.mock_pm_profile(), PowerModeProfile::Pmp2);
+    // Rollback succeeded so the amp was safely unmuted.
+    assert!(!f.amp_mock.mock_serial_muted());
+
+    // If a persistent bus fault occurs before serial mute succeeds, the command
+    // aborts before touching any tuning register and preserves prior state.
+    f.amp_mock.set_fault(Some("persistent bus fault".into()));
+    let err = f
+        .controller
+        .handle_command(AmpCommandKind::SetSoftClip(false))
+        .await;
+    assert!(err.is_err());
+    assert_eq!(f.controller.ctrl_state(), CtrlState::Playing);
+}
+
+#[tokio::test]
+async fn ramp_down_failure_mutes_gpio_without_jumping_louder_and_enters_faulted() {
+    let mut f = fixture();
+    f.controller
+        .boot_init(AmpState::new(144, false).unwrap())
+        .await
+        .unwrap();
+    f.amp_mock.set_live_errors(AmpErrorFlags::NONE);
+    f.controller
+        .handle_command(AmpCommandKind::StreamStarting)
+        .await
+        .unwrap();
+    assert_eq!(f.controller.ctrl_state(), CtrlState::Playing);
+    assert!(!f.gpio_mock.mute_pin_low());
+
+    // Fail the first write in ramp_hw_level_down: must assert GPIO /MUTE and
+    // transition to Faulted rather than jumping back up to 144 unmuted.
+    f.amp_mock.set_transient_write_failures(1);
+    let err = f
+        .controller
+        .handle_command(AmpCommandKind::SetVolumeCapDb(-6))
+        .await;
+    assert!(err.is_err());
+    assert_eq!(f.controller.ctrl_state(), CtrlState::Faulted);
+    assert!(
+        f.gpio_mock.mute_pin_low(),
+        "GPIO /MUTE must be asserted immediately on ramp failure"
+    );
+    assert_eq!(
+        f.controller.state().tuning.volume_cap_db,
+        0,
+        "failed cap change must not commit"
+    );
+
+    // Safety tick recovers from Faulted and resumes live playback.
+    f.controller.handle_safety_tick().await.unwrap();
+    assert_eq!(f.controller.ctrl_state(), CtrlState::Playing);
+    assert!(!f.gpio_mock.mute_pin_low());
+}
+
+#[tokio::test]
+async fn custom_limiter_threshold_updates_and_rolls_back_on_transient_error() {
+    use audio_manager::amp_state::ListeningProfile;
+
+    let mut f = fixture();
+    f.controller
+        .boot_init(AmpState::new(120, false).unwrap())
+        .await
+        .unwrap();
+    f.amp_mock.set_live_errors(AmpErrorFlags::NONE);
+    f.controller
+        .handle_command(AmpCommandKind::StreamStarting)
+        .await
+        .unwrap();
+    f.controller
+        .handle_command(AmpCommandKind::SetListeningProfile(
+            ListeningProfile::Custom,
+        ))
+        .await
+        .unwrap();
+
+    f.controller
+        .handle_command(AmpCommandKind::SetLimiterThreshold(-12))
+        .await
+        .unwrap();
+    assert_eq!(f.amp_mock.mock_limiter_thresholds(), -12);
+    assert_eq!(f.controller.state().tuning.limiter_threshold_dbfs, -12);
+
+    // Transient failure during threshold write rolls back cleanly to -12 dBFS.
+    f.amp_mock.set_transient_write_failures(1);
+    let err = f
+        .controller
+        .handle_command(AmpCommandKind::SetLimiterThreshold(-8))
+        .await;
+    assert!(err.is_err());
+    assert_eq!(f.amp_mock.mock_limiter_thresholds(), -12);
+    assert_eq!(f.controller.state().tuning.limiter_threshold_dbfs, -12);
+    assert_eq!(f.controller.ctrl_state(), CtrlState::Playing);
 }

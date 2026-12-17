@@ -23,6 +23,7 @@ export struct SettingRowItem {
     id: string,
     label: string,
     is_advanced: bool,
+    readonly: bool,
     kind: SettingControlKind,
     value_text: string,
     can_decrease: bool,
@@ -81,6 +82,7 @@ component TwoOptionSegmented inherits Rectangle {
     in property <string> left_label;
     in property <string> right_label;
     in property <bool> right_selected;
+    in property <bool> enabled: true;
     callback select_right(bool);
 
     width: Math.max(168px * TouchScale.widget_scale, seg_layout.preferred-width);
@@ -89,6 +91,7 @@ component TwoOptionSegmented inherits Rectangle {
     border-radius: self.height / 2;
     border-color: MaterialPalette.outline;
     clip: true;
+    opacity: root.enabled ? 1.0 : 0.6;
 
     seg_layout := HorizontalLayout {
         spacing: 0px;
@@ -112,6 +115,7 @@ component TwoOptionSegmented inherits Rectangle {
             }
 
             TouchArea {
+                enabled: root.enabled;
                 clicked => { root.select_right(false); }
             }
         }
@@ -140,6 +144,7 @@ component TwoOptionSegmented inherits Rectangle {
             }
 
             TouchArea {
+                enabled: root.enabled;
                 clicked => { root.select_right(true); }
             }
         }
@@ -262,20 +267,21 @@ component SettingsIconButton inherits Rectangle {
 // Circular `<` / `>` chevron button used by selector rows.
 component ChevronStepButton inherits Rectangle {
     in property <bool> forward;
+    in property <bool> enabled: true;
     callback clicked();
 
     width: MaterialStyleMetrics.size_40;
     height: MaterialStyleMetrics.size_40;
     border-radius: self.width / 2;
-    background: MaterialPalette.secondary_container;
-    opacity: touch.pressed ? 0.8 : 1.0;
+    background: root.enabled ? MaterialPalette.secondary_container : MaterialPalette.surface_container_highest;
+    opacity: root.enabled && touch.pressed ? 0.8 : root.enabled ? 1.0 : 0.6;
     animate opacity { duration: 80ms; easing: ease-out; }
 
     Image {
         source: root.forward
             ? @image-url("material/ui/icons/chevron_forward.svg")
             : @image-url("material/ui/icons/chevron_backward.svg");
-        colorize: MaterialPalette.on_secondary_container;
+        colorize: root.enabled ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
         width: MaterialStyleMetrics.icon_size_18;
         height: self.width;
         x: (parent.width - self.width) / 2;
@@ -284,6 +290,7 @@ component ChevronStepButton inherits Rectangle {
     }
 
     touch := TouchArea {
+        enabled: root.enabled;
         clicked => { root.clicked(); }
     }
 }
@@ -307,7 +314,7 @@ component GenericSettingRow inherits ExpressiveListRow {
             alignment: center;
             StepButton {
                 plus: false;
-                enabled: root.item.can_decrease;
+                enabled: !root.item.readonly && root.item.can_decrease;
                 clicked => { root.setting_step(root.item.id, -1); }
             }
         }
@@ -315,7 +322,7 @@ component GenericSettingRow inherits ExpressiveListRow {
         MaterialText {
             text: root.item.value_text;
             style: MaterialTypography.title_medium;
-            color: MaterialPalette.primary;
+            color: root.item.readonly ? MaterialPalette.on_surface_variant : MaterialPalette.primary;
             vertical-alignment: center;
             horizontal-alignment: center;
             width: 96px * TouchScale.widget_scale;
@@ -327,7 +334,7 @@ component GenericSettingRow inherits ExpressiveListRow {
             alignment: center;
             StepButton {
                 plus: true;
-                enabled: root.item.can_increase;
+                enabled: !root.item.readonly && root.item.can_increase;
                 clicked => { root.setting_step(root.item.id, 1); }
             }
         }
@@ -339,6 +346,7 @@ component GenericSettingRow inherits ExpressiveListRow {
             left_label: root.item.left_label;
             right_label: root.item.right_label;
             right_selected: root.item.right_selected;
+            enabled: !root.item.readonly;
             select_right(is_right) => { root.setting_toggle(root.item.id, is_right); }
         }
     }
@@ -351,6 +359,7 @@ component GenericSettingRow inherits ExpressiveListRow {
             alignment: center;
             ChevronStepButton {
                 forward: false;
+                enabled: !root.item.readonly && root.item.can_decrease;
                 clicked => { root.setting_step(root.item.id, -1); }
             }
         }
@@ -358,10 +367,10 @@ component GenericSettingRow inherits ExpressiveListRow {
         MaterialText {
             text: root.item.value_text;
             style: MaterialTypography.title_medium;
-            color: MaterialPalette.primary;
+            color: root.item.readonly ? MaterialPalette.on_surface_variant : MaterialPalette.primary;
             vertical-alignment: center;
             horizontal-alignment: center;
-            width: 140px * TouchScale.widget_scale;
+            width: 172px * TouchScale.widget_scale;
             overflow: elide;
             wrap: no-wrap;
         }
@@ -370,6 +379,7 @@ component GenericSettingRow inherits ExpressiveListRow {
             alignment: center;
             ChevronStepButton {
                 forward: true;
+                enabled: !root.item.readonly && root.item.can_increase;
                 clicked => { root.setting_step(root.item.id, 1); }
             }
         }
@@ -425,6 +435,7 @@ export component SettingsView inherits VerticalLayout {
     in-out property <bool> show_cover_art: false;
     in-out property <bool> show_cover_art_providers: false;
     in-out property <bool> show_cover_art_advanced: false;
+    in-out property <bool> show_amplifier: false;
     in-out property <bool> show_visualizer: false;
     // -1 = main Music Visualizer screen, 0..=4 = per-visualizer settings sub-screens
     in-out property <int> active_visualizer_subscreen: -1;
@@ -439,6 +450,7 @@ export component SettingsView inherits VerticalLayout {
     in property <[SettingRowItem]> cover_art_settings;
     in property <[SettingRowItem]> cover_art_provider_settings;
     in property <[SettingRowItem]> cover_art_advanced_settings;
+    in property <[SettingRowItem]> amp_settings;
     in property <[SettingRowItem]> visualizer_settings;
     in property <[SettingRowItem]> viz_liquid_halo_settings;
     in property <[SettingRowItem]> viz_nebula_ring_settings;
@@ -453,19 +465,21 @@ export component SettingsView inherits VerticalLayout {
     callback network_clicked();
     callback cd_clicked();
     callback diagnostics_clicked();
+    callback amplifier_clicked();
     callback select_theme(int);
     callback cycle_theme();
     callback font_scale_changed(float);
     callback setting_step(string, int);
     callback setting_toggle(string, bool);
     callback reset_visualizer_settings(int);
+    callback reset_amp_settings();
     callback save_device_name(string);
 
     padding: root.show_widget_preview ? 0px : MaterialStyleMetrics.padding_12;
     spacing: MaterialStyleMetrics.spacing_6;
 
     // View 1: Android-style icon button grid (2 rows so tiles fit 800x420 at all TouchScales)
-    if !root.show_general && !root.show_themes && !root.show_cover_art && !root.show_visualizer : VerticalLayout {
+    if !root.show_general && !root.show_themes && !root.show_cover_art && !root.show_visualizer && !root.show_amplifier : VerticalLayout {
         vertical-stretch: 1;
         alignment: center;
         spacing: MaterialStyleMetrics.spacing_16;
@@ -524,6 +538,15 @@ export component SettingsView inherits VerticalLayout {
                 icon: @image-url("../../../assets/icons/disk.svg");
                 label: "CD Player";
                 clicked => { root.cd_clicked(); }
+            }
+
+            SettingsIconButton {
+                icon: @image-url("../../../assets/icons/amplifier.svg");
+                label: "Amplifier";
+                clicked => {
+                    root.show_amplifier = true;
+                    root.amplifier_clicked();
+                }
             }
 
             SettingsIconButton {
@@ -765,6 +788,24 @@ export component SettingsView inherits VerticalLayout {
         setting_toggle(id, right) => { root.setting_toggle(id, right); }
     }
 
+    // View 2h: Single-page Amplifier Settings (presets make tuning rows readonly; Custom enables them).
+    if root.show_amplifier && !root.show_general && !root.show_themes && !root.show_cover_art && !root.show_visualizer : SettingSubScreen {
+        rows: root.amp_settings;
+        setting_step(id, dir) => { root.setting_step(id, dir); }
+        setting_toggle(id, right) => { root.setting_toggle(id, right); }
+
+        Rectangle {
+            height: 1px;
+            background: MaterialPalette.outline_variant;
+        }
+
+        ExpressiveListRow {
+            title: "Reset to Defaults";
+            show_leading: false;
+            clicked => { root.reset_amp_settings(); }
+        }
+    }
+
     // View 2b: Dedicated scrollable Advanced Settings sub-screen (catalog rows where tier == Advanced).
     if root.show_themes && root.show_advanced && !root.show_widget_preview : advanced_scroll := ScrollView {
         vertical-stretch: 1;
@@ -791,7 +832,7 @@ export component SettingsView inherits VerticalLayout {
     }
 
     // View 2g: Dedicated General Setup sub-screen (top-aligned above VirtualKeyboardSheet)
-    if root.show_general && !root.show_themes && !root.show_cover_art && !root.show_visualizer : VerticalLayout {
+    if root.show_general && !root.show_themes && !root.show_cover_art && !root.show_visualizer && !root.show_amplifier : VerticalLayout {
         vertical-stretch: 1;
         alignment: start;
         spacing: ListRowMetrics.row_gap;

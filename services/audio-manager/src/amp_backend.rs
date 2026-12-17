@@ -44,6 +44,11 @@ pub trait AmpBackend: Send + Sync {
     /// Returns the state that was actually written (may differ if clamped).
     async fn write_state(&self, state: &AmpState) -> AmpResult<AmpState>;
 
+    /// Write only the hardware volume level without rewriting the serial mute
+    /// register (`0x36`). Used during smooth volume-cap ramps and inside
+    /// already-muted register switch windows.
+    async fn write_level(&self, level_raw: u16) -> AmpResult<()>;
+
     /// Read the current hardware state (for validation/diagnostics).
     async fn read_state(&self) -> AmpResult<AmpState>;
 
@@ -234,6 +239,10 @@ impl AmpBackend for RealAmpBackend {
         .await
     }
 
+    async fn write_level(&self, level_raw: u16) -> AmpResult<()> {
+        self.write_mixer_level(level_raw).await
+    }
+
     async fn read_state(&self) -> AmpResult<AmpState> {
         // The serial mute bit is the authoritative mute state.
         let serial_muted = self.read_serial_mute().await?;
@@ -250,6 +259,7 @@ impl AmpBackend for RealAmpBackend {
             Ok(AmpState {
                 level_raw: raw,
                 muted: serial_muted,
+                ..AmpState::default()
             })
         })
         .await
@@ -431,6 +441,28 @@ impl AmpBackend for MockAmpBackend {
         Ok(applied)
     }
 
+    async fn write_level(&self, level_raw: u16) -> AmpResult<()> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|e| AmpError::internal(e.to_string()))?;
+        guard.write_called += 1;
+
+        if guard.should_fail_write {
+            guard.should_fail_write = false;
+            return Err(AmpError::internal("mock write failure"));
+        }
+
+        let applied = AmpState {
+            level_raw,
+            ..guard.state
+        };
+        guard.state = applied;
+        guard.last_write = Some(applied);
+        guard.writes.push(applied);
+        Ok(())
+    }
+
     async fn read_state(&self) -> AmpResult<AmpState> {
         let mut guard = self
             .inner
@@ -568,6 +600,11 @@ impl AmpBackend for I2cAmpBackend {
         .await
     }
 
+    async fn write_level(&self, level_raw: u16) -> AmpResult<()> {
+        self.amp.write_master_volume_async(level_raw).await?;
+        Ok(())
+    }
+
     async fn read_state(&self) -> AmpResult<AmpState> {
         let this = self;
         let amp = Arc::clone(&this.amp);
@@ -578,6 +615,7 @@ impl AmpBackend for I2cAmpBackend {
             .map(|settings| AmpState {
                 level_raw: settings.master_volume_raw,
                 muted: settings.serial_muted,
+                ..AmpState::default()
             })
     }
 

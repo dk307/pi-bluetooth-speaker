@@ -122,7 +122,8 @@ fn power_mode_profile_and_decoding() {
         assert_eq!(expected.as_u8(), expected.as_u8());
         // Every profile carries a non-empty human-readable description.
         assert_ne!(expected.description(), "");
-        assert!(expected.description().starts_with("PMP"));
+        assert!(expected.description().contains("PMP"));
+        assert_eq!(expected.description(), expected.label());
     }
     for (idx, profile) in [
         PowerModeProfile::Pmp0,
@@ -202,7 +203,7 @@ fn amp_status_display_and_formatting() {
     };
 
     let formatted = status_ok.to_string();
-    assert!(formatted.contains("PM Monitor (live)     : PM2"));
+    assert!(formatted.contains("PM Monitor (live)     : Mid Power (PM2)"));
     assert!(formatted.contains("PM2 Modulation Config : spread: off | dt: 3 steps | baltype: 1"));
     assert!(formatted.contains("Ch0: Active / Regulated | Ch1: Active / Regulated"));
     assert!(formatted.contains("[OK] Normal operation (No faults detected)"));
@@ -865,17 +866,48 @@ mod hardware_device_tests {
 
     #[test]
     fn hardware_device_write_power_mode_ctrl_encodes_pm_man() {
-        let bus = MockBus::new().with_register(REG_PM_CTRL, 0x00);
+        // Seed bit 7 (reserved) and bits 3:0 (0xD reset default) alongside PM_man=3.
+        let bus = MockBus::new().with_register(REG_PM_CTRL, 0xBD);
         let mut dev = HardwareDevice::new(bus.clone(), addr());
 
-        // Write PM_man = 2 (PMP2) -> should encode as 0x40 | (2 << 4) = 0x60
+        // Write PM_man = 2 (PMP2) -> preserves bit 7 and bits 3:0:
+        // (0xBD & !0x70) | 0x40 | (2 << 4) = 0xED
         dev.write_power_mode_ctrl(PowerModeCtrl::Pm2).unwrap();
-        assert_eq!(bus.get_register(REG_PM_CTRL), Some(0x60));
+        assert_eq!(bus.get_register(REG_PM_CTRL), Some(0xED));
 
-        // Transition manual PM2 -> Dynamic: manualPM (bit 6) and PM_man
-        // must both clear (upstream R.Power Mode value 0x10 semantics).
+        // Transition manual PM2 -> Dynamic: clears only manualPM (bit 6, mask 0x40),
+        // preserving reserved bit 7, PM_man bits 5:4, and bits 3:0.
         dev.write_power_mode_ctrl(PowerModeCtrl::Dynamic).unwrap();
-        assert_eq!(bus.get_register(REG_PM_CTRL), Some(0x00)); // manualPM=0, dynamic
+        assert_eq!(bus.get_register(REG_PM_CTRL), Some(0xAD));
+        assert_eq!(PowerModeCtrl::from_register(0xAD), PowerModeCtrl::Dynamic);
+    }
+
+    #[test]
+    fn hardware_device_write_master_volume_rmw_preserves_0x41_reserved_bits() {
+        // Seed 0x41 with factory-reserved bits 7:2 set (0xA8) and fractional bits 1:0 set (0x03).
+        let bus = MockBus::new()
+            .with_register(REG_VOL_DB_MASTER, 0x18)
+            .with_register(REG_VOL_LSB_MASTER, 0xAB);
+        let mut dev = HardwareDevice::new(bus.clone(), addr());
+
+        dev.write_master_volume(144).unwrap();
+        assert_eq!(bus.get_register(REG_VOL_DB_MASTER), Some(0x18));
+        // Bits 1:0 cleared, factory-reserved bits 7:2 (0xA8) preserved.
+        assert_eq!(bus.get_register(REG_VOL_LSB_MASTER), Some(0xA8));
+    }
+
+    #[test]
+    fn hardware_device_enable_dc_shutdown_rmw_preserves_other_bits() {
+        use speaker_hardware::amp::{EH_DC_SHDN_MASK, REG_EH_DC_SHDN};
+
+        let bus = MockBus::new().with_register(REG_EH_DC_SHDN, 0xA1);
+        let mut dev = HardwareDevice::new(bus.clone(), addr());
+
+        dev.enable_dc_shutdown().unwrap();
+        assert_eq!(
+            bus.get_register(REG_EH_DC_SHDN),
+            Some(0xA1 | EH_DC_SHDN_MASK)
+        );
     }
 
     #[test]
@@ -1300,4 +1332,44 @@ fn shared_register_0x36_writers_preserve_each_others_bits() {
         "limiter bit survives the unmute"
     );
     assert!(!amp.read_settings().unwrap().serial_muted);
+}
+
+#[test]
+fn write_soft_clip_rmw_preserves_other_bits_on_hardware_device() {
+    use speaker_hardware::amp::{REG_SOFT_CLIP, SOFT_CLIP_ENABLE_MASK};
+
+    let bus = eh_mock_bus::MockBus::new().with_register(REG_SOFT_CLIP, 0x05);
+    let mut dev = speaker_hardware::amp_test_helpers::HardwareDevice::new(
+        bus.clone(),
+        speaker_hardware::amp::AmpI2cAddress::default(),
+    );
+
+    dev.write_soft_clip(true).unwrap();
+    assert_eq!(
+        bus.get_register(REG_SOFT_CLIP),
+        Some(0x05 | SOFT_CLIP_ENABLE_MASK)
+    );
+
+    dev.write_soft_clip(false).unwrap();
+    assert_eq!(bus.get_register(REG_SOFT_CLIP), Some(0x05));
+}
+
+#[tokio::test]
+async fn write_soft_clip_async_and_limiter_slew_parse() {
+    let (amp, mock) = AmpDevice::new_mocked();
+    assert!(!mock.mock_soft_clip_enabled());
+
+    amp.write_soft_clip_async(true).await.unwrap();
+    assert!(mock.mock_soft_clip_enabled());
+
+    amp.write_soft_clip_async(false).await.unwrap();
+    assert!(!mock.mock_soft_clip_enabled());
+
+    mock.set_fault(Some(Box::from("i2c bus error")));
+    amp.write_soft_clip_async(true).await.unwrap_err();
+
+    assert_eq!(LimiterSlew::parse("Slow").unwrap(), LimiterSlew::Slow);
+    assert_eq!(LimiterSlew::parse("normal").unwrap(), LimiterSlew::Normal);
+    assert_eq!(LimiterSlew::parse(" FAST ").unwrap(), LimiterSlew::Fast);
+    LimiterSlew::parse("turbo").unwrap_err();
 }

@@ -440,6 +440,12 @@ pub fn output_json_settings(timestamp: &str, amp: &AmpDevice, settings: &AmpSett
             "pm_profile": settings.pm_profile.as_u8(),
             "i2s_format": settings.i2s_format.as_u8(),
             "audio_in_mode": settings.audio_in_mode.as_u8(),
+            "audio_proc_enabled": settings.audio_proc_enabled,
+            "limiter_enabled": settings.limiter_enabled,
+            "limiter_threshold_dbfs": settings.limiter_threshold_dbfs,
+            "limiter_attack": settings.limiter_attack.as_str(),
+            "limiter_release": settings.limiter_release.as_str(),
+            "soft_clip": settings.soft_clip,
         },
     });
     println!("{obj}");

@@ -60,6 +60,7 @@ To prevent multi-iteration PR review churn and excessive token/CI consumption, A
   4. `cargo build --target aarch64-unknown-linux-gnu --release --bins`
   5. If any CI workflow or configuration (`.github/workflows/*.yml`, `.pr_agent.toml`) is touched, verify workflow syntax and configuration locally before committing.
 * **Strict PR Scope Boundaries (Blast Radius Containment):** A feature or bugfix PR must touch **only** the files within its declared scope. **Never refactor already-merged, working sibling drivers or CLI utilities** (e.g., modifying `read_temp` during a `read_light` PR). The rule *"sweep by bug class"* applies strictly to the new files and tests introduced in the PR.
+* **Paginate GitHub PR Comment & Review Queries:** When checking PR feedback with `gh api` (e.g., `repos/<owner>/<repo>/pulls/<n>/comments`), **always pass `--paginate`** (default page size is 30, which silently truncates newer comments on active PRs) and check all three feeds: `pulls/<n>/comments`, `gh pr view <n> --json reviews`, and `gh pr view <n> --json comments`.
 * **Review Triage Classification (The 3-Tier Rule to Stop Review Churn):**
   Automated review bots (PR-Agent, CodeRabbit) will always generate critiques. Agents must classify feedback into three strict tiers:
   - **Tier 1 (Correctness & Safety):** Hardware protocol violations, data races, error-path state desyncs, and security flaws. **Must fix** immediately in a single batched commit.

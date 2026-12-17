@@ -3,15 +3,260 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+pub use speaker_hardware::ListeningProfile;
+use speaker_hardware::{LimiterSlew, PowerModeProfile};
 
 use crate::error::AmpResult;
 
 /// Type alias for the percent-to-raw curve table.
 type PercentToRaw = [u16; 101];
 
+/// Persisted amplifier tuning, profile, and global volume cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AmpTuning {
+    /// Active listening profile (`Reference`, `Everyday`, `HighOutput`, `LateNight`, `Custom`).
+    pub profile: ListeningProfile,
+    /// Global master volume cap in dB (`-24..=0`, never positive gain).
+    pub volume_cap_db: i8,
+    /// MA12070P power mode profile (`Pmp0`, `Pmp2`, `Pmp4`).
+    pub pm_profile: PowerModeProfile,
+    /// MA12070P VLP limiter threshold in dBFS (`-24..=-2`).
+    pub limiter_threshold_dbfs: i16,
+    /// Limiter attack slew rate (`Slow`, `Normal`, `Fast`).
+    pub limiter_attack: LimiterSlew,
+    /// Limiter release slew rate (`Slow`, `Normal`, `Fast`).
+    pub limiter_release: LimiterSlew,
+    /// MA12070P soft-clipping (`0x0A` bit 7 `lf_clamp_en`).
+    pub soft_clip: bool,
+}
+
+impl Default for AmpTuning {
+    /// Default: `Everyday` profile with `0 dB` global volume cap.
+    fn default() -> Self {
+        Self {
+            profile: ListeningProfile::Everyday,
+            volume_cap_db: 0,
+            pm_profile: PowerModeProfile::Pmp2,
+            limiter_threshold_dbfs: -4,
+            limiter_attack: LimiterSlew::Normal,
+            limiter_release: LimiterSlew::Normal,
+            soft_clip: true,
+        }
+    }
+}
+
+impl AmpTuning {
+    /// Minimum allowed global master volume cap (`-24 dB`).
+    pub const MIN_VOLUME_CAP_DB: i8 = -24;
+    /// Maximum allowed global master volume cap (`0 dB`, never positive gain).
+    pub const MAX_VOLUME_CAP_DB: i8 = 0;
+    /// Minimum allowed UI/D-Bus limiter threshold (`-24 dBFS`).
+    pub const MIN_LIMITER_THRESHOLD_DBFS: i16 = -24;
+    /// Maximum allowed UI/D-Bus limiter threshold (`-2 dBFS`, 24 V PVDD knee margin).
+    pub const MAX_LIMITER_THRESHOLD_DBFS: i16 = -2;
+
+    /// Returns `true` if `pm` is one of the allowed power mode profiles (`Pmp0`, `Pmp2`, `Pmp4`).
+    #[must_use]
+    pub const fn is_allowed_pm_profile(pm: PowerModeProfile) -> bool {
+        matches!(
+            pm,
+            PowerModeProfile::Pmp0 | PowerModeProfile::Pmp2 | PowerModeProfile::Pmp4
+        )
+    }
+
+    /// Parses an allowed power mode profile (`"pmp0"`, `"pmp2"`, `"pmp4"`).
+    ///
+    /// # Errors
+    /// Returns an error for `Pmp1`, `Pmp3`, `Pmp5Custom`, or unrecognized names.
+    pub fn parse_pm_profile(raw: &str) -> Result<PowerModeProfile, String> {
+        PowerModeProfile::parse_allowed(raw)
+    }
+
+    /// Canonical lowercase label for an allowed [`PowerModeProfile`].
+    #[must_use]
+    pub const fn pm_profile_str(pm: PowerModeProfile) -> &'static str {
+        pm.as_str()
+    }
+
+    /// Validates all tuning bounds.
+    ///
+    /// # Errors
+    /// Returns a descriptive error if any field is outside safe 24 V PVDD bounds.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(Self::MIN_VOLUME_CAP_DB..=Self::MAX_VOLUME_CAP_DB).contains(&self.volume_cap_db) {
+            return Err(format!(
+                "volume_cap_db {} out of range {}..={}",
+                self.volume_cap_db,
+                Self::MIN_VOLUME_CAP_DB,
+                Self::MAX_VOLUME_CAP_DB
+            ));
+        }
+        if !Self::is_allowed_pm_profile(self.pm_profile) {
+            return Err(format!(
+                "power mode profile '{}' is not allowed (expected pmp0, pmp2, or pmp4)",
+                Self::pm_profile_str(self.pm_profile)
+            ));
+        }
+        if !(Self::MIN_LIMITER_THRESHOLD_DBFS..=Self::MAX_LIMITER_THRESHOLD_DBFS)
+            .contains(&self.limiter_threshold_dbfs)
+        {
+            return Err(format!(
+                "limiter_threshold_dbfs {} out of range {}..={}",
+                self.limiter_threshold_dbfs,
+                Self::MIN_LIMITER_THRESHOLD_DBFS,
+                Self::MAX_LIMITER_THRESHOLD_DBFS
+            ));
+        }
+        if self.profile != ListeningProfile::Custom
+            && !self.has_same_hw_regs(&self.with_profile(self.profile))
+        {
+            return Err(format!(
+                "tuning registers do not match listening profile '{}'",
+                self.profile.as_str()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Maximum hardware raw volume (`120..=144`) permitted by `volume_cap_db`.
+    ///
+    /// # Panics
+    /// Never panics: `volume_cap_db` is clamped to `-24..=0`, guaranteeing `120..=144`.
+    #[must_use]
+    pub fn max_raw_for_cap(&self) -> u16 {
+        let clamped_db = self
+            .volume_cap_db
+            .clamp(Self::MIN_VOLUME_CAP_DB, Self::MAX_VOLUME_CAP_DB);
+        u16::try_from(144_i16 + i16::from(clamped_db))
+            .expect("volume_cap_db bounds guarantee raw 120..=144")
+    }
+
+    /// Returns `true` when all hardware-register-backed tuning fields match
+    /// (`pm_profile`, `limiter_threshold_dbfs`, `limiter_attack`,
+    /// `limiter_release`, and `soft_clip`), ignoring `profile` and `volume_cap_db`.
+    #[must_use]
+    pub const fn has_same_hw_regs(&self, other: &Self) -> bool {
+        self.pm_profile as u8 == other.pm_profile as u8
+            && self.limiter_threshold_dbfs == other.limiter_threshold_dbfs
+            && self.limiter_attack as u8 == other.limiter_attack as u8
+            && self.limiter_release as u8 == other.limiter_release as u8
+            && self.soft_clip == other.soft_clip
+    }
+
+    /// Applies a [`ListeningProfile`] preset while preserving `volume_cap_db`.
+    #[must_use]
+    pub const fn with_profile(self, profile: ListeningProfile) -> Self {
+        match profile.preset() {
+            Some(preset) => Self {
+                profile,
+                volume_cap_db: self.volume_cap_db,
+                pm_profile: preset.pm_profile,
+                limiter_threshold_dbfs: preset.limiter_threshold_dbfs,
+                limiter_attack: preset.limiter_attack,
+                limiter_release: preset.limiter_release,
+                soft_clip: preset.soft_clip,
+            },
+            None => Self { profile, ..self },
+        }
+    }
+
+    /// Validates and converts an `i16` D-Bus volume cap into `i8` (`-24..=0`).
+    ///
+    /// # Errors
+    /// Returns a descriptive error if `db` is outside `-24..=0`.
+    pub fn parse_volume_cap_db(db: i16) -> Result<i8, String> {
+        let min = i16::from(Self::MIN_VOLUME_CAP_DB);
+        let max = i16::from(Self::MAX_VOLUME_CAP_DB);
+        if !(min..=max).contains(&db) {
+            return Err(format!("volume_cap_db {db} out of range {min}..={max}"));
+        }
+        Ok(i8::try_from(db).expect("range-checked above: fits in i8"))
+    }
+
+    /// Updates global `volume_cap_db` (`-24..=0`) without changing `profile`.
+    ///
+    /// # Errors
+    /// Returns an error if `db` is outside `-24..=0`.
+    pub fn with_volume_cap_db(self, db: i8) -> Result<Self, String> {
+        if !(Self::MIN_VOLUME_CAP_DB..=Self::MAX_VOLUME_CAP_DB).contains(&db) {
+            return Err(format!(
+                "volume_cap_db {} out of range {}..={}",
+                db,
+                Self::MIN_VOLUME_CAP_DB,
+                Self::MAX_VOLUME_CAP_DB
+            ));
+        }
+        Ok(Self {
+            volume_cap_db: db,
+            ..self
+        })
+    }
+
+    /// Updates `pm_profile` and switches `profile` to [`ListeningProfile::Custom`].
+    ///
+    /// # Errors
+    /// Returns an error if `pm` is not `Pmp0`, `Pmp2`, or `Pmp4`.
+    pub fn with_pm_profile(self, pm: PowerModeProfile) -> Result<Self, String> {
+        if !Self::is_allowed_pm_profile(pm) {
+            return Err(format!(
+                "power mode profile '{}' is not allowed (expected pmp0, pmp2, or pmp4)",
+                Self::pm_profile_str(pm)
+            ));
+        }
+        Ok(Self {
+            profile: ListeningProfile::Custom,
+            pm_profile: pm,
+            ..self
+        })
+    }
+
+    /// Updates `limiter_threshold_dbfs` (`-24..=-2`) and switches `profile` to `Custom`.
+    ///
+    /// # Errors
+    /// Returns an error if `dbfs` is outside `-24..=-2`.
+    pub fn with_limiter_threshold_dbfs(self, dbfs: i16) -> Result<Self, String> {
+        if !(Self::MIN_LIMITER_THRESHOLD_DBFS..=Self::MAX_LIMITER_THRESHOLD_DBFS).contains(&dbfs) {
+            return Err(format!(
+                "limiter_threshold_dbfs {} out of range {}..={}",
+                dbfs,
+                Self::MIN_LIMITER_THRESHOLD_DBFS,
+                Self::MAX_LIMITER_THRESHOLD_DBFS
+            ));
+        }
+        Ok(Self {
+            profile: ListeningProfile::Custom,
+            limiter_threshold_dbfs: dbfs,
+            ..self
+        })
+    }
+
+    /// Updates limiter attack/release slew and switches `profile` to `Custom`.
+    #[must_use]
+    pub const fn with_limiter_slew(self, attack: LimiterSlew, release: LimiterSlew) -> Self {
+        Self {
+            profile: ListeningProfile::Custom,
+            limiter_attack: attack,
+            limiter_release: release,
+            ..self
+        }
+    }
+
+    /// Updates soft-clipping and switches `profile` to `Custom`.
+    #[must_use]
+    pub const fn with_soft_clip(self, enabled: bool) -> Self {
+        Self {
+            profile: ListeningProfile::Custom,
+            soft_clip: enabled,
+            ..self
+        }
+    }
+}
+
 /// Internal amplifier state.
 /// - `level_raw`: raw register value 0..144, always live on the mixer
 /// - `muted`: serial mute register state (`0x36` bit 7); independent of level
+/// - `tuning`: persisted listening profile, global volume cap, and amp settings
 ///
 /// Mute does NOT touch the level: the MA12070P serial mute silences the
 /// output while the mixer keeps its volume, so unmute is instant and no
@@ -20,15 +265,18 @@ type PercentToRaw = [u16; 101];
 pub struct AmpState {
     pub level_raw: u16,
     pub muted: bool,
+    #[serde(default)]
+    pub tuning: AmpTuning,
 }
 
 impl Default for AmpState {
-    /// Default: 50% volume (≈ -30 dB), unmuted.
+    /// Default: 50% volume (≈ -30 dB), unmuted, `Everyday` tuning.
     fn default() -> Self {
         // 50% from PERCENT_TO_RAW: index 50 = raw 114 (-30 dB).
         Self {
             level_raw: 114,
             muted: false,
+            tuning: AmpTuning::default(),
         }
     }
 }
@@ -48,7 +296,11 @@ impl AmpState {
                 Self::MAX_RAW
             )));
         }
-        Ok(Self { level_raw, muted })
+        Ok(Self {
+            level_raw,
+            muted,
+            tuning: AmpTuning::default(),
+        })
     }
 
     /// Get the level that is (or should be) live on the hardware mixer.
@@ -65,7 +317,7 @@ impl AmpState {
     pub fn with_percent(self, percent: u8, curve: &PercentToRaw) -> Self {
         Self {
             level_raw: curve[percent as usize],
-            muted: self.muted,
+            ..self
         }
     }
 
