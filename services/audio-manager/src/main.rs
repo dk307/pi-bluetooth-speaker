@@ -277,9 +277,10 @@ async fn run_i2c_mode(config: Config) -> anyhow::Result<()> {
 
         let dsp_device = speaker_dsp::DspDevice::new();
         let watcher_cmd_tx = cmd_tx.clone();
-        tokio::spawn(dsp_watch::run(
+        tokio::spawn(dsp_watch::run_with_sources(
             dsp_device.clone(),
             watcher_cmd_tx,
+            Some(source_cmd_tx.clone()),
             Duration::from_millis(config.dsp_poll_interval_ms),
         ));
         let source_control: Arc<dyn crate::sources::control::SourceControl> =

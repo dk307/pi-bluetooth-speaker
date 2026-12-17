@@ -389,3 +389,116 @@ async fn spawn_uac2_watcher_recovers_missing_card_and_exits_on_rx_drop() {
     drop(rx);
     handle.await.expect("watcher joins cleanly");
 }
+
+#[tokio::test]
+async fn usb_streaming_wire_state_follows_dsp_running() {
+    use audio_manager::sources::dbus_sources::{SourceCommand, SourceCommandKind};
+    use audio_manager::sources::uac2_watch::SourceConnection;
+
+    let dir = speaker_common::diag::ScopedTempDir::new("usb-dsp-gate-test");
+    let config_path = dir.path().join("crossover.yml");
+    std::fs::write(&config_path, SAMPLE_YAML).expect("write crossover");
+    let state_path = dir.path().join("source-state.json");
+
+    let registry = SourceRegistry::default_appliance();
+    let snapshot = AudioSourcesSnapshot::new(AutoSwitchPolicy::LastPlayWins);
+    let (dsp, _dsp_mock) = DspDevice::new_mocked();
+    let (ctrl, _ctrl_mock) = SourceController::new_mocked();
+
+    let mut mgr = SourceManager::new(
+        registry,
+        SourceManagerConfig {
+            camilladsp_config_path: config_path,
+            source_state_path: state_path,
+            default_policy: AutoSwitchPolicy::LastPlayWins,
+        },
+        dsp,
+        Arc::new(ctrl),
+        snapshot.clone(),
+        None,
+    );
+
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel(16);
+    let (evt_tx, evt_rx) = tokio::sync::mpsc::channel(16);
+    let task = tokio::spawn(async move {
+        mgr.run_with_events(cmd_rx, evt_rx).await;
+    });
+
+    // Seed all 3 watchers with USB open at 48 kHz.
+    evt_tx
+        .send((
+            SourceId::parse("bluetooth").unwrap(),
+            SourceWatchEvent {
+                connection: SourceConnection::AlwaysAvailable,
+                streaming: false,
+                rate_hz: 48_000,
+                capture_device: None,
+            },
+            false,
+        ))
+        .await
+        .unwrap();
+    evt_tx
+        .send((
+            SourceId::parse("rmpd").unwrap(),
+            SourceWatchEvent {
+                connection: SourceConnection::AlwaysAvailable,
+                streaming: false,
+                rate_hz: 48_000,
+                capture_device: None,
+            },
+            false,
+        ))
+        .await
+        .unwrap();
+    evt_tx
+        .send((
+            SourceId::parse("usb").unwrap(),
+            SourceWatchEvent {
+                connection: SourceConnection::Connected,
+                streaming: true,
+                rate_hz: 48_000,
+                capture_device: None,
+            },
+            true,
+        ))
+        .await
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(snapshot.active_source_str(), "usb");
+
+    let usb_state = || {
+        snapshot
+            .sources_tuples()
+            .into_iter()
+            .find(|(id, _, _, _, _, _)| id == "usb")
+            .map(|(_, _, state, _, _, _)| state)
+            .unwrap()
+    };
+
+    // When DSP is stopped (host silent/paused), USB wire state must be "connected".
+    cmd_tx
+        .send(SourceCommand::fire_and_forget(
+            SourceCommandKind::DspRunning(false),
+        ))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(snapshot.active_source_str(), "usb");
+    assert_eq!(usb_state(), "connected");
+
+    // When DSP starts running, USB wire state transitions to "streaming".
+    cmd_tx
+        .send(SourceCommand::fire_and_forget(
+            SourceCommandKind::DspRunning(true),
+        ))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(usb_state(), "streaming");
+
+    drop(cmd_tx);
+    drop(evt_tx);
+    let _ = task.await;
+}

@@ -18,12 +18,14 @@ use crate::rate_watch::{
     DspRouteRequest, LoopbackState, RateWatchController, apply_route_request,
     reconcile_route_with_engine, spawn_subdevice_watcher,
 };
-use crate::sources::arbiter::{ArbiterOutcome, DspTarget, SourceArbiter};
+use crate::sources::arbiter::{ArbiterOutcome, DspTarget, SourceArbiter, SourceStatusView};
 use crate::sources::control::SourceControl;
 use crate::sources::dbus_sources::{
     AudioSourcesSnapshot, SourceCommand, SourceCommandKind, emit_property_changes,
 };
-use crate::sources::registry::{AutoSwitchPolicy, ControlSpec, SourceId, SourceRegistry};
+use crate::sources::registry::{
+    AutoSwitchPolicy, CaptureSpec, ControlSpec, SourceId, SourceRegistry,
+};
 use crate::sources::state_file::{PersistedSourceState, SourceStateFile};
 use crate::sources::uac2_watch::{SourceConnection, SourceWatchEvent, spawn_uac2_watcher};
 
@@ -50,6 +52,7 @@ pub struct SourceManager {
     dbus: Option<(Connection, SignalEmitter<'static>)>,
     desired_route: Option<DspRouteRequest>,
     last_sources_digest: Vec<(SourceId, &'static str, u32, bool)>,
+    dsp_running: Option<bool>,
 }
 
 impl SourceManager {
@@ -80,13 +83,13 @@ impl SourceManager {
         };
         let arbiter = SourceArbiter::new(registry, persisted);
         let initial_views = arbiter.status_views();
+        let last_sources_digest = snapshot_digest(&initial_views);
         snapshot.update(
             arbiter.active().cloned(),
             arbiter.pinned().cloned(),
             arbiter.policy(),
             initial_views,
         );
-        let last_sources_digest = snapshot_digest(&arbiter);
 
         Self {
             arbiter,
@@ -99,6 +102,7 @@ impl SourceManager {
             dbus,
             desired_route: None,
             last_sources_digest,
+            dsp_running: None,
         }
     }
 
@@ -305,6 +309,11 @@ impl SourceManager {
             SourceCommandKind::BluetoothActiveDevice(active) => {
                 self.arbiter.on_bluetooth_active(active)
             }
+            SourceCommandKind::DspRunning(running) => {
+                self.dsp_running = Some(running);
+                self.publish_snapshot(false, false, false).await;
+                return Ok(());
+            }
         };
         self.apply_outcome(outcome, false).await;
         Ok(())
@@ -345,27 +354,57 @@ impl SourceManager {
             }
         }
 
-        let new_digest = snapshot_digest(&self.arbiter);
+        self.publish_snapshot(
+            outcome.active_changed.is_some(),
+            outcome.pinned_changed.is_some(),
+            outcome.policy_changed.is_some(),
+        )
+        .await;
+    }
+
+    fn effective_status_views(&self) -> Vec<SourceStatusView> {
+        let mut views = self.arbiter.status_views();
+        if self.dsp_running == Some(false) {
+            for view in &mut views {
+                if view.is_active
+                    && view.state == "streaming"
+                    && self
+                        .arbiter
+                        .registry()
+                        .get(&view.id)
+                        .is_some_and(|def| matches!(def.capture, CaptureSpec::AlsaDirect { .. }))
+                {
+                    view.state = "connected";
+                }
+            }
+        }
+        views
+    }
+
+    async fn publish_snapshot(
+        &mut self,
+        active_changed: bool,
+        pinned_changed: bool,
+        policy_changed: bool,
+    ) {
+        let views = self.effective_status_views();
+        let new_digest = snapshot_digest(&views);
         let sources_changed = new_digest != self.last_sources_digest;
-        if sources_changed
-            || outcome.active_changed.is_some()
-            || outcome.pinned_changed.is_some()
-            || outcome.policy_changed.is_some()
-        {
+        if sources_changed || active_changed || pinned_changed || policy_changed {
             self.last_sources_digest = new_digest;
             self.snapshot.update(
                 self.arbiter.active().cloned(),
                 self.arbiter.pinned().cloned(),
                 self.arbiter.policy(),
-                self.arbiter.status_views(),
+                views,
             );
             if let Some((conn, emitter)) = self.dbus.as_ref() {
                 emit_property_changes(
                     conn,
                     emitter,
-                    outcome.active_changed.is_some(),
-                    outcome.pinned_changed.is_some(),
-                    outcome.policy_changed.is_some(),
+                    active_changed,
+                    pinned_changed,
+                    policy_changed,
                     sources_changed,
                 )
                 .await;
@@ -383,11 +422,10 @@ fn route_request_from_target(target: DspTarget) -> DspRouteRequest {
     }
 }
 
-fn snapshot_digest(arbiter: &SourceArbiter) -> Vec<(SourceId, &'static str, u32, bool)> {
-    arbiter
-        .status_views()
-        .into_iter()
-        .map(|v| (v.id, v.state, v.sample_rate_hz, v.is_active))
+fn snapshot_digest(views: &[SourceStatusView]) -> Vec<(SourceId, &'static str, u32, bool)> {
+    views
+        .iter()
+        .map(|v| (v.id.clone(), v.state, v.sample_rate_hz, v.is_active))
         .collect()
 }
 

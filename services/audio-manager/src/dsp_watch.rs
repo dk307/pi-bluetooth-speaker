@@ -33,6 +33,7 @@ use tracing::{debug, info, warn};
 use speaker_dsp::{DspDevice, ProcessingState};
 
 use crate::amp_controller::{AmpCommand, AmpCommandKind};
+use crate::sources::dbus_sources::{SourceCommand, SourceCommandKind};
 
 /// Minimum effective poll interval (guards a zero/1 ms config value).
 /// Lower bound for the adaptive poll interval (exposed for the test suite,
@@ -184,7 +185,23 @@ const MAX_START_RETRIES: u32 = 15;
 /// Hardware/WS faults are logged (state held, §4.5) and never close the
 /// loop; the loop reconnects with `poll_interval(idle_interval, lifecycle)`
 /// and exits only when the command channel closes.
+#[allow(
+    dead_code,
+    reason = "library entry point for callers without source-manager forwarding"
+)]
 pub async fn run(device: DspDevice, commands: mpsc::Sender<AmpCommand>, idle_interval: Duration) {
+    run_with_sources(device, commands, None, idle_interval).await;
+}
+
+/// Like [`run`], also forwarding `DspRunning(bool)` lifecycle edges to
+/// `source_commands` so `AudioSources1` distinguishes active USB playback
+/// from a silent open UAC2 PCM stream.
+pub async fn run_with_sources(
+    device: DspDevice,
+    commands: mpsc::Sender<AmpCommand>,
+    source_commands: Option<mpsc::Sender<SourceCommand>>,
+    idle_interval: Duration,
+) {
     let mut tracker = LifecycleTracker::new();
     info!(
         reconnect_interval_ms = idle_interval.as_millis() as u64,
@@ -192,6 +209,7 @@ pub async fn run(device: DspDevice, commands: mpsc::Sender<AmpCommand>, idle_int
     );
     let mut telemetry_failed = false;
     let mut start_retries: u32 = 0;
+    let mut last_source_running: Option<bool> = None;
 
     loop {
         if commands.is_closed() {
@@ -234,6 +252,17 @@ pub async fn run(device: DspDevice, commands: mpsc::Sender<AmpCommand>, idle_int
                                 start_retries = 0;
                                 pending_stalled = false;
                             }
+                            let source_running = tracker.lifecycle() == EmittedLifecycle::Running;
+                            if last_source_running != Some(source_running)
+                                && let Some(src_tx) = &source_commands
+                            {
+                                last_source_running = Some(source_running);
+                                let _ = src_tx
+                                    .send(SourceCommand::fire_and_forget(
+                                        SourceCommandKind::DspRunning(source_running),
+                                    ))
+                                    .await;
+                            }
                             if let Some(kind) = edge {
                                 info!(?kind, "DSP lifecycle edge");
                                 if commands
@@ -251,6 +280,14 @@ pub async fn run(device: DspDevice, commands: mpsc::Sender<AmpCommand>, idle_int
                             if let Some(kind) = tracker.step(&ProcessingState::Stalled) {
                                 info!(?kind, "DSP lifecycle edge (stalled confirmed)");
                                 start_retries = 0;
+                                if let Some(src_tx) = &source_commands {
+                                    last_source_running = Some(false);
+                                    let _ = src_tx
+                                        .send(SourceCommand::fire_and_forget(
+                                            SourceCommandKind::DspRunning(false),
+                                        ))
+                                        .await;
+                                }
                                 if commands
                                     .send(AmpCommand::fire_and_forget(kind))
                                     .await
