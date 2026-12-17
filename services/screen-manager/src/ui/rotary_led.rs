@@ -257,6 +257,7 @@ impl RotaryLedController {
         }
         if input.test_in_progress {
             // Force a fresh status write as soon as the diagnostics sweep finishes.
+            self.interaction_until = None;
             self.last_written = None;
             return None;
         }
@@ -268,11 +269,14 @@ impl RotaryLedController {
             return self.commit_if_changed(RgbColor::OFF);
         }
 
-        if self.interaction_until.is_some_and(|until| now >= until) {
+        if input.amp_fault
+            || input.booting
+            || self.interaction_until.is_some_and(|until| now >= until)
+        {
             self.interaction_until = None;
         }
 
-        if !input.amp_fault && !input.booting && self.interaction_until.is_some() {
+        if self.interaction_until.is_some() {
             return self.commit_if_changed(RgbColor::WHITE);
         }
 
@@ -337,9 +341,7 @@ impl RotaryLedController {
         self.interaction_until = None;
         self.active_pattern = None;
         self.pattern_since = None;
-        if self.last_written == Some(RgbColor::OFF) {
-            return;
-        }
+        // Always write OFF at shutdown; diagnostics or external writes may have changed the LED.
         if let Err(err) = encoder.set_leds(RgbColor::OFF) {
             tracing::debug!(error = %err.summary(), "Failed to turn off rotary LED on shutdown");
             self.last_written = None;

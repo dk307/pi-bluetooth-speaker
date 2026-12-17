@@ -185,6 +185,25 @@ const MAX_START_RETRIES: u32 = 15;
 /// Hardware/WS faults are logged (state held, §4.5) and never close the
 /// loop; the loop reconnects with `poll_interval(idle_interval, lifecycle)`
 /// and exits only when the command channel closes.
+async fn forward_dsp_running(
+    source_commands: Option<&mpsc::Sender<SourceCommand>>,
+    last: &mut Option<bool>,
+    running: bool,
+) {
+    if *last == Some(running) {
+        return;
+    }
+    if let Some(src_tx) = source_commands {
+        *last = Some(running);
+        let _ = src_tx
+            .send(SourceCommand::fire_and_forget(
+                SourceCommandKind::DspRunning(running),
+            ))
+            .await;
+    }
+}
+
+/// Library entry point for callers without source-manager forwarding.
 #[allow(
     dead_code,
     reason = "library entry point for callers without source-manager forwarding"
@@ -253,16 +272,12 @@ pub async fn run_with_sources(
                                 pending_stalled = false;
                             }
                             let source_running = tracker.lifecycle() == EmittedLifecycle::Running;
-                            if last_source_running != Some(source_running)
-                                && let Some(src_tx) = &source_commands
-                            {
-                                last_source_running = Some(source_running);
-                                let _ = src_tx
-                                    .send(SourceCommand::fire_and_forget(
-                                        SourceCommandKind::DspRunning(source_running),
-                                    ))
-                                    .await;
-                            }
+                            forward_dsp_running(
+                                source_commands.as_ref(),
+                                &mut last_source_running,
+                                source_running,
+                            )
+                            .await;
                             if let Some(kind) = edge {
                                 info!(?kind, "DSP lifecycle edge");
                                 if commands
@@ -280,14 +295,12 @@ pub async fn run_with_sources(
                             if let Some(kind) = tracker.step(&ProcessingState::Stalled) {
                                 info!(?kind, "DSP lifecycle edge (stalled confirmed)");
                                 start_retries = 0;
-                                if let Some(src_tx) = &source_commands {
-                                    last_source_running = Some(false);
-                                    let _ = src_tx
-                                        .send(SourceCommand::fire_and_forget(
-                                            SourceCommandKind::DspRunning(false),
-                                        ))
-                                        .await;
-                                }
+                                forward_dsp_running(
+                                    source_commands.as_ref(),
+                                    &mut last_source_running,
+                                    false,
+                                )
+                                .await;
                                 if commands
                                     .send(AmpCommand::fire_and_forget(kind))
                                     .await

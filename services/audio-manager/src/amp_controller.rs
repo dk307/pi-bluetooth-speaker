@@ -634,16 +634,16 @@ impl AmpController {
                 let previous_offset = self.thermal_offset_raw;
                 self.thermal_offset_raw = 0;
                 let restored = self.effective_raw();
-                info!(
-                    level = restored,
-                    "Thermal warning cleared; restoring user level"
-                );
                 let res = self.write_hw_level(restored).await;
                 if res.is_err() {
                     self.thermal_offset_raw = previous_offset;
                 }
                 self.sync_fault_flag();
                 res?;
+                info!(
+                    level = restored,
+                    "Thermal warning cleared; restoring user level"
+                );
             }
             if self.ctrl == CtrlState::Playing {
                 self.sync_fault_flag();
