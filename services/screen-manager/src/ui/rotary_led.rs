@@ -279,7 +279,18 @@ impl RotaryLedController {
         let pattern = resolve_pattern(input);
         if self.active_pattern != Some(pattern) {
             self.active_pattern = Some(pattern);
-            self.pattern_since = Some(now);
+            // If the LED is already showing the blink's `on` color (e.g.
+            // Playing -> Paused/Idle on the same source), start in the `off`
+            // phase so the blink is immediately visible instead of waiting a
+            // full half-period.
+            let start_off = matches!(
+                pattern,
+                LedPattern::Blink { on, .. } if self.last_written == Some(on)
+            );
+            self.pattern_since = match (start_off, pattern) {
+                (true, LedPattern::Blink { half_period, .. }) => now.checked_sub(half_period),
+                _ => Some(now),
+            };
         }
         let elapsed = self
             .pattern_since

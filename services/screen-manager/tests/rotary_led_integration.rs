@@ -275,6 +275,31 @@ fn controller_writes_only_on_change_and_handles_interaction_flash() {
 }
 
 #[test]
+fn solid_to_same_color_blink_transitions_immediately_without_half_period_delay() {
+    let (encoder, mock) = EncoderDevice::new_mocked();
+    let mut ctrl = RotaryLedController::new();
+    let t0 = Instant::now();
+
+    let playing = RotaryLedInput {
+        active_source: MediaSourceKind::Mpd,
+        playing: true,
+        network_connected: Some(true),
+        ..RotaryLedInput::default()
+    };
+    ctrl.sync_to_device(&playing, &encoder, t0);
+    assert_eq!(mock.led_color(), RgbColor::GREEN);
+
+    // Pausing MPD keeps GREEN as the blink `on` color, so the controller must
+    // immediately switch to OFF instead of staying solid for 1000 ms.
+    let paused = RotaryLedInput {
+        playing: false,
+        ..playing
+    };
+    ctrl.sync_to_device(&paused, &encoder, t0 + Duration::from_millis(50));
+    assert_eq!(mock.led_color(), RgbColor::OFF);
+}
+
+#[test]
 fn controller_recovers_after_mock_write_fault() {
     let (encoder, mock) = EncoderDevice::new_mocked();
     let mut ctrl = RotaryLedController::new();
