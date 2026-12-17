@@ -292,7 +292,9 @@ impl RotaryLedController {
                 LedPattern::Blink { on, .. } if self.last_written == Some(on)
             );
             self.pattern_since = match (start_off, pattern) {
-                (true, LedPattern::Blink { half_period, .. }) => now.checked_sub(half_period),
+                (true, LedPattern::Blink { half_period, .. }) => {
+                    now.checked_sub(half_period).or(Some(now))
+                }
                 _ => Some(now),
             };
         }

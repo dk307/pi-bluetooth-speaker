@@ -618,15 +618,19 @@ impl AmpController {
     /// # Errors
     /// Propagated hardware faults; callers log and keep running.
     pub async fn handle_safety_tick(&mut self) -> AmpResult<()> {
+        let res = self.handle_safety_tick_inner().await;
+        self.sync_fault_flag();
+        res
+    }
+
+    async fn handle_safety_tick_inner(&mut self) -> AmpResult<()> {
         debug!("Safety tick");
         // A `Faulted` controller must keep retrying recovery every tick:
         // staying faulted forever (because the recovery's first attempt
         // failed mid-way) is worse than repeated retry attempts, and the
         // retry path itself re-mutes before anything else.
         if self.ctrl == CtrlState::Faulted {
-            let res = self.recover_and_resume().await;
-            self.sync_fault_flag();
-            return res;
+            return self.recover_and_resume().await;
         }
         let flags = self.device.read_live_errors_async().await?;
         if flags == speaker_hardware::AmpErrorFlags::NONE {
@@ -634,25 +638,20 @@ impl AmpController {
                 let previous_offset = self.thermal_offset_raw;
                 self.thermal_offset_raw = 0;
                 let restored = self.effective_raw();
-                let res = self.write_hw_level(restored).await;
-                if res.is_err() {
+                if let Err(e) = self.write_hw_level(restored).await {
                     self.thermal_offset_raw = previous_offset;
+                    return Err(e);
                 }
-                self.sync_fault_flag();
-                res?;
                 info!(
                     level = restored,
                     "Thermal warning cleared; restoring user level"
                 );
             }
             if self.ctrl == CtrlState::Playing {
-                self.sync_fault_flag();
                 return Ok(());
             }
         }
-        let res = self.handle_faults(flags).await;
-        self.sync_fault_flag();
-        res
+        self.handle_faults(flags).await
     }
 
     /// Confirm a critical fault reading before running a destructive `/ENABLE`
