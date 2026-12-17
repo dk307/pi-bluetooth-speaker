@@ -28,7 +28,7 @@ pub mod marquee;
 pub(crate) mod network_controller;
 pub mod now_playing;
 pub mod playlists;
-pub mod rotary_led;
+pub(crate) mod rotary_led;
 pub mod runtime;
 pub(crate) mod shell;
 pub mod sources_worker;

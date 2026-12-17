@@ -350,6 +350,11 @@ async fn run_i2c_mode(config: Config) -> anyhow::Result<()> {
         .await;
     signal_task.abort();
     fault_task.abort();
+    if let Err(e) = fault_task.await
+        && e.is_panic()
+    {
+        std::panic::resume_unwind(e.into_panic());
+    }
 
     // 8. Graceful shutdown: persist state and release the D-Bus name.
     let final_state = *mirror.lock().await;

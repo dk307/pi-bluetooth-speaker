@@ -303,8 +303,19 @@ impl AmpVolumeClient {
             AmpVolumeBackend::Hardware(amp) => {
                 let level: u8 = amp.get_property("Level").map_err(VolumeError::bus)?;
                 let muted: bool = amp.get_property("Muted").map_err(VolumeError::bus)?;
-                // Graceful fallback if an older audio-manager lacks FaultActive.
-                let fault_active: bool = amp.get_property("FaultActive").unwrap_or(false);
+                // Graceful fallback only when an older audio-manager lacks FaultActive;
+                // transport/timeout errors must propagate via VolumeError::bus.
+                let fault_active: bool = amp
+                    .get_property("FaultActive")
+                    .or_else(|e| match e {
+                        zbus::Error::FDO(ref fdo)
+                            if matches!(**fdo, zbus::fdo::Error::UnknownProperty(_)) =>
+                        {
+                            Ok(false)
+                        }
+                        other => Err(other),
+                    })
+                    .map_err(VolumeError::bus)?;
                 Ok(AmpVolumeState::new(level, muted).with_fault_active(fault_active))
             }
             AmpVolumeBackend::Mock(state) => {
