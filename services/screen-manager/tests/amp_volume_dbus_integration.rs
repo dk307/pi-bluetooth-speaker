@@ -364,3 +364,55 @@ fn fault_active_signal_updates_worker_state() {
     running.store(false, Ordering::Relaxed);
     worker.join().expect("worker panicked");
 }
+
+#[test]
+fn state_falls_back_when_fault_active_property_is_absent() {
+    struct FakeLegacyAmp {
+        level: u8,
+        muted: bool,
+    }
+
+    #[zbus::interface(name = "org.speaker.AudioManager1")]
+    impl FakeLegacyAmp {
+        #[zbus(property)]
+        fn level(&self) -> u8 {
+            self.level
+        }
+
+        #[zbus(property)]
+        fn muted(&self) -> bool {
+            self.muted
+        }
+    }
+
+    let (kill, address) = spawn_private_bus();
+    let server = zbus::blocking::connection::Builder::address(address.as_str())
+        .unwrap()
+        .name("org.speaker.AudioManager")
+        .unwrap()
+        .serve_at(
+            "/org/speaker/amp",
+            FakeLegacyAmp {
+                level: 42,
+                muted: true,
+            },
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let client_conn = zbus::blocking::connection::Builder::address(address.as_str())
+        .unwrap()
+        .build()
+        .unwrap();
+    let client = AmpVolumeClient::with_connection(&client_conn).unwrap();
+
+    let state = client
+        .state()
+        .expect("legacy amp without FaultActive should succeed");
+    assert_eq!(state.level, 42);
+    assert!(state.muted);
+    assert!(!state.fault_active);
+
+    drop(server);
+    drop(kill);
+}

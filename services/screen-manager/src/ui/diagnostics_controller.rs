@@ -351,6 +351,15 @@ struct LedTestLease {
     flag: Arc<AtomicBool>,
 }
 
+impl LedTestLease {
+    fn acquire(flag: &Arc<AtomicBool>) -> Self {
+        flag.store(true, Ordering::Release);
+        Self {
+            flag: Arc::clone(flag),
+        }
+    }
+}
+
 impl Drop for LedTestLease {
     fn drop(&mut self) {
         self.flag.store(false, Ordering::Release);
@@ -422,10 +431,7 @@ impl EncoderTelemetry for ScreenEncoderAdapter {
                 message: "Encoder not initialized".into(),
             };
         };
-        self.led_test_active.store(true, Ordering::Release);
-        let _lease = LedTestLease {
-            flag: Arc::clone(&self.led_test_active),
-        };
+        let _lease = LedTestLease::acquire(&self.led_test_active);
         let prev = dev.read_status().map_or(RgbColor::OFF, |s| s.led_color);
         for color in [RgbColor::RED, RgbColor::GREEN, RgbColor::BLUE, prev] {
             if let Err(e) = dev.set_leds(color) {

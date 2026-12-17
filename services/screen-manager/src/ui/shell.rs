@@ -2536,6 +2536,7 @@ impl AppShell {
             booting,
             boot_failed,
             muted: self.is_muted(),
+            // BT devices screen mode 2 == pairing modal (see `bt_devices_mode` in appwindow.slint).
             bt_pairing: self.window.get_bt_devices_mode() == 2 || self.window.get_bt_scanning(),
             bt_connected: self.window.get_bt_connected(),
             active_source: self.active_source.borrow().clone(),

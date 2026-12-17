@@ -641,6 +641,7 @@ impl AmpController {
                 self.sync_fault_flag();
             }
             if self.ctrl == CtrlState::Playing {
+                self.sync_fault_flag();
                 return Ok(());
             }
         }
