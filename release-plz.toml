@@ -41,6 +41,12 @@ git_tag_name = "boot-splash-v{{ version }}"
 name = "bt-manager"
 version_group = "appliance"
 
+# Temporary tag override until a shared vX.Y.Z tag includes diagnostics (see docs/releasing.md).
+[[package]]
+name = "diagnostics"
+version_group = "appliance"
+git_tag_name = "diagnostics-v{{ version }}"
+
 [[package]]
 name = "screen-manager"
 version_group = "appliance"
@@ -51,6 +57,7 @@ changelog_include = [
     "audio-manager",
     "boot-splash",
     "bt-manager",
+    "diagnostics",
     "screen-manager",
     "speaker-bluetooth",
     "speaker-common",

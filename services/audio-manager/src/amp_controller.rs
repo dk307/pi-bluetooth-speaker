@@ -637,8 +637,9 @@ impl AmpController {
                     level = restored,
                     "Thermal warning cleared; restoring user level"
                 );
-                self.write_hw_level(restored).await?;
+                let res = self.write_hw_level(restored).await;
                 self.sync_fault_flag();
+                res?;
             }
             if self.ctrl == CtrlState::Playing {
                 self.sync_fault_flag();
