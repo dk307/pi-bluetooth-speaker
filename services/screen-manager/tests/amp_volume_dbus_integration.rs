@@ -24,6 +24,7 @@ use zbus::blocking::Proxy;
 struct FakeAmp {
     level: AtomicU8,
     muted: AtomicBool,
+    fault_active: AtomicBool,
     /// When set, the next `SetLevel`/`SetMute` call fails (fault injection).
     fail_next: AtomicBool,
 }
@@ -38,6 +39,22 @@ impl FakeAmp {
     #[zbus(property)]
     fn muted(&self) -> bool {
         self.muted.load(Ordering::Relaxed)
+    }
+
+    #[zbus(property)]
+    fn fault_active(&self) -> bool {
+        self.fault_active.load(Ordering::Relaxed)
+    }
+
+    /// Test-only hook: sets `FaultActive` and emits `PropertiesChanged`.
+    async fn set_fault_active(
+        &self,
+        active: bool,
+        #[zbus(signal_emitter)] emitter: zbus::object_server::SignalEmitter<'_>,
+    ) -> Result<(), zbus::fdo::Error> {
+        self.fault_active.store(active, Ordering::Relaxed);
+        Self::fault_active_changed(self, &emitter).await?;
+        Ok(())
     }
 
     /// Screen-initiated level write (`AmpVolumeClient::apply` path).
@@ -123,6 +140,7 @@ impl Harness {
                 FakeAmp {
                     level: AtomicU8::new(initial_level),
                     muted: AtomicBool::new(false),
+                    fault_active: AtomicBool::new(false),
                     fail_next: AtomicBool::new(false),
                 },
             )
@@ -302,4 +320,47 @@ fn drain_idle_wakes_on_change_notification_and_command() {
     let (commands, changed) = queue.drain_idle(Duration::from_millis(20));
     assert_eq!(commands, Vec::<AmpVolumeCommand>::new());
     assert!(!changed);
+}
+
+#[test]
+fn fault_active_signal_updates_worker_state() {
+    let h = Harness::new(30);
+    let shared = Arc::new(Mutex::new(BtSharedUpdate::default()));
+    let queue = AmpVolumeCommandQueue::new();
+    let running = Arc::new(AtomicBool::new(true));
+
+    let worker = std::thread::spawn({
+        let client = h.client;
+        let shared = Arc::clone(&shared);
+        let queue = queue.clone();
+        let running = Arc::clone(&running);
+        move || run_worker(&client, &shared, &queue, &running)
+    });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while shared.lock().unwrap().amp_volume.is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "initial publish missing"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!shared.lock().unwrap().amp_volume.unwrap().fault_active);
+
+    h.fake.call::<_, _, ()>("SetFaultActive", &(true,)).unwrap();
+    while !shared
+        .lock()
+        .unwrap()
+        .amp_volume
+        .is_some_and(|s| s.fault_active)
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "FaultActive=true never propagated"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    running.store(false, Ordering::Relaxed);
+    worker.join().expect("worker panicked");
 }

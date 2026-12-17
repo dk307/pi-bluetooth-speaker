@@ -148,6 +148,8 @@ pub enum SettingId {
     CodecHudTimeoutMs,
     /// Automatic ambient-light brightness control (`Manual` vs `Auto`).
     AutoBrightness,
+    /// EC12 rotary encoder RGB status LED (`Off` vs `On`).
+    RotaryLed,
     /// Automatically open the visualizer after playback starts (`Off` vs `On`).
     VisualizerAutoStart,
     /// Delay in seconds before auto-starting the visualizer (`1..=60` s).
@@ -194,7 +196,7 @@ pub enum SettingId {
 
 impl SettingId {
     /// All variants of [`SettingId`], used to prove catalog completeness at compile time.
-    pub const ALL: [Self; 104] = [
+    pub const ALL: [Self; 105] = [
         Self::CoverThemeMode,
         Self::TitleDisplayMode,
         Self::MarqueeFps,
@@ -203,6 +205,7 @@ impl SettingId {
         Self::VolumeHudFadeMs,
         Self::CodecHudTimeoutMs,
         Self::AutoBrightness,
+        Self::RotaryLed,
         Self::VisualizerAutoStart,
         Self::VisualizerAutoStartSecs,
         Self::DefaultVisualizer,
@@ -320,6 +323,7 @@ impl SettingId {
             Self::VolumeHudFadeMs => "volume_hud_fade_ms",
             Self::CodecHudTimeoutMs => "codec_hud_timeout_ms",
             Self::AutoBrightness => "auto_brightness",
+            Self::RotaryLed => "rotary_led",
             Self::VisualizerAutoStart => "visualizer_auto_start",
             Self::VisualizerAutoStartSecs => "visualizer_auto_start_secs",
             Self::DefaultVisualizer => "default_visualizer",
@@ -482,6 +486,15 @@ pub const SETTINGS_CATALOG: &[SettingDescriptor] = &[
         control: SettingControl::TwoOption {
             left_label: "Manual",
             right_label: "Auto",
+        },
+    },
+    SettingDescriptor {
+        id: SettingId::RotaryLed,
+        label: "Rotary LED",
+        tier: SettingTier::Basic,
+        control: SettingControl::TwoOption {
+            left_label: "Off",
+            right_label: "On",
         },
     },
     SettingDescriptor {
@@ -1178,6 +1191,10 @@ pub fn apply_toggle(config: &mut CoreConfig, id: SettingId, right_selected: bool
             config.auto_brightness_enabled = right_selected;
             true
         }
+        SettingId::RotaryLed => {
+            config.rotary_led_enabled = right_selected;
+            true
+        }
         SettingId::VisualizerAutoStart => {
             config.visualizer_auto_start = right_selected;
             true
@@ -1483,6 +1500,7 @@ fn stepper_value(config: &CoreConfig, id: SettingId) -> i32 {
         | SettingId::TitleDisplayMode
         | SettingId::MarqueeFps
         | SettingId::AutoBrightness
+        | SettingId::RotaryLed
         | SettingId::VisualizerAutoStart
         | SettingId::DefaultVisualizer
         | SettingId::VisualizerTilt
@@ -1580,6 +1598,7 @@ fn set_stepper_value(config: &mut CoreConfig, id: SettingId, value: i32) -> bool
         | SettingId::TitleDisplayMode
         | SettingId::MarqueeFps
         | SettingId::AutoBrightness
+        | SettingId::RotaryLed
         | SettingId::VisualizerAutoStart
         | SettingId::DefaultVisualizer
         | SettingId::VisualizerTilt
@@ -1677,6 +1696,7 @@ fn two_option_is_right(config: &CoreConfig, id: SettingId) -> bool {
         SettingId::TitleDisplayMode => config.title_display_mode.is_split(),
         SettingId::MarqueeFps => config.marquee_fps == MarqueeFps::FPS_60,
         SettingId::AutoBrightness => config.auto_brightness_enabled,
+        SettingId::RotaryLed => config.rotary_led_enabled,
         SettingId::VisualizerAutoStart => config.visualizer_auto_start,
         SettingId::VisualizerFps => config.visualizer_force_60fps,
         SettingId::MpdTrackArtLookup => config.cover_art.mpd_track_art_lookup,

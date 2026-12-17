@@ -141,6 +141,7 @@ fn catalog_toggle_helpers_apply_every_two_option_arm() {
     type BoolToggle = (SettingId, fn(&CoreConfig) -> bool);
     let bool_toggles: &[BoolToggle] = &[
         (SettingId::AutoBrightness, |c| c.auto_brightness_enabled),
+        (SettingId::RotaryLed, |c| c.rotary_led_enabled),
         (
             SettingId::Linear(
                 screen_manager::config::VisualizerMode::SpectrumBars,

@@ -227,14 +227,33 @@ async fn run_i2c_mode(config: Config) -> anyhow::Result<()> {
     let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>(1);
 
     let mirror = controller.mirror();
+    let fault_flag = controller.fault_flag();
+    let mut fault_rx = controller.subscribe_fault();
     let interface =
         AudioManagerInterface::with_commands(mirror.clone(), state_file.clone(), cmd_tx.clone())
-            .with_diag_channel(diag_tx);
+            .with_diag_channel(diag_tx)
+            .with_fault_flag(fault_flag);
     connection
         .object_server()
         .at("/org/speaker/amp", interface)
         .await
         .context("Failed to export D-Bus object")?;
+
+    let fault_conn = connection.clone();
+    let fault_task = tokio::spawn(async move {
+        while fault_rx.changed().await.is_ok() {
+            if let Ok(iface_ref) = fault_conn
+                .object_server()
+                .interface::<_, AudioManagerInterface>("/org/speaker/amp")
+                .await
+            {
+                let iface = iface_ref.get().await;
+                if let Err(e) = iface.fault_active_changed(iface_ref.signal_emitter()).await {
+                    tracing::debug!(error = %e, "Failed to emit FaultActive PropertiesChanged");
+                }
+            }
+        }
+    });
 
     // 6b. Multi-source arbiter + CamillaDSP input router (/org/speaker/sources).
     // 6b & 6c. DSP stream-lifecycle watcher + multi-source router (plan §11.3):
@@ -330,6 +349,7 @@ async fn run_i2c_mode(config: Config) -> anyhow::Result<()> {
         .run(cmd_rx, Some(edge_rx), shutdown_rx, config.safety_tick)
         .await;
     signal_task.abort();
+    fault_task.abort();
 
     // 8. Graceful shutdown: persist state and release the D-Bus name.
     let final_state = *mirror.lock().await;

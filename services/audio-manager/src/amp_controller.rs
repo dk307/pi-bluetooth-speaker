@@ -24,6 +24,7 @@
 //! strictly **after** successful hardware writes (transactional mutation).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -167,6 +168,10 @@ pub struct AmpController {
     /// Serialized diagnostics request channel (handled inside [`Self::run`]).
     diag_tx: mpsc::Sender<tokio::sync::oneshot::Sender<diagnostics::AmpDiag>>,
     diag_rx: mpsc::Receiver<tokio::sync::oneshot::Sender<diagnostics::AmpDiag>>,
+    /// Shared fault-active flag mirrored to D-Bus (`FaultActive` property).
+    fault_active: Arc<AtomicBool>,
+    /// Broadcasts `fault_active` transitions so D-Bus can emit `PropertiesChanged`.
+    fault_tx: tokio::sync::watch::Sender<bool>,
 }
 
 /// Critical faults that warrant a full `/ENABLE` reset recovery (plan
@@ -200,6 +205,7 @@ impl AmpController {
             initial.level_percent(&speaker_hardware::amp::PERCENT_TO_RAW),
         );
         let (diag_tx, diag_rx) = mpsc::channel(8);
+        let (fault_tx, _) = tokio::sync::watch::channel(false);
         Self {
             backend,
             device,
@@ -220,7 +226,40 @@ impl AmpController {
             persist_deadline: None,
             diag_tx,
             diag_rx,
+            fault_active: Arc::new(AtomicBool::new(false)),
+            fault_tx,
         }
+    }
+
+    /// Returns the shared fault-active flag (`true` while `Faulted` or thermally throttled).
+    #[must_use]
+    pub fn fault_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.fault_active)
+    }
+
+    /// Subscribes to `fault_active` transitions (`true` when `Faulted` or thermally throttled).
+    #[must_use]
+    pub fn subscribe_fault(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.fault_tx.subscribe()
+    }
+
+    /// Returns `true` when the controller is currently in a fault or thermal-throttle state.
+    #[must_use]
+    pub fn is_fault_active(&self) -> bool {
+        self.ctrl == CtrlState::Faulted || self.thermal_offset_raw > 0
+    }
+
+    fn sync_fault_flag(&self) {
+        let active = self.is_fault_active();
+        self.fault_active.store(active, Ordering::Release);
+        self.fault_tx.send_if_modified(|prev| {
+            if *prev == active {
+                false
+            } else {
+                *prev = active;
+                true
+            }
+        });
     }
 
     /// Returns a sender for querying serialized amplifier diagnostics from [`Self::run`].
@@ -346,7 +385,9 @@ impl AmpController {
     /// Returns [`AmpError`] on hardware faults (the command is logged and
     /// the prior state preserved per §4.5 transient-error rules).
     pub async fn handle_command(&mut self, cmd: AmpCommandKind) -> AmpResult<()> {
-        self.handle_command_inner(cmd, true).await
+        let res = self.handle_command_inner(cmd, true).await;
+        self.sync_fault_flag();
+        res
     }
 
     async fn handle_command_inner(
@@ -565,7 +606,9 @@ impl AmpController {
             Ok(_) => {}
             Err(e) => debug!(error = %e, "Latched error read failed at edge"),
         }
-        self.handle_faults(flags).await
+        let res = self.handle_faults(flags).await;
+        self.sync_fault_flag();
+        res
     }
 
     /// Event: safety tick (low-frequency telemetry check). Also restores
@@ -581,8 +624,9 @@ impl AmpController {
         // failed mid-way) is worse than repeated retry attempts, and the
         // retry path itself re-mutes before anything else.
         if self.ctrl == CtrlState::Faulted {
-            self.recover_and_resume().await?;
-            return Ok(());
+            let res = self.recover_and_resume().await;
+            self.sync_fault_flag();
+            return res;
         }
         let flags = self.device.read_live_errors_async().await?;
         if flags == speaker_hardware::AmpErrorFlags::NONE {
@@ -594,12 +638,15 @@ impl AmpController {
                     "Thermal warning cleared; restoring user level"
                 );
                 self.write_hw_level(restored).await?;
+                self.sync_fault_flag();
             }
             if self.ctrl == CtrlState::Playing {
                 return Ok(());
             }
         }
-        self.handle_faults(flags).await
+        let res = self.handle_faults(flags).await;
+        self.sync_fault_flag();
+        res
     }
 
     /// Confirm a critical fault reading before running a destructive `/ENABLE`
@@ -673,6 +720,7 @@ impl AmpController {
             if confirmed {
                 warn!(?flags, "Critical amp fault; entering fault recovery");
                 self.ctrl = CtrlState::Faulted;
+                self.sync_fault_flag();
                 self.recover_and_resume().await?;
                 return Ok(());
             }
@@ -1249,6 +1297,7 @@ impl AmpController {
                         break;
                     };
                     let result = self.handle_command_inner(cmd.kind, false).await;
+                    self.sync_fault_flag();
                     if let Some(reply) = cmd.reply {
                         let _ = reply
                             .send(

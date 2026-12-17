@@ -5,6 +5,7 @@
 //! runtime (`M-NO-DBUS-ON-RENDER-THREAD`).
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -343,13 +344,36 @@ impl LightTelemetry for CachedLightAdapter {
 #[derive(Debug, Clone)]
 pub struct ScreenEncoderAdapter {
     device: Option<EncoderDevice>,
+    led_test_active: Arc<AtomicBool>,
+}
+
+struct LedTestLease {
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for LedTestLease {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+    }
 }
 
 impl ScreenEncoderAdapter {
     /// Creates an adapter wrapping the daemon's [`EncoderDevice`], if initialized.
     #[must_use]
-    pub const fn new(device: Option<EncoderDevice>) -> Self {
-        Self { device }
+    pub fn new(device: Option<EncoderDevice>) -> Self {
+        Self::with_test_flag(device, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Creates an adapter sharing `led_test_active` with the status LED controller.
+    #[must_use]
+    pub const fn with_test_flag(
+        device: Option<EncoderDevice>,
+        led_test_active: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            device,
+            led_test_active,
+        }
     }
 }
 
@@ -397,6 +421,10 @@ impl EncoderTelemetry for ScreenEncoderAdapter {
                 success: false,
                 message: "Encoder not initialized".into(),
             };
+        };
+        self.led_test_active.store(true, Ordering::Release);
+        let _lease = LedTestLease {
+            flag: Arc::clone(&self.led_test_active),
         };
         let prev = dev.read_status().map_or(RgbColor::OFF, |s| s.led_color);
         for color in [RgbColor::RED, RgbColor::GREEN, RgbColor::BLUE, prev] {

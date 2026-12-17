@@ -28,6 +28,7 @@ pub mod marquee;
 pub(crate) mod network_controller;
 pub mod now_playing;
 pub mod playlists;
+pub mod rotary_led;
 pub mod runtime;
 pub(crate) mod shell;
 pub mod sources_worker;
@@ -80,6 +81,11 @@ pub use now_playing::{
 pub use playlists::{
     BrowseStatus, PlaylistCommand, PlaylistCommandQueue, PlaylistLevel, PlaylistRow,
     PlaylistSharedUpdate, StationRow, merge_playlist_update, station_count_label,
+};
+#[doc(inline)]
+pub use rotary_led::{
+    AMP_FAULT_HALF_PERIOD, BOOT_HALF_PERIOD, BT_PAIRING_HALF_PERIOD, IDLE_SLOW_HALF_PERIOD,
+    INTERACTION_FLASH_DURATION, LedPattern, RotaryLedController, RotaryLedInput, resolve_pattern,
 };
 #[doc(inline)]
 pub use shell::{AppShell, BtLinkDetails, EncoderVolumeTracker};

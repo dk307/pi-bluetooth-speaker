@@ -1244,6 +1244,10 @@ fn ui_shell_advanced_settings_subscreen_hidden_by_default_and_scrollable() {
 
 #[cfg(feature = "ui")]
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end settings callback and model sync check"
+)]
 fn ui_shell_generic_settings_callbacks_clamp_and_sync_models() {
     use screen_manager::config::{CoreConfig, MarqueeFps};
     use screen_manager::ui::{AppShell, Framebuffer, MainWindow};
@@ -1315,7 +1319,7 @@ fn ui_shell_generic_settings_callbacks_clamp_and_sync_models() {
 
     // Verify basic_settings, visualizer_settings, and advanced_settings models reflect the updated state.
     let basic_rows = shell.window().get_basic_settings();
-    assert_eq!(basic_rows.row_count(), 3);
+    assert_eq!(basic_rows.row_count(), 4);
     assert_eq!(
         basic_rows.row_data(0).unwrap().id.as_str(),
         "cover_theme_mode"
@@ -1326,6 +1330,12 @@ fn ui_shell_generic_settings_callbacks_clamp_and_sync_models() {
     );
     let auto_row = basic_rows.row_data(2).expect("auto_brightness row");
     assert!(!auto_row.is_advanced && auto_row.right_selected && auto_row.id == "auto_brightness");
+    let rotary_led_row = basic_rows.row_data(3).expect("rotary_led row");
+    assert!(
+        !rotary_led_row.is_advanced
+            && rotary_led_row.right_selected
+            && rotary_led_row.id == "rotary_led"
+    );
 
     let viz_rows = shell.window().get_visualizer_settings();
     assert_eq!(viz_rows.row_count(), 5);
