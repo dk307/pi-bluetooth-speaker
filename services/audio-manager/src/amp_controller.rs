@@ -631,6 +631,7 @@ impl AmpController {
         let flags = self.device.read_live_errors_async().await?;
         if flags == speaker_hardware::AmpErrorFlags::NONE {
             if self.thermal_offset_raw != 0 {
+                let previous_offset = self.thermal_offset_raw;
                 self.thermal_offset_raw = 0;
                 let restored = self.effective_raw();
                 info!(
@@ -638,6 +639,9 @@ impl AmpController {
                     "Thermal warning cleared; restoring user level"
                 );
                 let res = self.write_hw_level(restored).await;
+                if res.is_err() {
+                    self.thermal_offset_raw = previous_offset;
+                }
                 self.sync_fault_flag();
                 res?;
             }

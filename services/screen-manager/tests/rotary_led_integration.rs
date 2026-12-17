@@ -9,7 +9,6 @@
 //! - `CoreConfig::rotary_led_enabled` serde default + `SettingId::RotaryLed` toggle persistence.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use diagnostics::EncoderTelemetry;
@@ -17,8 +16,8 @@ use screen_manager::config::CoreConfig;
 use screen_manager::settings_catalog::{SETTINGS_CATALOG, SettingId, apply_toggle, row_state};
 use screen_manager::ui::{
     AMP_FAULT_HALF_PERIOD, BOOT_HALF_PERIOD, BT_PAIRING_HALF_PERIOD, IDLE_SLOW_HALF_PERIOD,
-    INTERACTION_FLASH_DURATION, LedPattern, MediaSourceKind, RotaryLedController, RotaryLedInput,
-    ScreenEncoderAdapter, resolve_pattern,
+    INTERACTION_FLASH_DURATION, LedPattern, LedTestCoord, MediaSourceKind, RotaryLedController,
+    RotaryLedInput, ScreenEncoderAdapter, resolve_pattern,
 };
 use speaker_common::diag::ScopedTempDir;
 use speaker_hardware::{EncoderDevice, RgbColor};
@@ -298,7 +297,7 @@ fn controller_recovers_after_mock_write_fault() {
 #[test]
 fn diagnostics_test_lease_yields_and_restores_status_color() {
     let (encoder, mock) = EncoderDevice::new_mocked();
-    let test_active = Arc::new(AtomicBool::new(false));
+    let test_coord = Arc::new(LedTestCoord::new());
     let mut ctrl = RotaryLedController::new();
     let t0 = Instant::now();
     let input = RotaryLedInput {
@@ -311,13 +310,13 @@ fn diagnostics_test_lease_yields_and_restores_status_color() {
     ctrl.sync_to_device(&input, &encoder, t0);
     assert_eq!(mock.led_color(), RgbColor::CYAN);
 
-    // While diagnostics test flag is active, controller yields and does not write.
-    test_active.store(true, Ordering::Release);
+    // While diagnostics test is active, controller yields and does not write.
     mock.set_leds(RgbColor::RED);
     assert_eq!(
         ctrl.evaluate(
             &RotaryLedInput {
                 test_in_progress: true,
+                test_generation: test_coord.generation(),
                 ..input.clone()
             },
             t0 + Duration::from_millis(50),
@@ -326,16 +325,25 @@ fn diagnostics_test_lease_yields_and_restores_status_color() {
     );
     assert_eq!(mock.led_color(), RgbColor::RED);
 
-    // Running ScreenEncoderAdapter::run_led_test clears the flag on return.
+    // Running ScreenEncoderAdapter::run_led_test bumps generation even if the
+    // controller never sampled test_in_progress == true between ticks.
     let adapter =
-        ScreenEncoderAdapter::with_test_flag(Some(encoder.clone()), Arc::clone(&test_active));
+        ScreenEncoderAdapter::with_test_coord(Some(encoder.clone()), Arc::clone(&test_coord));
     let outcome = adapter.run_led_test();
     assert!(outcome.success);
-    assert!(!test_active.load(Ordering::Acquire));
+    assert!(!test_coord.is_active());
+    assert_eq!(test_coord.generation(), 1);
 
-    // Next controller sync restores CYAN even if the test left another color.
+    // Next controller sync restores CYAN because test_generation changed.
     mock.set_leds(RgbColor::OFF);
-    ctrl.sync_to_device(&input, &encoder, t0 + Duration::from_millis(100));
+    ctrl.sync_to_device(
+        &RotaryLedInput {
+            test_generation: test_coord.generation(),
+            ..input
+        },
+        &encoder,
+        t0 + Duration::from_millis(100),
+    );
     assert_eq!(mock.led_color(), RgbColor::CYAN);
 }
 
@@ -377,15 +385,18 @@ fn app_shell_rotary_led_input_tracks_fault_boot_mute_and_network_guard() {
         error_banner: Some("NM unreachable".into()),
         ..NetworkUiUpdate::default()
     });
-    assert_eq!(shell.rotary_led_input(false).network_connected, None);
+    assert_eq!(shell.rotary_led_input(false, 0).network_connected, None);
 
     // Valid empty snapshot (no error_banner) sets Some(false).
     shell.apply_network_update(&NetworkUiUpdate::default());
-    assert_eq!(shell.rotary_led_input(false).network_connected, Some(false));
+    assert_eq!(
+        shell.rotary_led_input(false, 0).network_connected,
+        Some(false)
+    );
 
     // Amp fault + mute propagate without disturbing each other.
     shell.apply_amp_volume(&AmpVolumeState::new(40, true).with_fault_active(true));
-    let fault_input = shell.rotary_led_input(false);
+    let fault_input = shell.rotary_led_input(false, 0);
     assert!(fault_input.amp_fault);
     assert!(fault_input.muted);
 
@@ -396,11 +407,11 @@ fn app_shell_rotary_led_input_tracks_fault_boot_mute_and_network_guard() {
         running: false,
         ok: false,
     });
-    let boot_input = shell.rotary_led_input(false);
+    let boot_input = shell.rotary_led_input(false, 0);
     assert!(boot_input.booting);
     assert!(boot_input.boot_failed);
 
     // Disabled setting short-circuits cleanly.
     shell.window().set_rotary_led_enabled(false);
-    assert!(!shell.rotary_led_input(false).enabled);
+    assert!(!shell.rotary_led_input(false, 0).enabled);
 }

@@ -37,6 +37,10 @@ pub struct RotaryLedInput {
     pub enabled: bool,
     /// `true` while Diagnostics is running an exclusive R-G-B sweep test.
     pub test_in_progress: bool,
+    /// Monotonic generation bumped when a Diagnostics LED test finishes so
+    /// [`RotaryLedController`] invalidates its latched color even if the test
+    /// completed between two 50 ms ticks.
+    pub test_generation: u64,
     /// `true` when `audio-manager` reports an active amplifier fault or thermal throttle.
     pub amp_fault: bool,
     /// `true` while the boot splash overlay is visible.
@@ -62,6 +66,7 @@ impl Default for RotaryLedInput {
         Self {
             enabled: true,
             test_in_progress: false,
+            test_generation: 0,
             amp_fault: false,
             booting: false,
             boot_failed: false,
@@ -220,6 +225,7 @@ pub struct RotaryLedController {
     active_pattern: Option<LedPattern>,
     pattern_since: Option<Instant>,
     last_written: Option<RgbColor>,
+    last_test_generation: u64,
     write_warned: bool,
 }
 
@@ -232,6 +238,7 @@ impl RotaryLedController {
             active_pattern: None,
             pattern_since: None,
             last_written: None,
+            last_test_generation: 0,
             write_warned: false,
         }
     }
@@ -244,6 +251,10 @@ impl RotaryLedController {
     /// Computes the next [`RgbColor`] to write at `now`, returning `None` when
     /// the Diagnostics test owns the LED or the color has not changed.
     pub fn evaluate(&mut self, input: &RotaryLedInput, now: Instant) -> Option<RgbColor> {
+        if input.test_generation != self.last_test_generation {
+            self.last_written = None;
+            self.last_test_generation = input.test_generation;
+        }
         if input.test_in_progress {
             // Force a fresh status write as soon as the diagnostics sweep finishes.
             self.last_written = None;

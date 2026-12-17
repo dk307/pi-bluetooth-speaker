@@ -52,7 +52,7 @@ pub use bt_devices::{
 #[doc(inline)]
 pub use diagnostics_controller::{
     CachedLightAdapter, DiagnosticsCommand, DiagnosticsUiController, DiagnosticsUiUpdate,
-    ScreenEncoderAdapter, run_diagnostics_loop, spawn_diagnostics_worker,
+    LedTestCoord, ScreenEncoderAdapter, run_diagnostics_loop, spawn_diagnostics_worker,
     spawn_live_diagnostics_worker,
 };
 #[cfg(all(feature = "ui", feature = "test-util"))]

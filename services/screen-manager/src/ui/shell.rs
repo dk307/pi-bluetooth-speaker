@@ -2513,12 +2513,17 @@ impl AppShell {
     /// # Panics
     /// Panics if `self.active_source` is currently mutably borrowed.
     #[must_use]
-    pub fn rotary_led_input(&self, test_in_progress: bool) -> crate::ui::RotaryLedInput {
+    pub fn rotary_led_input(
+        &self,
+        test_in_progress: bool,
+        test_generation: u64,
+    ) -> crate::ui::RotaryLedInput {
         let enabled = self.window.get_rotary_led_enabled();
         if test_in_progress || !enabled {
             return crate::ui::RotaryLedInput {
                 enabled,
                 test_in_progress,
+                test_generation,
                 ..crate::ui::RotaryLedInput::default()
             };
         }
@@ -2532,6 +2537,7 @@ impl AppShell {
         crate::ui::RotaryLedInput {
             enabled,
             test_in_progress,
+            test_generation,
             amp_fault: self.amp_fault_active.get(),
             booting,
             boot_failed,

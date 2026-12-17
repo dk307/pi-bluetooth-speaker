@@ -449,7 +449,7 @@ impl Session {
         };
 
         let encoder_notify = Arc::new(tokio::sync::Notify::new());
-        let led_test_active = Arc::new(AtomicBool::new(false));
+        let led_test_coord = Arc::new(crate::ui::LedTestCoord::new());
         let (diag_cmd_tx, diag_ui_rx) = if mocked {
             crate::ui::spawn_diagnostics_worker(
                 Arc::new(diagnostics::MockDiagnosticsBackend::new()),
@@ -457,9 +457,9 @@ impl Session {
             )
         } else {
             let light_adapter = Arc::new(shell.light_diag_adapter());
-            let encoder_adapter = Arc::new(crate::ui::ScreenEncoderAdapter::with_test_flag(
+            let encoder_adapter = Arc::new(crate::ui::ScreenEncoderAdapter::with_test_coord(
                 encoder.clone(),
-                Arc::clone(&led_test_active),
+                Arc::clone(&led_test_coord),
             ));
             crate::ui::spawn_live_diagnostics_worker(
                 light_adapter,
@@ -478,7 +478,7 @@ impl Session {
             encoder.clone(),
             encoder_notify,
             Rc::clone(&led_ctrl),
-            led_test_active,
+            led_test_coord,
         );
 
         Self {
@@ -508,7 +508,7 @@ impl Session {
         encoder: Option<speaker_hardware::EncoderDevice>,
         encoder_notify: Arc<tokio::sync::Notify>,
         led_ctrl: Rc<RefCell<crate::ui::RotaryLedController>>,
-        led_test_active: Arc<AtomicBool>,
+        led_test_coord: Arc<crate::ui::LedTestCoord>,
     ) -> Timer {
         let sync_timer = Timer::default();
         let shell_sync = Rc::clone(shell);
@@ -543,7 +543,8 @@ impl Session {
                 if interacted {
                     ctrl.trigger_interaction(now);
                 }
-                let input = shell_sync.rotary_led_input(led_test_active.load(Ordering::Acquire));
+                let input = shell_sync
+                    .rotary_led_input(led_test_coord.is_active(), led_test_coord.generation());
                 ctrl.sync_to_device(&input, enc, now);
             }
             let network_modal_active = shell_sync.window().get_network_open()
