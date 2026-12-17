@@ -54,7 +54,7 @@ Evaluated top-to-bottom on every 50 ms `sync_timer` tick; the highest-priority a
 
 1. **`audio-manager` D-Bus (`org.speaker.AudioManager1` at `/org/speaker/amp`):**
    - Exposes `FaultActive: bool` (`#[zbus(property)]`) and emits `PropertiesChanged` whenever `AmpController` enters or exits `CtrlState::Faulted` or active thermal throttling (`thermal_offset_raw > 0`).
-   - `screen-manager`'s `AmpVolumeClient` (`services/screen-manager/src/volume.rs`) reads `FaultActive` alongside `Level` and `Muted` (with `.unwrap_or(false)` fallback for backwards compatibility).
+   - `screen-manager`'s `AmpVolumeClient` (`services/screen-manager/src/volume.rs`) reads `FaultActive` alongside `Level` and `Muted` (falling back to `false` only on `UnknownProperty` for older `audio-manager` binaries while propagating transport/timeout errors).
 2. **Diagnostics LED Test Lease:**
    - `ScreenEncoderAdapter::run_led_test` (`services/screen-manager/src/ui/diagnostics_controller.rs`) acquires an RAII `LedTestLease` that raises `led_test_active` for the duration of the R-G-B sweep and clears it on drop, forcing `RotaryLedController` to re-apply the live status color on the next tick.
 3. **Settings & Persistence:**

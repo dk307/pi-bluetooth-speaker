@@ -2509,6 +2509,9 @@ impl AppShell {
     }
 
     /// Snapshots the current appliance status for [`crate::ui::RotaryLedController`].
+    ///
+    /// # Panics
+    /// Panics if `self.active_source` is currently mutably borrowed.
     #[must_use]
     pub fn rotary_led_input(&self, test_in_progress: bool) -> crate::ui::RotaryLedInput {
         let enabled = self.window.get_rotary_led_enabled();

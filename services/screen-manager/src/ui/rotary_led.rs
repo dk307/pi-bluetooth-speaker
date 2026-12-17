@@ -278,6 +278,9 @@ impl RotaryLedController {
     }
 
     /// Evaluates `input` at `now` and updates `encoder` if the color changed.
+    ///
+    /// Hardware write failures from `encoder.set_leds` are logged (warn once,
+    /// debug on repeats) and clear the latched color so the next tick retries.
     pub fn sync_to_device(
         &mut self,
         input: &RotaryLedInput,
@@ -305,6 +308,9 @@ impl RotaryLedController {
     }
 
     /// Powers off the rotary LED ring cleanly during daemon shutdown.
+    ///
+    /// Hardware write failures are logged at `debug` level and clear the
+    /// latched color so a subsequent call retries.
     pub fn turn_off(&mut self, encoder: &EncoderDevice) {
         self.interaction_until = None;
         self.active_pattern = None;
