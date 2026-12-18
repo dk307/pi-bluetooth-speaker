@@ -171,20 +171,7 @@ pub fn poll_interval(idle: Duration, current: EmittedLifecycle) -> Duration {
 const START_RETRY_POLLS: u32 = 8;
 const MAX_START_RETRIES: u32 = 15;
 
-/// Run the push-based `SubscribeState` watcher until the command channel closes
-/// (the receiver is owned by [`crate::amp_controller::AmpController::run`], so
-/// dropping the controller ends the watcher — no separate shutdown plumbing).
-///
-/// Failed starts are retried (bounded): the watcher sends `StreamStarting`
-/// fire-and-forget and cannot observe the controller's handshake outcome,
-/// so while the DSP stays `Running` the edge is re-issued every
-/// `START_RETRY_POLLS * running_interval` up to [`MAX_START_RETRIES`] times.
-/// A resend on an already-playing controller is a cheap no-op.
-///
-/// # Errors/Naming
-/// Hardware/WS faults are logged (state held, §4.5) and never close the
-/// loop; the loop reconnects with `poll_interval(idle_interval, lifecycle)`
-/// and exits only when the command channel closes.
+/// Forwards a `DspRunning` edge to `source_commands` when `running` changes.
 async fn forward_dsp_running(
     source_commands: Option<&mpsc::Sender<SourceCommand>>,
     last: &mut Option<bool>,
@@ -203,6 +190,20 @@ async fn forward_dsp_running(
     }
 }
 
+/// Run the push-based `SubscribeState` watcher until the command channel closes
+/// (the receiver is owned by [`crate::amp_controller::AmpController::run`], so
+/// dropping the controller ends the watcher — no separate shutdown plumbing).
+///
+/// Failed starts are retried (bounded): the watcher sends `StreamStarting`
+/// fire-and-forget and cannot observe the controller's handshake outcome,
+/// so while the DSP stays `Running` the edge is re-issued every
+/// `START_RETRY_POLLS * running_interval` up to [`MAX_START_RETRIES`] times.
+/// A resend on an already-playing controller is a cheap no-op.
+///
+/// # Errors/Naming
+/// Hardware/WS faults are logged (state held, §4.5) and never close the
+/// loop; the loop reconnects with `poll_interval(idle_interval, lifecycle)`
+/// and exits only when the command channel closes.
 pub async fn run(
     device: DspDevice,
     commands: mpsc::Sender<AmpCommand>,

@@ -369,7 +369,7 @@ async fn source_manager_routes_seeded_usb_192k_to_camilladsp() {
 
     drop(cmd_tx);
     drop(evt_tx);
-    let _ = task.await;
+    task.await.expect("SourceManager task panicked");
 }
 
 #[tokio::test]
@@ -500,5 +500,5 @@ async fn usb_streaming_wire_state_follows_dsp_running() {
 
     drop(cmd_tx);
     drop(evt_tx);
-    let _ = task.await;
+    task.await.expect("SourceManager task panicked");
 }
