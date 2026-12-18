@@ -249,6 +249,7 @@ export component MainWindow inherits Window {
     // only one window per process, so boot checks render as an in-window
     // overlay instead of a separate SplashScreen window.
     in-out property <bool> boot_splash_visible: false;
+    in-out property <bool> boot_failed: false;
     in-out property <BootCheckLine> boot_current_check: {
         text: "Starting system checks …",
         running: true,

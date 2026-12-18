@@ -717,6 +717,9 @@ fn run_appliance(
         deadline,
         move |line, progress| {
             if let Some(window) = apply_window.upgrade() {
+                if !line.running && !line.ok && !line.text.is_empty() {
+                    window.set_boot_failed(true);
+                }
                 window.set_boot_current_check(line);
                 window.set_boot_progress(progress);
             }
@@ -734,6 +737,7 @@ fn run_appliance(
                         ok: true,
                     });
                 } else {
+                    window.set_boot_failed(true);
                     tracing::warn!(
                         "Boot checks finished with failures or timeout; holding status before hiding splash"
                     );

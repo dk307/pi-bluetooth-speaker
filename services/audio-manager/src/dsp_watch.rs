@@ -203,19 +203,7 @@ async fn forward_dsp_running(
     }
 }
 
-/// Library entry point for callers without source-manager forwarding.
-#[allow(
-    dead_code,
-    reason = "library entry point for callers without source-manager forwarding"
-)]
-pub async fn run(device: DspDevice, commands: mpsc::Sender<AmpCommand>, idle_interval: Duration) {
-    run_with_sources(device, commands, None, idle_interval).await;
-}
-
-/// Like [`run`], also forwarding `DspRunning(bool)` lifecycle edges to
-/// `source_commands` so `AudioSources1` distinguishes active USB playback
-/// from a silent open UAC2 PCM stream.
-pub async fn run_with_sources(
+pub async fn run(
     device: DspDevice,
     commands: mpsc::Sender<AmpCommand>,
     source_commands: Option<mpsc::Sender<SourceCommand>>,

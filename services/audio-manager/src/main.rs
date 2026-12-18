@@ -277,7 +277,7 @@ async fn run_i2c_mode(config: Config) -> anyhow::Result<()> {
 
         let dsp_device = speaker_dsp::DspDevice::new();
         let watcher_cmd_tx = cmd_tx.clone();
-        tokio::spawn(dsp_watch::run_with_sources(
+        tokio::spawn(dsp_watch::run(
             dsp_device.clone(),
             watcher_cmd_tx,
             Some(source_cmd_tx.clone()),

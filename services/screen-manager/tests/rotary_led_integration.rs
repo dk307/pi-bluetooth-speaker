@@ -397,7 +397,7 @@ fn rotary_led_setting_defaults_true_and_persists_toggle() {
 #[test]
 fn app_shell_rotary_led_input_tracks_fault_boot_mute_and_network_guard() {
     use screen_manager::network::NetworkSnapshotView;
-    use screen_manager::ui::{AppShell, BootCheckLine, Framebuffer, MainWindow, NetworkUiUpdate};
+    use screen_manager::ui::{AppShell, Framebuffer, MainWindow, NetworkUiUpdate};
     use screen_manager::volume::AmpVolumeState;
 
     let fb = Framebuffer::new_mocked().0;
@@ -425,13 +425,9 @@ fn app_shell_rotary_led_input_tracks_fault_boot_mute_and_network_guard() {
     assert!(fault_input.amp_fault);
     assert!(fault_input.muted);
 
-    // Boot splash + failed check propagate while booting == true.
+    // Boot splash + latched failure propagate while booting == true.
     shell.window().set_boot_splash_visible(true);
-    shell.window().set_boot_current_check(BootCheckLine {
-        text: slint::SharedString::from("Amp probe failed"),
-        running: false,
-        ok: false,
-    });
+    shell.window().set_boot_failed(true);
     let boot_input = shell.rotary_led_input(false, 0);
     assert!(boot_input.booting);
     assert!(boot_input.boot_failed);

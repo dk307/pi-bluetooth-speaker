@@ -2528,19 +2528,13 @@ impl AppShell {
             };
         }
         let booting = self.window.get_boot_splash_visible();
-        let boot_failed = if booting {
-            let boot_line = self.window.get_boot_current_check();
-            !boot_line.running && !boot_line.ok && !boot_line.text.is_empty()
-        } else {
-            false
-        };
         crate::ui::RotaryLedInput {
             enabled,
             test_in_progress,
             test_generation,
             amp_fault: self.amp_fault_active.get(),
             booting,
-            boot_failed,
+            boot_failed: booting && self.window.get_boot_failed(),
             muted: self.is_muted(),
             // BT devices screen mode 2 == pairing modal (see `bt_devices_mode` in appwindow.slint).
             bt_pairing: self.window.get_bt_devices_mode() == 2 || self.window.get_bt_scanning(),
