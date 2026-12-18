@@ -512,20 +512,9 @@ impl MockAmpDbus {
 
 #[tokio::test]
 async fn live_backend_amp_dbus_proxy_and_error_paths() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    let mut daemon = Command::new("dbus-daemon")
-        .args(["--session", "--nofork", "--print-address=1"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("dbus-daemon required");
-    let mut addr = String::new();
-    BufReader::new(daemon.stdout.take().unwrap())
-        .read_line(&mut addr)
-        .unwrap();
-    let addr = addr.trim().to_owned();
+    let (_bus, addr) = speaker_common::diag::spawn_private_bus();
 
     let diag_payload = Arc::new(std::sync::Mutex::new(Ok(serde_json::to_string(
         &AmpDiag::unavailable("mock-ok"),
@@ -605,7 +594,4 @@ async fn live_backend_amp_dbus_proxy_and_error_paths() {
         .await;
     assert!(!reset_err.success);
     assert!(reset_err.message.contains("Reset clipped failed"));
-
-    let _ = daemon.kill();
-    let _ = daemon.wait();
 }

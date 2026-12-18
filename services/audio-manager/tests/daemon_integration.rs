@@ -1,7 +1,5 @@
 //! Integration tests for `audio_manager::daemon` (startup, D-Bus, and shutdown).
 
-use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,32 +10,9 @@ use audio_manager::daemon::{
     run_alsa_with_deps, run_daemon, run_i2c_with_deps,
 };
 use audio_manager::{AmpError, AmpState, Config, MockAmpBackend, StateFile};
-use speaker_common::diag::ScopedTempDir;
+use speaker_common::diag::{ScopedTempDir, spawn_private_bus};
 use speaker_dsp::DspDevice;
 use tokio::sync::mpsc;
-
-struct KillOnDrop(Child);
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn spawn_private_bus() -> (KillOnDrop, String) {
-    let mut daemon = Command::new("dbus-daemon")
-        .args(["--session", "--nofork", "--print-address=1"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("dbus-daemon must be installed to run D-Bus integration tests");
-    let mut address = String::new();
-    BufReader::new(daemon.stdout.take().unwrap())
-        .read_line(&mut address)
-        .unwrap();
-    let address = address.trim().to_owned();
-    assert!(!address.is_empty());
-    (KillOnDrop(daemon), address)
-}
 
 fn test_config(dir: &ScopedTempDir, dsp_watch_enabled: bool) -> Config {
     Config {

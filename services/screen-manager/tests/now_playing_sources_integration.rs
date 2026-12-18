@@ -975,24 +975,13 @@ impl MockAudioSources1 {
 
 #[tokio::test]
 async fn run_sources_session_on_reads_snapshot_and_handles_commands() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     };
     use std::time::Duration;
 
-    let mut daemon = Command::new("dbus-daemon")
-        .args(["--session", "--nofork", "--print-address=1"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("dbus-daemon required");
-    let mut addr = String::new();
-    BufReader::new(daemon.stdout.take().unwrap())
-        .read_line(&mut addr)
-        .unwrap();
-    let addr = addr.trim().to_owned();
+    let (_bus, addr) = speaker_common::diag::spawn_private_bus();
 
     let _server = zbus::connection::Builder::address(addr.as_str())
         .unwrap()
@@ -1043,7 +1032,4 @@ async fn run_sources_session_on_reads_snapshot_and_handles_commands() {
 
     let guard = shared.lock().unwrap();
     assert!(guard.audio_sources.is_some());
-
-    let _ = daemon.kill();
-    let _ = daemon.wait();
 }
