@@ -405,14 +405,14 @@ fn resilience_lookup_outcome_rate_limit_cooldown_and_singleflight() {
     assert_eq!(te.map(|v| v * 2), LookupOutcome::TransientError);
 
     // Circuit breaker trips at failure_threshold and resets after cooldown.
-    let guard = ProviderGuard::new(100.0, 1.0, Duration::from_millis(15), 2);
+    let guard = ProviderGuard::new(100.0, 1.0, Duration::from_millis(150), 2);
     assert!(guard.acquire_blocking());
     guard.record_transient_failure(None);
     assert!(!guard.is_circuit_open());
     guard.record_transient_failure(None);
     assert!(guard.is_circuit_open());
     assert!(!guard.acquire_blocking());
-    std::thread::sleep(Duration::from_millis(25));
+    std::thread::sleep(Duration::from_millis(175));
     assert!(guard.acquire_blocking());
     assert!(!guard.is_circuit_open());
 

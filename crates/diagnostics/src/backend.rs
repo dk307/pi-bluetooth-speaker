@@ -68,6 +68,7 @@ pub struct LiveDiagnosticsBackend {
     temp: TempSensor,
     light: Option<Arc<dyn LightTelemetry>>,
     encoder: Option<Arc<dyn EncoderTelemetry>>,
+    amp_connection: Option<zbus::Connection>,
     amp_proxy: Arc<tokio::sync::Mutex<Option<AudioManagerDiagProxy<'static>>>>,
 }
 
@@ -99,6 +100,7 @@ impl LiveDiagnosticsBackend {
             temp: TempSensor::new(),
             light,
             encoder,
+            amp_connection: None,
             amp_proxy: Arc::new(tokio::sync::Mutex::new(None)),
         }
     }
@@ -118,21 +120,27 @@ impl LiveDiagnosticsBackend {
             temp,
             light,
             encoder,
+            amp_connection: None,
             amp_proxy: Arc::new(tokio::sync::Mutex::new(None)),
         }
     }
 
     /// Binds an explicit D-Bus connection for the `audio-manager` diagnostics proxy.
     ///
+    /// Isolates the connection and proxy cache to this instance so existing
+    /// clones are unaffected, and preserves the injected connection across
+    /// `reset_amp_proxy` rebuilds.
+    ///
     /// # Errors
     /// Returns a [`zbus::Error`] if building the proxy fails.
     #[doc(hidden)]
-    pub async fn with_amp_connection(self, conn: &zbus::Connection) -> zbus::Result<Self> {
+    pub async fn with_amp_connection(mut self, conn: &zbus::Connection) -> zbus::Result<Self> {
         let proxy = AudioManagerDiagProxy::builder(conn)
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()
             .await?;
-        *self.amp_proxy.lock().await = Some(proxy);
+        self.amp_connection = Some(conn.clone());
+        self.amp_proxy = Arc::new(tokio::sync::Mutex::new(Some(proxy)));
         Ok(self)
     }
 
@@ -141,9 +149,12 @@ impl LiveDiagnosticsBackend {
         if let Some(proxy) = guard.as_ref() {
             return Ok(proxy.clone());
         }
-        let conn = zbus::Connection::system()
-            .await
-            .map_err(|e| Box::<str>::from(format!("System D-Bus unavailable: {e}")))?;
+        let conn = match &self.amp_connection {
+            Some(c) => c.clone(),
+            None => zbus::Connection::system()
+                .await
+                .map_err(|e| Box::<str>::from(format!("System D-Bus unavailable: {e}")))?,
+        };
         let proxy = AudioManagerDiagProxy::builder(&conn)
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()

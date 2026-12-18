@@ -235,6 +235,13 @@ impl SourceManager {
                         debug!("Source manager command channel closed; exiting");
                         break;
                     };
+                    if matches!(cmd.kind, SourceCommandKind::Shutdown) {
+                        if let Some(reply) = cmd.reply {
+                            let _ = reply.send(Ok(()));
+                        }
+                        debug!("Source manager shutdown command received; exiting");
+                        break;
+                    }
                     let res = self.handle_command(cmd.kind).await;
                     if let Some(reply) = cmd.reply {
                         let _ = reply.send(res);
@@ -318,6 +325,7 @@ impl SourceManager {
                 self.publish_snapshot(false, false, false).await;
                 return Ok(());
             }
+            SourceCommandKind::Shutdown => return Ok(()),
         };
         self.apply_outcome(outcome, false).await;
         Ok(())

@@ -27,7 +27,8 @@ use crate::dsp_watch;
 use crate::error::AmpError;
 use crate::sources::control::{SourceControl, SourceController};
 use crate::sources::dbus_sources::{
-    AudioSourcesInterface, AudioSourcesSnapshot, export_sources_interface,
+    AUDIO_SOURCES_OBJECT_PATH, AudioSourcesInterface, AudioSourcesSnapshot, SourceCommand,
+    SourceCommandKind, export_sources_interface,
 };
 use crate::sources::manager::{SourceManager, SourceManagerConfig};
 use crate::sources::mpd_volume_sync::run_mpd_volume_sync;
@@ -175,20 +176,58 @@ fn spawn_fault_emitter(
     })
 }
 
+struct SourcesSubsystem {
+    aux_handles: Vec<JoinHandle<()>>,
+    source_cmd_tx: Option<mpsc::Sender<SourceCommand>>,
+    manager_handle: Option<JoinHandle<()>>,
+    exported: bool,
+}
+
+impl SourcesSubsystem {
+    fn disabled() -> Self {
+        Self {
+            aux_handles: Vec::new(),
+            source_cmd_tx: None,
+            manager_handle: None,
+            exported: false,
+        }
+    }
+
+    async fn shutdown(mut self, connection: &zbus::Connection) {
+        for handle in self.aux_handles {
+            abort_and_rethrow(handle).await;
+        }
+        if let Some(tx) = self.source_cmd_tx.take() {
+            let _ = tx
+                .send(SourceCommand::fire_and_forget(SourceCommandKind::Shutdown))
+                .await;
+        }
+        if let Some(handle) = self.manager_handle {
+            join_and_rethrow(handle).await;
+        }
+        if self.exported {
+            let _ = connection
+                .object_server()
+                .remove::<AudioSourcesInterface, _>(AUDIO_SOURCES_OBJECT_PATH)
+                .await;
+        }
+    }
+}
+
 async fn start_sources_subsystem(
     config: &Config,
     connection: &zbus::Connection,
     cmd_tx: &mpsc::Sender<AmpCommand>,
     amp_level_rx: watch::Receiver<u8>,
     dsp_device: DspDevice,
-) -> anyhow::Result<Vec<JoinHandle<()>>> {
+) -> anyhow::Result<SourcesSubsystem> {
     if !config.dsp_watch_enabled {
         warn!(
             "DSP stream-lifecycle watcher disabled by configuration: /org/speaker/sources \
              is not exported and no lifecycle source can emit StreamStarting (amp stays \
              hardware-muted while no stream runs; idle SetMute(false) records intent only)"
         );
-        return Ok(Vec::new());
+        return Ok(SourcesSubsystem::disabled());
     }
 
     let source_registry = SourceRegistry::from_definitions(config.sources.clone())
@@ -200,8 +239,8 @@ async fn start_sources_subsystem(
         .await
         .context("Failed to export /org/speaker/sources D-Bus object")?;
 
-    let mut handles = Vec::new();
-    handles.push(tokio::spawn(dsp_watch::run(
+    let mut aux_handles = Vec::new();
+    aux_handles.push(tokio::spawn(dsp_watch::run(
         dsp_device.clone(),
         cmd_tx.clone(),
         Some(source_cmd_tx.clone()),
@@ -215,7 +254,7 @@ async fn start_sources_subsystem(
     for def in source_registry.definitions() {
         if let ControlSpec::MpdTcp { host, port } = &def.control {
             let mpd = speaker_mpd::MpdDevice::with_endpoint(host.clone(), *port);
-            handles.push(tokio::spawn(run_mpd_volume_sync(
+            aux_handles.push(tokio::spawn(run_mpd_volume_sync(
                 def.id.clone(),
                 mpd,
                 source_snapshot.clone(),
@@ -238,16 +277,22 @@ async fn start_sources_subsystem(
         source_snapshot,
         Some((connection.clone(), sources_emitter)),
     );
-    handles.push(tokio::spawn(source_mgr.run_with_alsa_loopback(
+    let manager_cmd_tx = source_cmd_tx.clone();
+    let manager_handle = tokio::spawn(source_mgr.run_with_alsa_loopback(
         source_cmd_tx,
         source_cmd_rx,
         Some(connection.clone()),
-    )));
+    ));
     info!(
         poll_interval_ms = config.dsp_poll_interval_ms,
         "DSP stream-lifecycle and multi-source loopback watchers enabled"
     );
-    Ok(handles)
+    Ok(SourcesSubsystem {
+        aux_handles,
+        source_cmd_tx: Some(manager_cmd_tx),
+        manager_handle: Some(manager_handle),
+        exported: true,
+    })
 }
 
 fn spawn_signal_shutdown_forwarder() -> (mpsc::Receiver<()>, JoinHandle<()>) {
@@ -259,13 +304,41 @@ fn spawn_signal_shutdown_forwarder() -> (mpsc::Receiver<()>, JoinHandle<()>) {
     (shutdown_rx, signal_task)
 }
 
-async fn abort_and_rethrow(handle: JoinHandle<()>) {
-    handle.abort();
+async fn join_and_rethrow(handle: JoinHandle<()>) {
     if let Err(e) = handle.await
         && e.is_panic()
     {
         std::panic::resume_unwind(e.into_panic());
     }
+}
+
+async fn abort_and_rethrow(handle: JoinHandle<()>) {
+    handle.abort();
+    join_and_rethrow(handle).await;
+}
+
+async fn export_amp_interface(
+    connection: &zbus::Connection,
+    interface: AudioManagerInterface,
+) -> anyhow::Result<()> {
+    let inserted = connection
+        .object_server()
+        .at("/org/speaker/amp", interface)
+        .await
+        .context("Failed to export D-Bus object")?;
+    if !inserted {
+        return Err(anyhow::anyhow!(
+            "/org/speaker/amp is already registered on this D-Bus connection"
+        ));
+    }
+    Ok(())
+}
+
+async fn remove_amp_interface(connection: &zbus::Connection) {
+    let _ = connection
+        .object_server()
+        .remove::<AudioManagerInterface, _>("/org/speaker/amp")
+        .await;
 }
 
 fn notify_systemd_if_enabled(
@@ -363,23 +436,39 @@ pub async fn run_i2c_with_deps(config: Config, deps: I2cDaemonDeps) -> anyhow::R
         AudioManagerInterface::with_commands(mirror.clone(), state_file.clone(), cmd_tx.clone())
             .with_diag_channel(diag_tx)
             .with_fault_flag(fault_flag);
-    connection
-        .object_server()
-        .at("/org/speaker/amp", interface)
-        .await
-        .context("Failed to export D-Bus object")?;
+    if let Err(e) = export_amp_interface(&connection, interface).await {
+        let _ = fdo.release_name(name_for_release).await;
+        return Err(e);
+    }
 
     let fault_task = spawn_fault_emitter(connection.clone(), fault_rx);
-    let sources_handles = start_sources_subsystem(
+    let sources = match start_sources_subsystem(
         &config,
         &connection,
         &cmd_tx,
         controller.subscribe_level(),
         dsp_device,
     )
-    .await?;
+    .await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            abort_and_rethrow(fault_task).await;
+            remove_amp_interface(&connection).await;
+            let _ = fdo.release_name(name_for_release).await;
+            return Err(e);
+        }
+    };
 
-    notify_systemd_if_enabled(notify_systemd, &sd_notify::NotifyState::Ready, "READY=1")?;
+    if let Err(e) =
+        notify_systemd_if_enabled(notify_systemd, &sd_notify::NotifyState::Ready, "READY=1")
+    {
+        sources.shutdown(&connection).await;
+        abort_and_rethrow(fault_task).await;
+        remove_amp_interface(&connection).await;
+        let _ = fdo.release_name(name_for_release).await;
+        return Err(e);
+    }
     info!("Audio manager ready (i2c mode), entering event loop");
 
     let (active_shutdown_rx, signal_task) = match shutdown_rx {
@@ -402,14 +491,15 @@ pub async fn run_i2c_with_deps(config: Config, deps: I2cDaemonDeps) -> anyhow::R
     if let Some(task) = signal_task {
         abort_and_rethrow(task).await;
     }
-    for handle in sources_handles {
-        abort_and_rethrow(handle).await;
-    }
+    sources.shutdown(&connection).await;
     abort_and_rethrow(fault_task).await;
+    remove_amp_interface(&connection).await;
 
     let final_state = *mirror.lock().await;
-    state_file.save(&final_state).await?;
-    fdo.release_name(name_for_release).await?;
+    let save_res = state_file.save(&final_state).await;
+    let release_res = fdo.release_name(name_for_release).await;
+    save_res?;
+    release_res?;
     notify_systemd_if_enabled(
         notify_systemd,
         &sd_notify::NotifyState::Stopping,
@@ -454,27 +544,38 @@ pub async fn run_alsa_with_deps(config: Config, deps: AlsaDaemonDeps) -> anyhow:
 
     let connection = resolve_dbus_connection(connection).await?;
     let (fdo, name_for_release) = claim_dbus_name(&connection).await?;
-    notify_systemd_if_enabled(notify_systemd, &sd_notify::NotifyState::Ready, "READY=1")?;
+    if let Err(e) =
+        notify_systemd_if_enabled(notify_systemd, &sd_notify::NotifyState::Ready, "READY=1")
+    {
+        let _ = fdo.release_name(name_for_release).await;
+        return Err(e);
+    }
 
     let state_file = StateFile::new(&config.state_path);
     let persisted = load_persisted_state(&config.state_path);
-    backend
+    let applied = match backend
         .write_state(&persisted)
         .await
-        .context("Failed to apply persisted state to hardware")?;
+        .context("Failed to apply persisted state to hardware")
+    {
+        Ok(applied) => applied,
+        Err(e) => {
+            let _ = fdo.release_name(name_for_release).await;
+            return Err(e);
+        }
+    };
     info!(
-        level = persisted.level_raw,
-        muted = persisted.muted,
+        level = applied.level_raw,
+        muted = applied.muted,
         "Restored amp state"
     );
 
-    let state = Arc::new(tokio::sync::Mutex::new(persisted));
+    let state = Arc::new(tokio::sync::Mutex::new(applied));
     let interface = AudioManagerInterface::new(state.clone(), backend, state_file.clone());
-    connection
-        .object_server()
-        .at("/org/speaker/amp", interface)
-        .await
-        .context("Failed to export D-Bus object")?;
+    if let Err(e) = export_amp_interface(&connection, interface).await {
+        let _ = fdo.release_name(name_for_release).await;
+        return Err(e);
+    }
 
     info!("Audio manager ready, entering event loop");
 
@@ -485,9 +586,12 @@ pub async fn run_alsa_with_deps(config: Config, deps: AlsaDaemonDeps) -> anyhow:
         None => wait_shutdown_signal().await,
     }
 
+    remove_amp_interface(&connection).await;
     let final_state = *state.lock().await;
-    state_file.save(&final_state).await?;
-    fdo.release_name(name_for_release).await?;
+    let save_res = state_file.save(&final_state).await;
+    let release_res = fdo.release_name(name_for_release).await;
+    save_res?;
+    release_res?;
     notify_systemd_if_enabled(
         notify_systemd,
         &sd_notify::NotifyState::Stopping,
