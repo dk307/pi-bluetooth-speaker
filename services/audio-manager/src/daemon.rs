@@ -144,16 +144,16 @@ async fn wait_shutdown_signal() {
     }
 }
 
-fn spawn_gpio_error_watcher(gpio: AmpGpio) -> mpsc::Receiver<()> {
+fn spawn_gpio_error_watcher(gpio: AmpGpio) -> (mpsc::Receiver<()>, JoinHandle<()>) {
     let (edge_tx, edge_rx) = mpsc::channel::<()>(16);
     let edge_tx_close = edge_tx.clone();
-    tokio::task::spawn_blocking(move || {
+    let handle = tokio::task::spawn_blocking(move || {
         gpio.watch_error_edges(
             move || edge_tx.blocking_send(()).is_ok(),
             move || !edge_tx_close.is_closed(),
         );
     });
-    edge_rx
+    (edge_rx, handle)
 }
 
 fn spawn_fault_emitter(
@@ -304,18 +304,7 @@ fn spawn_signal_shutdown_forwarder() -> (mpsc::Receiver<()>, JoinHandle<()>) {
     (shutdown_rx, signal_task)
 }
 
-async fn join_and_rethrow(handle: JoinHandle<()>) {
-    if let Err(e) = handle.await
-        && e.is_panic()
-    {
-        std::panic::resume_unwind(e.into_panic());
-    }
-}
-
-async fn abort_and_rethrow(handle: JoinHandle<()>) {
-    handle.abort();
-    join_and_rethrow(handle).await;
-}
+use speaker_common::runtime::{abort_and_rethrow, join_and_rethrow};
 
 async fn export_amp_interface(
     connection: &zbus::Connection,
@@ -424,7 +413,6 @@ pub async fn run_i2c_with_deps(config: Config, deps: I2cDaemonDeps) -> anyhow::R
         .await
         .context("Amp boot bring-up failed")?;
 
-    let edge_rx = spawn_gpio_error_watcher(gpio);
     let connection = resolve_dbus_connection(connection).await?;
     let (fdo, name_for_release) = claim_dbus_name(&connection).await?;
     let (cmd_tx, cmd_rx) = mpsc::channel::<AmpCommand>(32);
@@ -471,6 +459,7 @@ pub async fn run_i2c_with_deps(config: Config, deps: I2cDaemonDeps) -> anyhow::R
     }
     info!("Audio manager ready (i2c mode), entering event loop");
 
+    let (edge_rx, gpio_edge_task) = spawn_gpio_error_watcher(gpio);
     let (active_shutdown_rx, signal_task) = match shutdown_rx {
         Some(rx) => (rx, None),
         None => {
@@ -487,6 +476,8 @@ pub async fn run_i2c_with_deps(config: Config, deps: I2cDaemonDeps) -> anyhow::R
             config.safety_tick,
         )
         .await;
+
+    abort_and_rethrow(gpio_edge_task).await;
 
     if let Some(task) = signal_task {
         abort_and_rethrow(task).await;

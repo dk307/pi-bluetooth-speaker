@@ -695,15 +695,4 @@ fn spawn_loopback_forwarder(
     })
 }
 
-async fn abort_and_rethrow(handle: tokio::task::JoinHandle<()>) {
-    handle.abort();
-    join_and_rethrow(handle).await;
-}
-
-async fn join_and_rethrow(handle: tokio::task::JoinHandle<()>) {
-    if let Err(join_err) = handle.await
-        && join_err.is_panic()
-    {
-        std::panic::resume_unwind(join_err.into_panic());
-    }
-}
+use speaker_common::runtime::{abort_and_rethrow, join_and_rethrow};
