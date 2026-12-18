@@ -8,6 +8,7 @@ pub mod amp_controller;
 pub mod amp_gpio;
 pub mod amp_state;
 pub mod config;
+pub mod daemon;
 pub mod dbus_api;
 pub mod dsp_watch;
 pub mod error;

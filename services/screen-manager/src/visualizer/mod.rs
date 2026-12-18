@@ -1,6 +1,7 @@
 //! Real-time audio visualizer subsystem (`CamillaDSP` spectrum streaming, ERB mapping, ballistics).
 
 pub mod dsp_math;
+pub(crate) mod gl_common;
 pub(crate) mod linear_gpu;
 pub(crate) mod linear_render;
 pub mod palette;

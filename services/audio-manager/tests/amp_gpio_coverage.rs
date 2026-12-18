@@ -119,3 +119,11 @@ fn amp_gpio_mock_state_debug() {
     assert!(debug_str.contains("awake"));
     assert!(debug_str.contains("mute_low"));
 }
+
+#[test]
+fn amp_gpio_open_fails_gracefully_without_gpiochip() {
+    if !std::path::Path::new("/dev/gpiochip0").exists() {
+        let err = AmpGpio::open(audio_manager::amp_gpio::AmpGpioConfig::default()).unwrap_err();
+        assert!(matches!(err, audio_manager::AmpError::Gpio(_)));
+    }
+}

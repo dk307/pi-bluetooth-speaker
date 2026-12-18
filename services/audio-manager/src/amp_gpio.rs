@@ -322,6 +322,19 @@ pub struct AmpGpio {
     seam: Arc<Mutex<GpioSeam>>,
 }
 
+fn claim_pin(gpio: &Gpio, pin: u8) -> AmpResult<rppal::gpio::Pin> {
+    gpio.get(pin).map_err(AmpError::Gpio)
+}
+
+fn open_hardware_pins(gpio: &Gpio, config: AmpGpioConfig) -> AmpResult<HardwarePins> {
+    Ok(HardwarePins {
+        enable: claim_pin(gpio, config.enable)?.into_output_high(),
+        mute: claim_pin(gpio, config.mute)?.into_output_low(),
+        booster: claim_pin(gpio, config.booster)?.into_output_low(),
+        error: Some(claim_pin(gpio, config.error)?.into_input()),
+    })
+}
+
 impl AmpGpio {
     /// Claim the GPIO lines on `/dev/gpiochip0` (BCM numbering) with the
     /// **safe orientation asserted at claim time** (not inherited by luck):
@@ -332,19 +345,7 @@ impl AmpGpio {
     /// Returns [`AmpError::Gpio`] if the chip or any line cannot be claimed.
     pub fn open(config: AmpGpioConfig) -> AmpResult<Self> {
         let gpio = Gpio::new().map_err(AmpError::Gpio)?;
-        let enable = gpio
-            .get(config.enable)
-            .map_err(AmpError::Gpio)?
-            .into_output_high();
-        let mute = gpio
-            .get(config.mute)
-            .map_err(AmpError::Gpio)?
-            .into_output_low();
-        let booster = gpio
-            .get(config.booster)
-            .map_err(AmpError::Gpio)?
-            .into_output_low();
-        let error = gpio.get(config.error).map_err(AmpError::Gpio)?.into_input();
+        let pins = open_hardware_pins(&gpio, config)?;
         info!(
             enable_pin = config.enable,
             mute_pin = config.mute,
@@ -353,12 +354,7 @@ impl AmpGpio {
             "GPIO lines claimed (amp in reset, hardware muted, booster off)"
         );
         Ok(Self {
-            seam: Arc::new(Mutex::new(GpioSeam::Hardware(Box::new(HardwarePins {
-                enable,
-                mute,
-                booster,
-                error: Some(error),
-            })))),
+            seam: Arc::new(Mutex::new(GpioSeam::Hardware(Box::new(pins)))),
         })
     }
 

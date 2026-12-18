@@ -124,15 +124,24 @@ impl SourceManager {
         cmd_rx: mpsc::Receiver<SourceCommand>,
         system_conn: Option<Connection>,
     ) {
+        let mut watcher_handles = Vec::new();
         for def in self.arbiter.registry().definitions() {
             if let ControlSpec::MpdTcp { host, port } = &def.control {
                 let mpd = MpdDevice::with_endpoint(host.clone(), *port);
-                tokio::spawn(run_mpd_play_watcher(def.id.clone(), mpd, cmd_tx.clone()));
+                watcher_handles.push(tokio::spawn(run_mpd_play_watcher(
+                    def.id.clone(),
+                    mpd,
+                    cmd_tx.clone(),
+                )));
             }
         }
         if let Some(conn) = system_conn {
-            tokio::spawn(run_bt_active_device_watcher(conn, cmd_tx.clone()));
+            watcher_handles.push(tokio::spawn(run_bt_active_device_watcher(
+                conn,
+                cmd_tx.clone(),
+            )));
         }
+        drop(cmd_tx);
 
         let (evt_tx, evt_rx) = mpsc::channel::<(SourceId, SourceWatchEvent, bool)>(64);
         let subdevices: Vec<u32> = self
@@ -154,18 +163,13 @@ impl SourceManager {
 
         self.run_with_events(cmd_rx, evt_rx).await;
 
-        abort_and_rethrow(loop_fwd_handle).await;
-        if let Err(join_err) = ctl_handle.await
-            && join_err.is_panic()
-        {
-            std::panic::resume_unwind(join_err.into_panic());
+        for handle in watcher_handles {
+            abort_and_rethrow(handle).await;
         }
+        abort_and_rethrow(loop_fwd_handle).await;
+        join_and_rethrow(ctl_handle).await;
         for handle in uac2_handles {
-            if let Err(join_err) = handle.await
-                && join_err.is_panic()
-            {
-                std::panic::resume_unwind(join_err.into_panic());
-            }
+            join_and_rethrow(handle).await;
         }
     }
 
@@ -685,6 +689,10 @@ fn spawn_loopback_forwarder(
 
 async fn abort_and_rethrow(handle: tokio::task::JoinHandle<()>) {
     handle.abort();
+    join_and_rethrow(handle).await;
+}
+
+async fn join_and_rethrow(handle: tokio::task::JoinHandle<()>) {
     if let Err(join_err) = handle.await
         && join_err.is_panic()
     {

@@ -429,6 +429,83 @@ fn open_uac2_ctl(configured_device: &str, proc_cards_path: &Path) -> Option<(Str
     Some((ctl_name, capture_dev, ctl))
 }
 
+/// Outcome of waiting on the UAC2 ALSA control interface.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Uac2WaitOutcome {
+    /// An ALSA control event arrived.
+    Event,
+    /// The wait timed out without an ALSA event.
+    Timeout,
+    /// Waiting on the ALSA control interface failed.
+    Failed,
+}
+
+/// Computes the next UAC2 poll wait duration in milliseconds from the optional debounce deadline.
+#[doc(hidden)]
+#[must_use]
+pub fn compute_uac2_wait_ms(deadline: Option<Instant>, now: Instant) -> u32 {
+    deadline.map_or(UDC_POLL_CAP_MS, |dl| {
+        let rem = dl.saturating_duration_since(now).as_millis();
+        u32::try_from(rem)
+            .unwrap_or(UDC_POLL_CAP_MS)
+            .clamp(1, UDC_POLL_CAP_MS)
+    })
+}
+
+/// Target metadata for [`poll_uac2_loop`].
+#[doc(hidden)]
+pub struct Uac2PollTarget<'a> {
+    /// Logical source identifier.
+    pub source_id: &'a SourceId,
+    /// ALSA capture device string (e.g. `"hw:UAC2Gadget,0"`).
+    pub capture_dev: &'a str,
+    /// Sysfs UDC root directory (`/sys/class/udc`).
+    pub udc_root: &'a Path,
+}
+
+/// Runs the testable UAC2 control poll loop using injected rate-read, wait, and clock closures.
+#[doc(hidden)]
+pub fn poll_uac2_loop(
+    target: &Uac2PollTarget<'_>,
+    state: &mut Uac2WatchState,
+    tx: &mpsc::Sender<(SourceId, SourceWatchEvent, bool)>,
+    mut read_rate: impl FnMut() -> Option<u32>,
+    mut wait_ctl: impl FnMut(u32) -> Uac2WaitOutcome,
+    mut now_fn: impl FnMut() -> Instant,
+) -> bool {
+    let mut from_event = false;
+    let mut had_success = false;
+    while !tx.is_closed() {
+        let Some(rate_hz) = read_rate() else {
+            warn!(source = %target.source_id, "Failed to read UAC2 Capture Rate; reopening ctl");
+            return had_success;
+        };
+        had_success = true;
+        let udc_configured = read_any_udc_configured(target.udc_root);
+        let now = now_fn();
+
+        if let Some((mut evt, evt_from_alsa)) = state.step(udc_configured, rate_hz, now, from_event)
+        {
+            evt.capture_device = Some(Box::from(target.capture_dev));
+            if tx
+                .blocking_send((target.source_id.clone(), evt, evt_from_alsa))
+                .is_err()
+            {
+                return had_success;
+            }
+        }
+
+        let wait_ms = compute_uac2_wait_ms(state.next_debounce_deadline(), now_fn());
+        match wait_ctl(wait_ms) {
+            Uac2WaitOutcome::Event => from_event = true,
+            Uac2WaitOutcome::Timeout => from_event = false,
+            Uac2WaitOutcome::Failed => return had_success,
+        }
+    }
+    had_success
+}
+
 fn poll_uac2_ctl(
     source_id: &SourceId,
     ctl: &Ctl,
@@ -437,50 +514,29 @@ fn poll_uac2_ctl(
     state: &mut Uac2WatchState,
     tx: &mpsc::Sender<(SourceId, SourceWatchEvent, bool)>,
 ) -> bool {
-    let mut from_event = false;
-    let mut had_success = false;
-    while !tx.is_closed() {
-        let Some(rate_hz) = read_capture_rate(ctl) else {
-            warn!(source = %source_id, "Failed to read UAC2 Capture Rate; reopening ctl");
-            return had_success;
-        };
-        had_success = true;
-        let udc_configured = read_any_udc_configured(udc_root);
-        let now = Instant::now();
-
-        if let Some((mut evt, evt_from_alsa)) = state.step(udc_configured, rate_hz, now, from_event)
-        {
-            evt.capture_device = Some(Box::from(capture_dev));
-            if tx
-                .blocking_send((source_id.clone(), evt, evt_from_alsa))
-                .is_err()
-            {
-                return had_success;
-            }
-        }
-
-        let wait_ms = state
-            .next_debounce_deadline()
-            .map_or(UDC_POLL_CAP_MS, |dl| {
-                let rem = dl.saturating_duration_since(Instant::now()).as_millis();
-                u32::try_from(rem)
-                    .unwrap_or(UDC_POLL_CAP_MS)
-                    .clamp(1, UDC_POLL_CAP_MS)
-            });
-
-        from_event = match ctl.wait(Some(wait_ms)) {
+    let target = Uac2PollTarget {
+        source_id,
+        capture_dev,
+        udc_root,
+    };
+    poll_uac2_loop(
+        &target,
+        state,
+        tx,
+        || read_capture_rate(ctl),
+        |wait_ms| match ctl.wait(Some(wait_ms)) {
             Ok(true) => {
                 while let Ok(Some(_)) = ctl.read() {}
-                true
+                Uac2WaitOutcome::Event
             }
-            Ok(false) => false,
+            Ok(false) => Uac2WaitOutcome::Timeout,
             Err(e) => {
                 warn!(source = %source_id, error = %e, "UAC2 ALSA ctl wait failed; reopening");
-                return had_success;
+                Uac2WaitOutcome::Failed
             }
-        };
-    }
-    had_success
+        },
+        Instant::now,
+    )
 }
 
 fn read_capture_rate(ctl: &Ctl) -> Option<u32> {

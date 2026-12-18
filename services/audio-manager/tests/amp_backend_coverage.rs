@@ -441,3 +441,24 @@ async fn pop_free_level_failure_when_muting_still_propagates() {
     assert!(err.to_string().contains("level step failed"));
     assert_eq!(calls, ["mute:true", "level:42"]);
 }
+
+#[tokio::test]
+async fn real_and_i2c_backend_open_fail_cleanly_on_missing_hardware() {
+    use audio_manager::RealAmpBackend;
+    use audio_manager::amp_backend::{I2cAmpBackend, validate_volume_range};
+    use speaker_hardware::AmpI2cAddress;
+
+    assert!(validate_volume_range(0, 144).is_ok());
+    assert!(validate_volume_range(1, 144).is_err());
+    assert!(validate_volume_range(0, 100).is_err());
+
+    let Err(alsa_err) = RealAmpBackend::open("nonexistent_card_xyz_test").await else {
+        panic!("expected ALSA open error");
+    };
+    assert!(matches!(alsa_err, AmpError::Alsa(_)));
+
+    let Err(i2c_err) = I2cAmpBackend::open(99, AmpI2cAddress::default()).await else {
+        panic!("expected I2C open error");
+    };
+    assert!(!i2c_err.to_string().is_empty());
+}
