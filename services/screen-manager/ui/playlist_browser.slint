@@ -72,6 +72,14 @@ export component PlaylistBrowserScreen inherits Rectangle {
     height: 100%;
     background: MaterialPalette.surface;
 
+    // Swallow pointer events so taps on the overlay never fall through to
+    // TopStatusBar (brightness/volume/codec/source pills) or MainViewport behind it.
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {}
+    }
+
     VerticalLayout {
         // Standard screen app bar: full-width, pinned to the top edge, exactly
         // like every other screen (`ScreenAppBar` is sized by its layout).
