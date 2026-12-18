@@ -124,35 +124,45 @@ where
     write_state_pop_free(state, mute, level).await
 }
 
+/// Validates that the ALSA `A.Mstr Vol` mixer range matches `0..=144`.
+#[doc(hidden)]
+pub fn validate_volume_range(min: i64, max: i64) -> AmpResult<()> {
+    if min != 0 || max != 144 {
+        return Err(AmpError::control_error(format!(
+            "A.Mstr Vol range mismatch: expected 0..144, got {min}..{max}"
+        )));
+    }
+    Ok(())
+}
+
+async fn open_mixer_async(card_name: String) -> AmpResult<Mixer> {
+    tokio::task::spawn_blocking(move || Mixer::new(&card_name, false).map_err(AmpError::Alsa))
+        .await
+        .context("Mixer open task panicked")?
+}
+
+async fn open_amp_device_async() -> AmpResult<speaker_hardware::AmpDevice> {
+    tokio::task::spawn_blocking(|| {
+        speaker_hardware::AmpDevice::with_bus_and_address(
+            speaker_hardware::MA12070P_DEFAULT_I2C_BUS,
+            AmpI2cAddress::default(),
+        )
+    })
+    .await
+    .context("AmpDevice open task panicked")?
+    .map_err(Into::into)
+}
+
 impl RealAmpBackend {
     /// Open the ALSA mixer for the given card and validate the A.Mstr Vol control.
     pub async fn open(card_name: &str) -> AmpResult<Self> {
-        let card_name = card_name.to_string();
-        let card_name_for_closure = card_name.clone();
-        let mixer = tokio::task::spawn_blocking(move || -> AmpResult<Mixer> {
-            let mixer = Mixer::new(&card_name_for_closure, false).map_err(AmpError::Alsa)?;
-            Ok(mixer)
-        })
-        .await
-        .context("Mixer open task panicked")??;
-
-        // Open the I2C bus for the serial mute register (fails fast: mute
-        // would be silently broken if the bus were unavailable).
-        let amp = tokio::task::spawn_blocking(|| {
-            speaker_hardware::AmpDevice::with_bus_and_address(
-                speaker_hardware::MA12070P_DEFAULT_I2C_BUS,
-                AmpI2cAddress::default(),
-            )
-        })
-        .await
-        .context("AmpDevice open task panicked")??;
-
-        // Validate the control exists and has expected range
-        Self::validate_control(&mixer, &card_name).await?;
+        let mixer = open_mixer_async(card_name.to_string()).await?;
+        let amp = open_amp_device_async().await?;
+        Self::validate_control(&mixer, card_name).await?;
 
         info!(card = %card_name, "RealAmpBackend opened successfully");
         Ok(Self {
-            card_name,
+            card_name: card_name.to_string(),
             mixer: Arc::new(Mutex::new(mixer)),
             amp: Arc::new(amp),
         })
@@ -162,19 +172,11 @@ impl RealAmpBackend {
     fn validate_control_blocking(mixer: &Mixer, card_name: &str) -> AmpResult<()> {
         let selem_id = SelemId::new("A.Mstr Vol", 0);
         let elem = mixer.find_selem(&selem_id).ok_or_else(|| {
-            AmpError::control_error(format!(
-                "A.Mstr Vol control not found on card {}",
-                card_name
-            ))
+            AmpError::control_error(format!("A.Mstr Vol control not found on card {card_name}"))
         })?;
 
         let (min, max) = elem.get_playback_volume_range();
-        if min != 0 || max != 144 {
-            return Err(AmpError::control_error(format!(
-                "A.Mstr Vol range mismatch: expected 0..144, got {}..{}",
-                min, max
-            )));
-        }
+        validate_volume_range(min, max)?;
 
         debug!(card = %card_name, min, max, "A.Mstr Vol control validated");
         Ok(())

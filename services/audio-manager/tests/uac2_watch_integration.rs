@@ -502,3 +502,102 @@ async fn usb_streaming_wire_state_follows_dsp_running() {
     drop(evt_tx);
     task.await.expect("SourceManager task panicked");
 }
+
+#[test]
+fn poll_uac2_loop_covers_events_debounce_errors_and_channel_close() {
+    use audio_manager::sources::uac2_watch::{
+        Uac2PollTarget, Uac2WaitOutcome, Uac2WatchState, compute_uac2_wait_ms, poll_uac2_loop,
+    };
+    use speaker_common::diag::ScopedTempDir;
+    use std::time::Instant;
+
+    let dir = ScopedTempDir::new("uac2-poll-loop");
+    let udc_dir = dir.path().join("fe980000.usb");
+    std::fs::create_dir_all(&udc_dir).unwrap();
+    std::fs::write(udc_dir.join("state"), "configured\n").unwrap();
+
+    let sid = SourceId::parse("usb").unwrap();
+    let target = Uac2PollTarget {
+        source_id: &sid,
+        capture_dev: "hw:UAC2Gadget,0",
+        udc_root: dir.path(),
+    };
+    let t0 = Instant::now();
+
+    // 1. Immediate read failure returns had_success = false.
+    let (tx1, _rx1) = tokio::sync::mpsc::channel(4);
+    let mut state1 = Uac2WatchState::new(Duration::from_millis(200));
+    assert!(!poll_uac2_loop(
+        &target,
+        &mut state1,
+        &tx1,
+        || None,
+        |_| Uac2WaitOutcome::Timeout,
+        || t0,
+    ));
+
+    // 2. Successful read -> Event -> Timeout -> Failed wait returns had_success = true.
+    let (tx2, mut rx2) = tokio::sync::mpsc::channel(4);
+    let mut state2 = Uac2WatchState::new(Duration::from_millis(200));
+    let step = std::cell::Cell::new(0usize);
+    let mut now = t0;
+    let had_ok = poll_uac2_loop(
+        &target,
+        &mut state2,
+        &tx2,
+        || {
+            let n = step.get() + 1;
+            step.set(n);
+            Some(if n == 1 { 48_000 } else { 44_100 })
+        },
+        |_| match step.get() {
+            1 => Uac2WaitOutcome::Event,
+            2 => Uac2WaitOutcome::Timeout,
+            _ => Uac2WaitOutcome::Failed,
+        },
+        || {
+            now += Duration::from_millis(10);
+            now
+        },
+    );
+    assert!(had_ok);
+    let (evt_sid, evt, _from_alsa) = rx2.try_recv().unwrap();
+    assert_eq!(evt_sid, sid);
+    assert_eq!(evt.capture_device.as_deref(), Some("hw:UAC2Gadget,0"));
+
+    // 3. Already-closed channel exits immediately with had_success = false.
+    let (tx3, rx3) = tokio::sync::mpsc::channel(1);
+    drop(rx3);
+    let mut state3 = Uac2WatchState::new(Duration::from_millis(200));
+    assert!(!poll_uac2_loop(
+        &target,
+        &mut state3,
+        &tx3,
+        || Some(48_000),
+        |_| Uac2WaitOutcome::Timeout,
+        || t0,
+    ));
+
+    // 4. Receiver dropped mid-step triggers blocking_send failure and returns had_success = true.
+    let (tx4, rx4) = tokio::sync::mpsc::channel(1);
+    let rx4_slot = std::cell::RefCell::new(Some(rx4));
+    let mut state4 = Uac2WatchState::new(Duration::from_millis(200));
+    assert!(poll_uac2_loop(
+        &target,
+        &mut state4,
+        &tx4,
+        || {
+            rx4_slot.borrow_mut().take();
+            Some(48_000)
+        },
+        |_| Uac2WaitOutcome::Timeout,
+        || t0,
+    ));
+
+    // 4. compute_uac2_wait_ms clamps between 1 and UDC_POLL_CAP_MS.
+    assert_eq!(compute_uac2_wait_ms(Some(t0), t0), 1);
+    assert_eq!(
+        compute_uac2_wait_ms(Some(t0 + Duration::from_secs(60)), t0),
+        compute_uac2_wait_ms(None, t0)
+    );
+}

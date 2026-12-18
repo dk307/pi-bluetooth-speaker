@@ -754,3 +754,61 @@ async fn handle_amp_signal_skips_echoes_and_pushes_fresh_levels() {
     );
     assert!(pcm_muted());
 }
+
+#[tokio::test]
+async fn watchdog_tick_reconciles_and_forwards_or_skips_when_suppressed() {
+    use bt_manager::volume_sync::watchdog_tick;
+    use speaker_bluetooth::BluetoothDevice;
+    use zbus::Proxy;
+
+    let (_bus, addr) = speaker_common::diag::spawn_private_bus();
+    let calls: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let fail = Arc::new(AtomicBool::new(false));
+    let _amp_server = zbus::connection::Builder::address(addr.trim())
+        .unwrap()
+        .name("org.speaker.AudioManager")
+        .unwrap()
+        .serve_at(
+            "/org/speaker/amp",
+            FakeAmp {
+                calls: Arc::clone(&calls),
+                fail: Arc::clone(&fail),
+            },
+        )
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let conn = zbus::connection::Builder::address(addr.trim())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let amp = Proxy::new(
+        &conn,
+        "org.speaker.AudioManager",
+        "/org/speaker/amp",
+        "org.speaker.AudioManager1",
+    )
+    .await
+    .unwrap();
+
+    let (bt, _mock) = BluetoothDevice::new_mocked();
+
+    let mut state = VolumeSyncState::new();
+    // 1. Suppression active skips forward sync.
+    state.arm_fresh_pcm(Instant::now());
+    watchdog_tick(&amp, &bt, &mut state).await;
+    assert!(calls.lock().unwrap().is_empty());
+
+    // 2. Unsuppressed forward repair pushes PCM volume to amp.
+    let mut state2 = VolumeSyncState::new();
+    watchdog_tick(&amp, &bt, &mut state2).await;
+    assert_eq!(calls.lock().unwrap().len(), 1);
+
+    // 3. Forward error is logged and swallowed cleanly.
+    fail.store(true, Ordering::SeqCst);
+    let mut state3 = VolumeSyncState::new();
+    watchdog_tick(&amp, &bt, &mut state3).await;
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}

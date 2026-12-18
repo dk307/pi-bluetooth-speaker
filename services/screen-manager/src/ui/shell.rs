@@ -354,13 +354,20 @@ pub struct AppShell {
     network_connected: Cell<Option<bool>>,
 }
 
+/// Request queued to the single-writer amplifier settings D-Bus worker.
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
-enum AmpWorkerRequest {
+pub enum AmpWorkerRequest {
+    /// Fetch the current amplifier snapshot from `audio-manager`.
     Fetch {
+        /// Monotonic UI sequence number for stale read-back filtering.
         seq: u64,
     },
+    /// Apply an amplifier setting command over D-Bus.
     Apply {
+        /// Monotonic UI sequence number for stale read-back filtering.
         seq: u64,
+        /// Command to send to `audio-manager`.
         cmd: crate::amp_settings::AmpSettingCommand,
     },
 }
@@ -427,6 +434,18 @@ impl AppShell {
     /// Initializes an [`AppShell`] controller wrapping a [`MainWindow`] component.
     #[must_use]
     pub fn new(window: MainWindow) -> Self {
+        Self::with_amp_settings_backend(
+            window,
+            Arc::new(crate::amp_settings::LiveAmpSettingsBackend::new()),
+        )
+    }
+
+    /// Initializes an [`AppShell`] with a custom [`AmpSettingsBackend`].
+    #[must_use]
+    pub fn with_amp_settings_backend(
+        window: MainWindow,
+        amp_settings_backend: Arc<dyn crate::amp_settings::AmpSettingsBackend>,
+    ) -> Self {
         let default_cfg = CoreConfig::default();
         let settings_models = Self::build_and_bind_settings_models(&window, &default_cfg);
 
@@ -488,7 +507,7 @@ impl AppShell {
             amp_confirmed_snapshot: Arc::new(Mutex::new(
                 crate::amp_settings::AmpSettingsSnapshot::default(),
             )),
-            amp_settings_backend: Arc::new(crate::amp_settings::LiveAmpSettingsBackend::new()),
+            amp_settings_backend,
             amp_worker_tx: Rc::new(RefCell::new(None)),
             amp_req_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             amp_fault_active: Cell::new(false),
@@ -2950,7 +2969,9 @@ impl AppShell {
         }
     }
 
-    async fn run_amp_worker_loop(
+    /// Runs the FIFO amplifier settings worker loop until the request channel closes.
+    #[doc(hidden)]
+    pub async fn run_amp_worker_loop(
         mut rx: tokio::sync::mpsc::UnboundedReceiver<AmpWorkerRequest>,
         backend: Arc<dyn crate::amp_settings::AmpSettingsBackend>,
         snap_ref: Arc<Mutex<crate::amp_settings::AmpSettingsSnapshot>>,

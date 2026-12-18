@@ -308,3 +308,290 @@ async fn live_backend_covers_warning_error_and_unattached_paths() {
     assert_eq!(snap_io.temperature.health, HealthStatus::Error);
     assert!(snap_io.temperature.error.is_some());
 }
+
+#[test]
+fn light_and_encoder_summaries_cover_all_branches() {
+    // LightDiag::to_summary branches
+    let light_lux = light_diag_from_reading(Ok(42.5), 1, "0x23", true, Some(75));
+    let sum = light_lux.to_summary();
+    assert!(sum.summary.contains("42.5 lx"));
+    assert!(sum.subtitle.contains("Auto"));
+    assert!(sum.subtitle.contains("75%"));
+
+    let light_manual = LightDiag {
+        health: HealthStatus::Healthy,
+        lux: None,
+        foot_candles: None,
+        auto_brightness: false,
+        backlight_percent: Some(50),
+        i2c_bus: 1,
+        i2c_address: "0x23".into(),
+        error: None,
+    };
+    let sum_manual = light_manual.to_summary();
+    assert_eq!(sum_manual.summary.as_ref(), "Manual Mode");
+    assert!(sum_manual.subtitle.contains("Manual"));
+    assert!(!light_manual.detail_rows().is_empty(), "expected rows");
+
+    let light_manual_no_bl = LightDiag {
+        backlight_percent: None,
+        ..light_manual.clone()
+    };
+    assert!(light_manual_no_bl.to_summary().subtitle.contains("I2C 1"));
+
+    let light_err = LightDiag {
+        health: HealthStatus::Error,
+        lux: None,
+        foot_candles: None,
+        auto_brightness: true,
+        backlight_percent: None,
+        i2c_bus: 1,
+        i2c_address: "0x23".into(),
+        error: Some("I2C NACK".into()),
+    };
+    let sum_err = light_err.to_summary();
+    assert_eq!(sum_err.summary.as_ref(), "I2C NACK");
+    assert_eq!(sum_err.subtitle.as_ref(), "Auto Brightness");
+    assert!(
+        light_err
+            .detail_rows()
+            .iter()
+            .any(|r| r.label.as_ref() == "Error")
+    );
+
+    let light_offline = LightDiag {
+        error: None,
+        ..light_err
+    };
+    assert_eq!(light_offline.to_summary().summary.as_ref(), "Offline");
+
+    // EncoderDiag::to_summary branches
+    let enc_ok = EncoderDiag {
+        health: HealthStatus::Healthy,
+        cw_count: 10,
+        ccw_count: 3,
+        press_count: 2,
+        release_count: 2,
+        switch_pressed: true,
+        led_color: "Cyan".into(),
+        error: None,
+    };
+    let enc_sum = enc_ok.to_summary();
+    assert!(enc_sum.summary.contains("CW 10"));
+    assert!(enc_sum.subtitle.contains("Down"));
+    assert!(!enc_ok.detail_rows().is_empty(), "expected rows");
+
+    let enc_err = EncoderDiag {
+        health: HealthStatus::Error,
+        switch_pressed: false,
+        error: Some("GPIO fault".into()),
+        ..enc_ok
+    };
+    assert_eq!(enc_err.to_summary().summary.as_ref(), "GPIO fault");
+    assert!(enc_err.to_summary().subtitle.contains("Up"));
+    assert!(
+        enc_err
+            .detail_rows()
+            .iter()
+            .any(|r| r.label.as_ref() == "Error")
+    );
+}
+
+#[test]
+fn temp_system_and_subsystem_error_summaries() {
+    // TempDiag::to_summary & detail_rows branches
+    let temp_empty = diagnostics::TempDiag {
+        health: HealthStatus::Unavailable,
+        sensors: Vec::new(),
+        error: None,
+    };
+    assert_eq!(
+        temp_empty.to_summary().summary.as_ref(),
+        "No sensors detected"
+    );
+    assert!(
+        temp_empty
+            .detail_rows()
+            .iter()
+            .any(|r| r.label.as_ref() == "Temperature Sensors")
+    );
+
+    let temp_err = diagnostics::TempDiag {
+        health: HealthStatus::Error,
+        sensors: Vec::new(),
+        error: Some("bus down".into()),
+    };
+    assert_eq!(temp_err.to_summary().summary.as_ref(), "bus down");
+    assert!(
+        temp_err
+            .detail_rows()
+            .iter()
+            .any(|r| r.label.as_ref() == "Error")
+    );
+
+    // SystemDiag::to_summary branches
+    let sys_err = diagnostics::SystemDiag {
+        health: HealthStatus::Unavailable,
+        cpu_temp_c: None,
+        mem_used_mib: None,
+        mem_total_mib: None,
+        uptime_secs: None,
+        load_avg: None,
+        services: Vec::new(),
+    };
+    assert_eq!(sys_err.to_summary().summary.as_ref(), "CPU — · RAM —");
+
+    // AmpDiag, DspDiag, BtDiag error branches
+    let amp_err = AmpDiag::unavailable("amp offline");
+    assert_eq!(amp_err.to_summary().summary.as_ref(), "amp offline");
+    assert!(
+        amp_err
+            .detail_rows()
+            .iter()
+            .any(|r| r.label.as_ref() == "Error")
+    );
+
+    let dsp_err = diagnostics::DspDiag {
+        health: HealthStatus::Error,
+        service: ServiceState::Failed,
+        processing_state: "Inactive".into(),
+        version: None,
+        config_title: None,
+        capture_rate_hz: None,
+        processing_load_pct: 0.0,
+        buffer_fill_pct: 0.0,
+        clipped_samples: 0,
+        capture_peak_dbfs: None,
+        playback_peak_dbfs: None,
+        error: Some("dsp down".into()),
+    };
+    assert_eq!(dsp_err.to_summary().summary.as_ref(), "dsp down");
+
+    let bt_err = diagnostics::BtDiag {
+        health: HealthStatus::Error,
+        operational: false,
+        adapter_name: None,
+        adapter_address: None,
+        discoverable: false,
+        pairable: false,
+        paired_count: 0,
+        connected_count: 0,
+        connected_device: None,
+        active_codec: None,
+        playback_status: None,
+        bluetooth_service: ServiceState::Inactive,
+        bluealsa_service: ServiceState::Inactive,
+        bt_manager_service: ServiceState::Inactive,
+        error: Some("bt down".into()),
+    };
+    assert_eq!(bt_err.to_summary().summary.as_ref(), "bt down");
+}
+
+struct MockAmpDbus {
+    diag_payload: Arc<std::sync::Mutex<Result<String, String>>>,
+    fail_clear: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[zbus::interface(name = "org.speaker.AudioManager1")]
+impl MockAmpDbus {
+    fn get_diagnostics(&self) -> zbus::fdo::Result<String> {
+        match &*self.diag_payload.lock().unwrap() {
+            Ok(json) => Ok(json.clone()),
+            Err(msg) => Err(zbus::fdo::Error::Failed(msg.clone())),
+        }
+    }
+
+    fn clear_faults(&self) -> zbus::fdo::Result<()> {
+        if self.fail_clear.load(std::sync::atomic::Ordering::SeqCst) {
+            Err(zbus::fdo::Error::Failed("clear failed".to_owned()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_backend_amp_dbus_proxy_and_error_paths() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (_bus, addr) = speaker_common::diag::spawn_private_bus();
+
+    let diag_payload = Arc::new(std::sync::Mutex::new(Ok(serde_json::to_string(
+        &AmpDiag::unavailable("mock-ok"),
+    )
+    .unwrap())));
+    let fail_clear = Arc::new(AtomicBool::new(false));
+
+    let _server = zbus::connection::Builder::address(addr.as_str())
+        .unwrap()
+        .name("org.speaker.AudioManager")
+        .unwrap()
+        .serve_at(
+            "/org/speaker/amp",
+            MockAmpDbus {
+                diag_payload: Arc::clone(&diag_payload),
+                fail_clear: Arc::clone(&fail_clear),
+            },
+        )
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+
+    let client = zbus::connection::Builder::address(addr.as_str())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+
+    let (dsp, _dsp_ctrl) = DspDevice::new_mocked();
+    let (bt, _bt_ctrl) = BluetoothDevice::new_mocked();
+    let (temp, _temp_ctrl) = TempSensor::new_mocked();
+
+    let backend = LiveDiagnosticsBackend::with_devices(dsp, bt, temp, None, None)
+        .with_amp_connection(&client)
+        .await
+        .unwrap();
+
+    // Valid JSON + successful ClearAmpFaults
+    let snap = backend.collect_snapshot().await;
+    assert_eq!(snap.amp.error.as_deref(), Some("mock-ok"));
+    assert!(
+        backend
+            .run_action(DiagnosticsAction::ClearAmpFaults)
+            .await
+            .success
+    );
+
+    // Invalid JSON from amp
+    *diag_payload.lock().unwrap() = Ok("not-json".to_owned());
+    let snap_bad_json = backend.collect_snapshot().await;
+    assert!(
+        snap_bad_json
+            .amp
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Invalid amp JSON")
+    );
+
+    // D-Bus error on ClearAmpFaults
+    fail_clear.store(true, Ordering::SeqCst);
+    let clear_err = backend.run_action(DiagnosticsAction::ClearAmpFaults).await;
+    assert!(!clear_err.success);
+    assert!(clear_err.message.contains("Clear faults failed"));
+
+    // DSP reset clipped error path
+    let offline_dsp = DspDevice::with_host_and_port(
+        speaker_dsp::DspHost::new("127.0.0.1").unwrap(),
+        speaker_dsp::DspPort::new(1).unwrap(),
+    );
+    let (bt2, _) = BluetoothDevice::new_mocked();
+    let (temp2, _) = TempSensor::new_mocked();
+    let offline_backend = LiveDiagnosticsBackend::with_devices(offline_dsp, bt2, temp2, None, None);
+    let reset_err = offline_backend
+        .run_action(DiagnosticsAction::ResetDspClipped)
+        .await;
+    assert!(!reset_err.success);
+    assert!(reset_err.message.contains("Reset clipped failed"));
+}

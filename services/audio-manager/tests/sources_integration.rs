@@ -1573,3 +1573,49 @@ fn blocked_bluetooth_activation_does_not_leave_stale_streaming_flag() {
     assert_eq!(stopped.active_changed, None);
     assert_eq!(arbiter.active(), Some(&sid("rmpd")));
 }
+
+#[tokio::test]
+async fn run_with_alsa_loopback_exits_cleanly_when_cmd_channel_closes() {
+    let dir = ScopedTempDir::new("sources-loopback-exit");
+    let camilla_path = dir.path().join("camilladsp.yml");
+    std::fs::write(&camilla_path, SAMPLE_CONFIG_YAML).unwrap();
+
+    // Registry with an MpdTcp source and no physical ALSA loopback subdevices so
+    // the test never depends on snd-aloop on the host.
+    let reg = SourceRegistry::from_definitions(vec![SourceDefinition {
+        id: sid("rmpd"),
+        display_name: Box::from("Radio / MPD"),
+        priority: 30,
+        capture: CaptureSpec::AlsaDirect {
+            device: Box::from("nonexistent:0"),
+            default_rate_hz: 48_000,
+        },
+        control: ControlSpec::None,
+    }])
+    .unwrap();
+
+    let (dsp, _mock) = DspDevice::new_mocked();
+    let snapshot = AudioSourcesSnapshot::new(AutoSwitchPolicy::LastPlayWins);
+    let control: Arc<dyn SourceControl> = Arc::new(SourceController::from_registry(&reg, None));
+    let mgr = SourceManager::new(
+        reg,
+        SourceManagerConfig {
+            camilladsp_config_path: camilla_path,
+            source_state_path: dir.path().join("sources.json"),
+            default_policy: AutoSwitchPolicy::LastPlayWins,
+        },
+        dsp,
+        control,
+        snapshot,
+        None,
+    );
+
+    let (cmd_tx, cmd_rx) = mpsc::channel(4);
+    let task = tokio::spawn(mgr.run_with_alsa_loopback(cmd_tx.clone(), cmd_rx, None));
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    drop(cmd_tx);
+    tokio::time::timeout(Duration::from_secs(3), task)
+        .await
+        .expect("run_with_alsa_loopback did not exit")
+        .unwrap();
+}

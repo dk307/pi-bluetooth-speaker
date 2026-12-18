@@ -92,3 +92,20 @@ where
     task.abort();
     map_join_result(task.await, task_context).unwrap_err()
 }
+
+/// Awaits `handle` and resumes unwinding if the task panicked (**M-PANIC-ON-BUG**).
+///
+/// Task cancellations are ignored as expected shutdown termination.
+pub async fn join_and_rethrow(handle: tokio::task::JoinHandle<()>) {
+    if let Err(join_err) = handle.await
+        && join_err.is_panic()
+    {
+        panic::resume_unwind(join_err.into_panic());
+    }
+}
+
+/// Aborts `handle`, awaits it, and resumes unwinding if it panicked (**M-PANIC-ON-BUG**).
+pub async fn abort_and_rethrow(handle: tokio::task::JoinHandle<()>) {
+    handle.abort();
+    join_and_rethrow(handle).await;
+}

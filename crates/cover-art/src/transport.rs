@@ -338,6 +338,19 @@ async fn real_srv_mirror_targets(resolver: &TokioResolver) -> Vec<Box<str>> {
         .collect()
 }
 
+/// Extracts hostname targets from DNS `PTR` records.
+#[doc(hidden)]
+#[must_use]
+pub fn extract_ptr_names(records: &[hickory_resolver::proto::rr::Record]) -> Vec<Box<str>> {
+    records
+        .iter()
+        .filter_map(|rec| match &rec.data {
+            RData::PTR(name) => Some(Box::from(name.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Production reverse-PTR fallback: DNS A/AAAA on
 /// `all.api.radio-browser.info` plus reverse PTR.
 async fn real_ptr_mirror_hosts(resolver: &TokioResolver) -> Vec<Box<str>> {
@@ -347,11 +360,7 @@ async fn real_ptr_mirror_hosts(resolver: &TokioResolver) -> Vec<Box<str>> {
     let mut hosts = Vec::new();
     for ip in ips.iter().take(6) {
         if let Ok(ptrs) = resolver.reverse_lookup(ip).await {
-            for rec in ptrs.answers() {
-                if let RData::PTR(name) = &rec.data {
-                    hosts.push(Box::from(name.to_string()));
-                }
-            }
+            hosts.extend(extract_ptr_names(ptrs.answers()));
         }
     }
     hosts

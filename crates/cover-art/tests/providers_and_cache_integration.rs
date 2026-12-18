@@ -382,3 +382,60 @@ async fn homepage_icon_manifest_and_og_image_and_sync_apis() {
     assert!(guard.is_circuit_open());
     assert!(!guard.acquire_blocking());
 }
+
+#[test]
+fn resilience_lookup_outcome_rate_limit_cooldown_and_singleflight() {
+    use speaker_cover_art::{InflightDeduper, LookupOutcome, ProviderGuard};
+    use std::time::Duration;
+
+    // LookupOutcome::map, is_hit, is_transient
+    let hit = LookupOutcome::Hit(10u32);
+    assert!(hit.is_hit());
+    assert!(!hit.is_transient());
+    assert_eq!(hit.map(|v| v * 2), LookupOutcome::Hit(20));
+
+    let nf: LookupOutcome<u32> = LookupOutcome::NotFound;
+    assert!(!nf.is_hit());
+    assert!(!nf.is_transient());
+    assert_eq!(nf.map(|v| v * 2), LookupOutcome::NotFound);
+
+    let te: LookupOutcome<u32> = LookupOutcome::TransientError;
+    assert!(!te.is_hit());
+    assert!(te.is_transient());
+    assert_eq!(te.map(|v| v * 2), LookupOutcome::TransientError);
+
+    // Circuit breaker trips at failure_threshold and resets after cooldown.
+    let guard = ProviderGuard::new(100.0, 1.0, Duration::from_millis(150), 2);
+    assert!(guard.acquire_blocking());
+    guard.record_transient_failure(None);
+    assert!(!guard.is_circuit_open());
+    guard.record_transient_failure(None);
+    assert!(guard.is_circuit_open());
+    assert!(!guard.acquire_blocking());
+    std::thread::sleep(Duration::from_millis(175));
+    assert!(guard.acquire_blocking());
+    assert!(!guard.is_circuit_open());
+
+    // Token-bucket wait <= 2s sleeps and succeeds; > 2s returns false.
+    let slow_guard = ProviderGuard::new(0.2, 1.0, Duration::from_secs(1), 2);
+    assert!(slow_guard.acquire_blocking());
+    assert!(!slow_guard.acquire_blocking());
+
+    // InflightDeduper deduplicates concurrent callers and cleans up on drop.
+    let sf: InflightDeduper<String, u32> = InflightDeduper::new();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (rx1, rx2) = tokio::join!(
+            sf.run("k".to_owned(), || async {
+                tokio::task::yield_now().await;
+                42
+            }),
+            sf.run("k".to_owned(), || async { 99 }),
+        );
+        assert_eq!(rx1, 42);
+        assert_eq!(rx2, 42);
+    });
+}

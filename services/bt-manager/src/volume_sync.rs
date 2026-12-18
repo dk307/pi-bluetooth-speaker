@@ -541,7 +541,8 @@ async fn seed_pcm_state(bt: &BluetoothDevice, state: &mut VolumeSyncState) {
 
 /// Watchdog tick: heartbeat, reverse reconciliation, and forward repair of
 /// missed `BlueALSA` volume signals.
-async fn watchdog_tick(amp: &Proxy<'_>, bt: &BluetoothDevice, state: &mut VolumeSyncState) {
+#[doc(hidden)]
+pub async fn watchdog_tick(amp: &Proxy<'_>, bt: &BluetoothDevice, state: &mut VolumeSyncState) {
     tracing::debug!(
         last_pcm_vol = ?state.last_pcm_vol(),
         last_pushed_level = ?state.last_pushed_level(),

@@ -38,6 +38,9 @@ pub enum SourceCommandKind {
     /// audio is actively flowing, `false` when paused/stalled/inactive). Used to
     /// distinguish actual playback from a silent open UAC2 PCM stream.
     DspRunning(bool),
+    /// Internal shutdown signal to exit [`crate::sources::manager::SourceManager`] cleanly.
+    #[doc(hidden)]
+    Shutdown,
 }
 
 /// Command envelope with a synchronous reply channel for D-Bus callers.
@@ -269,10 +272,15 @@ pub async fn export_sources_interface(
     connection: &Connection,
     interface: AudioSourcesInterface,
 ) -> Result<SignalEmitter<'static>, ZBusError> {
-    connection
+    let inserted = connection
         .object_server()
         .at(AUDIO_SOURCES_OBJECT_PATH, interface)
         .await?;
+    if !inserted {
+        return Err(ZBusError::Failed(format!(
+            "{AUDIO_SOURCES_OBJECT_PATH} is already registered on this D-Bus connection"
+        )));
+    }
     let emitter = SignalEmitter::new(connection, AUDIO_SOURCES_OBJECT_PATH)
         .map_err(|e| ZBusError::Failed(e.to_string()))?
         .to_owned();

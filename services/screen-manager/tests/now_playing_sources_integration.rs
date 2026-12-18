@@ -927,3 +927,109 @@ fn usb_audio_hid_keys_and_snapshot_edge_cases() {
         "88.2 kHz"
     );
 }
+
+struct MockAudioSources1 {
+    active: std::sync::Mutex<String>,
+}
+
+#[zbus::interface(name = "org.speaker.AudioSources1")]
+impl MockAudioSources1 {
+    #[zbus(property)]
+    fn active_source(&self) -> String {
+        self.active.lock().unwrap().clone()
+    }
+
+    #[zbus(property)]
+    #[expect(clippy::unused_self, reason = "zbus property signature requires &self")]
+    fn pinned_source(&self) -> String {
+        String::new()
+    }
+
+    #[zbus(property)]
+    fn sources(&self) -> Vec<(String, String, String, u8, u32, bool)> {
+        let active = self.active.lock().unwrap().clone();
+        vec![
+            (
+                "bluetooth".to_owned(),
+                "Bluetooth".to_owned(),
+                "connected".to_owned(),
+                50,
+                48_000,
+                active == "bluetooth",
+            ),
+            (
+                "rmpd".to_owned(),
+                "Radio / MPD".to_owned(),
+                "idle".to_owned(),
+                30,
+                44_100,
+                active == "rmpd",
+            ),
+        ]
+    }
+
+    fn select_source(&self, id: &str) {
+        id.clone_into(&mut self.active.lock().unwrap());
+    }
+}
+
+#[tokio::test]
+async fn run_sources_session_on_reads_snapshot_and_handles_commands() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+
+    let (_bus, addr) = speaker_common::diag::spawn_private_bus();
+
+    let _server = zbus::connection::Builder::address(addr.as_str())
+        .unwrap()
+        .name("org.speaker.AudioManager")
+        .unwrap()
+        .serve_at(
+            "/org/speaker/sources",
+            MockAudioSources1 {
+                active: Mutex::new("bluetooth".to_owned()),
+            },
+        )
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+
+    let client = zbus::connection::Builder::address(addr.as_str())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+
+    let shared = Arc::new(Mutex::new(screen_manager::daemon::BtSharedUpdate::default()));
+    let running = Arc::new(AtomicBool::new(true));
+    let commands = screen_manager::ui::SourceCommandQueue::default();
+    commands.push(screen_manager::ui::SourceCommand::SelectSource(
+        "rmpd".into(),
+    ));
+
+    let shared_bg = Arc::clone(&shared);
+    let running_bg = Arc::clone(&running);
+    let commands_bg = commands.clone();
+    let task = tokio::spawn(async move {
+        let mut backoff = Duration::from_millis(50);
+        screen_manager::ui::sources_worker::run_sources_session_on(
+            &client,
+            &shared_bg,
+            &running_bg,
+            &commands_bg,
+            &mut backoff,
+        )
+        .await;
+    });
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    running.store(false, Ordering::SeqCst);
+    task.await.unwrap();
+
+    let guard = shared.lock().unwrap();
+    assert!(guard.audio_sources.is_some());
+}

@@ -88,7 +88,7 @@ pub use rotary_led::{
     INTERACTION_FLASH_DURATION, LedPattern, RotaryLedController, RotaryLedInput, resolve_pattern,
 };
 #[doc(inline)]
-pub use shell::{AppShell, BtLinkDetails, EncoderVolumeTracker};
+pub use shell::{AmpWorkerRequest, AppShell, BtLinkDetails, EncoderVolumeTracker};
 #[doc(inline)]
 pub use theme::ThemePreset;
 #[doc(inline)]

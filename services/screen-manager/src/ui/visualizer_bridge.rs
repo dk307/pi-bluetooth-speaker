@@ -160,78 +160,97 @@ impl VisualizerUiState {
         if let Some(cfg) = settings.radial_config(mode)
             && let Some(style) = mode.radial_style_for(cfg.bar_shape)
         {
-            let palette = radial_palette(window);
-            let gpu_needs_first_bind =
-                !self.radial_gpu_bound.get() && self.radial_gpu.borrow().is_ready();
-            let continuous_motion = cfg.rotation_deg_per_sec != 0
-                || out.idle_mix > 0.002
-                || out.beat_pulse > 0.005
-                || matches!(style, RadialStyle::Aura)
-                || (cfg.show_peaks
-                    && style.supports_peaks()
-                    && out.peak_alphas.iter().any(|&a| a > 0.005));
-            let needs_render = !self.radial_initialized.get()
-                || gpu_needs_first_bind
-                || continuous_motion
-                || self.last_radial_had_motion.get()
-                || self.last_radial_palette.get() != Some(palette)
-                || self.last_radial_style.get() != Some(style)
-                || self.last_radial_cfg.get() != Some(cfg)
-                || bars_changed(&self.last_radial_bars.get(), &out.spectrum_bars)
-                || bars_changed(&self.last_radial_echo.get(), &out.echo_bars)
-                || (cfg.show_peaks
-                    && style.supports_peaks()
-                    && bars_changed(&self.last_radial_peaks.get(), &out.spectrum_peaks));
-            if needs_render {
-                let params = build_frame_params(out, palette, style, cfg);
-                self.render_radial_to_window(window, &params, cfg);
-            }
-            self.last_radial_had_motion.set(continuous_motion);
+            self.apply_radial_mode(window, cfg, style, out);
         } else if let Some(cfg) = settings.linear_config(mode)
             && let Some(style) = mode.linear_style()
         {
-            let palette = radial_palette(window);
-            let gpu_state_changed =
-                self.linear_gpu.borrow().is_ready() != self.linear_gpu_bound.get();
-            let has_active_peak_fade = !matches!(cfg.peak_style, LinearPeakStyle::Off)
-                && out.peak_alphas.iter().any(|&a| a > 0.005);
-            let continuous_motion = out.idle_mix > 0.002
-                || out.beat_pulse > 0.005
-                || matches!(style, LinearStyle::Aurora)
-                || has_active_peak_fade;
-            let needs_render = !self.linear_initialized.get()
-                || gpu_state_changed
-                || continuous_motion
-                || self.last_linear_had_motion.get()
-                || self.last_linear_palette.get() != Some(palette)
-                || self.last_linear_style.get() != Some(style)
-                || self.last_linear_cfg.get() != Some(cfg)
-                || bars_changed_with(
-                    &self.last_linear_bars.get(),
-                    &out.spectrum_bars,
-                    LINEAR_DEADBAND,
-                )
-                || bars_changed_with(
-                    &self.last_linear_echo.get(),
-                    &out.echo_bars,
-                    LINEAR_DEADBAND,
-                )
-                || (!matches!(cfg.peak_style, LinearPeakStyle::Off)
-                    && (bars_changed_with(
-                        &self.last_linear_peaks.get(),
-                        &out.spectrum_peaks,
-                        LINEAR_DEADBAND,
-                    ) || bars_changed_with(
-                        &self.last_linear_peak_alphas.get(),
-                        &out.peak_alphas,
-                        LINEAR_DEADBAND,
-                    )));
-            if needs_render {
-                let params = build_linear_frame_params(window, palette, out, style, cfg);
-                self.render_linear_to_window(window, &params, cfg);
-            }
-            self.last_linear_had_motion.set(continuous_motion);
+            self.apply_linear_mode(window, cfg, style, out);
         }
+    }
+
+    fn apply_radial_mode(
+        &self,
+        window: &MainWindow,
+        cfg: RadialVizConfig,
+        style: RadialStyle,
+        out: &VisualizerOutput,
+    ) {
+        let palette = radial_palette(window);
+        let gpu_needs_first_bind =
+            !self.radial_gpu_bound.get() && self.radial_gpu.borrow().is_ready();
+        let continuous_motion = cfg.rotation_deg_per_sec != 0
+            || out.idle_mix > 0.002
+            || out.beat_pulse > 0.005
+            || matches!(style, RadialStyle::Aura)
+            || (cfg.show_peaks
+                && style.supports_peaks()
+                && out.peak_alphas.iter().any(|&a| a > 0.005));
+        let needs_render = !self.radial_initialized.get()
+            || gpu_needs_first_bind
+            || continuous_motion
+            || self.last_radial_had_motion.get()
+            || self.last_radial_palette.get() != Some(palette)
+            || self.last_radial_style.get() != Some(style)
+            || self.last_radial_cfg.get() != Some(cfg)
+            || bars_changed(&self.last_radial_bars.get(), &out.spectrum_bars)
+            || bars_changed(&self.last_radial_echo.get(), &out.echo_bars)
+            || (cfg.show_peaks
+                && style.supports_peaks()
+                && bars_changed(&self.last_radial_peaks.get(), &out.spectrum_peaks));
+        if needs_render {
+            let params = build_frame_params(out, palette, style, cfg);
+            self.render_radial_to_window(window, &params, cfg);
+        }
+        self.last_radial_had_motion.set(continuous_motion);
+    }
+
+    fn apply_linear_mode(
+        &self,
+        window: &MainWindow,
+        cfg: crate::config::LinearVizConfig,
+        style: LinearStyle,
+        out: &VisualizerOutput,
+    ) {
+        let palette = radial_palette(window);
+        let gpu_state_changed = self.linear_gpu.borrow().is_ready() != self.linear_gpu_bound.get();
+        let has_active_peak_fade = !matches!(cfg.peak_style, LinearPeakStyle::Off)
+            && out.peak_alphas.iter().any(|&a| a > 0.005);
+        let continuous_motion = out.idle_mix > 0.002
+            || out.beat_pulse > 0.005
+            || matches!(style, LinearStyle::Aurora)
+            || has_active_peak_fade;
+        let needs_render = !self.linear_initialized.get()
+            || gpu_state_changed
+            || continuous_motion
+            || self.last_linear_had_motion.get()
+            || self.last_linear_palette.get() != Some(palette)
+            || self.last_linear_style.get() != Some(style)
+            || self.last_linear_cfg.get() != Some(cfg)
+            || bars_changed_with(
+                &self.last_linear_bars.get(),
+                &out.spectrum_bars,
+                LINEAR_DEADBAND,
+            )
+            || bars_changed_with(
+                &self.last_linear_echo.get(),
+                &out.echo_bars,
+                LINEAR_DEADBAND,
+            )
+            || (!matches!(cfg.peak_style, LinearPeakStyle::Off)
+                && (bars_changed_with(
+                    &self.last_linear_peaks.get(),
+                    &out.spectrum_peaks,
+                    LINEAR_DEADBAND,
+                ) || bars_changed_with(
+                    &self.last_linear_peak_alphas.get(),
+                    &out.peak_alphas,
+                    LINEAR_DEADBAND,
+                )));
+        if needs_render {
+            let params = build_linear_frame_params(window, palette, out, style, cfg);
+            self.render_linear_to_window(window, &params, cfg);
+        }
+        self.last_linear_had_motion.set(continuous_motion);
     }
 
     fn render_radial_to_window(

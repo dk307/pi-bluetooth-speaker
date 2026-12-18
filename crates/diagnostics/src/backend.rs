@@ -68,6 +68,7 @@ pub struct LiveDiagnosticsBackend {
     temp: TempSensor,
     light: Option<Arc<dyn LightTelemetry>>,
     encoder: Option<Arc<dyn EncoderTelemetry>>,
+    amp_connection: Option<zbus::Connection>,
     amp_proxy: Arc<tokio::sync::Mutex<Option<AudioManagerDiagProxy<'static>>>>,
 }
 
@@ -99,6 +100,7 @@ impl LiveDiagnosticsBackend {
             temp: TempSensor::new(),
             light,
             encoder,
+            amp_connection: None,
             amp_proxy: Arc::new(tokio::sync::Mutex::new(None)),
         }
     }
@@ -118,8 +120,28 @@ impl LiveDiagnosticsBackend {
             temp,
             light,
             encoder,
+            amp_connection: None,
             amp_proxy: Arc::new(tokio::sync::Mutex::new(None)),
         }
+    }
+
+    /// Binds an explicit D-Bus connection for the `audio-manager` diagnostics proxy.
+    ///
+    /// Isolates the connection and proxy cache to this instance so existing
+    /// clones are unaffected, and preserves the injected connection across
+    /// `reset_amp_proxy` rebuilds.
+    ///
+    /// # Errors
+    /// Returns a [`zbus::Error`] if building the proxy fails.
+    #[doc(hidden)]
+    pub async fn with_amp_connection(mut self, conn: &zbus::Connection) -> zbus::Result<Self> {
+        let proxy = AudioManagerDiagProxy::builder(conn)
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await?;
+        self.amp_connection = Some(conn.clone());
+        self.amp_proxy = Arc::new(tokio::sync::Mutex::new(Some(proxy)));
+        Ok(self)
     }
 
     async fn get_amp_proxy(&self) -> Result<AudioManagerDiagProxy<'static>, Box<str>> {
@@ -127,9 +149,12 @@ impl LiveDiagnosticsBackend {
         if let Some(proxy) = guard.as_ref() {
             return Ok(proxy.clone());
         }
-        let conn = zbus::Connection::system()
-            .await
-            .map_err(|e| Box::<str>::from(format!("System D-Bus unavailable: {e}")))?;
+        let conn = match &self.amp_connection {
+            Some(c) => c.clone(),
+            None => zbus::Connection::system()
+                .await
+                .map_err(|e| Box::<str>::from(format!("System D-Bus unavailable: {e}")))?,
+        };
         let proxy = AudioManagerDiagProxy::builder(&conn)
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()
@@ -318,6 +343,61 @@ impl LiveDiagnosticsBackend {
             error: Some("Encoder telemetry adapter not attached".into()),
         }
     }
+
+    async fn clear_amp_faults(&self) -> ActionOutcome {
+        let proxy = match self.get_amp_proxy().await {
+            Ok(p) => p,
+            Err(msg) => {
+                return ActionOutcome {
+                    success: false,
+                    message: msg,
+                };
+            }
+        };
+        match proxy.clear_faults().await {
+            Ok(()) => ActionOutcome {
+                success: true,
+                message: "Amplifier faults cleared".into(),
+            },
+            Err(e) => {
+                self.reset_amp_proxy().await;
+                ActionOutcome {
+                    success: false,
+                    message: format!("Clear faults failed: {e}").into(),
+                }
+            }
+        }
+    }
+
+    async fn reset_dsp_clipped(&self) -> ActionOutcome {
+        match self.dsp.reset_clipped_samples_async().await {
+            Ok(()) => ActionOutcome {
+                success: true,
+                message: "DSP clipped counter reset".into(),
+            },
+            Err(e) => ActionOutcome {
+                success: false,
+                message: format!("Reset clipped failed: {}", e.summary()).into(),
+            },
+        }
+    }
+
+    async fn run_encoder_led_test(&self) -> ActionOutcome {
+        let Some(provider) = self.encoder.clone() else {
+            return ActionOutcome {
+                success: false,
+                message: "Encoder adapter not attached".into(),
+            };
+        };
+        match tokio::task::spawn_blocking(move || provider.run_led_test()).await {
+            Ok(outcome) => outcome,
+            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            Err(_) => ActionOutcome {
+                success: false,
+                message: "Encoder LED test cancelled".into(),
+            },
+        }
+    }
 }
 
 #[async_trait]
@@ -360,59 +440,9 @@ impl DiagnosticsBackend for LiveDiagnosticsBackend {
 
     async fn run_action(&self, action: DiagnosticsAction) -> ActionOutcome {
         match action {
-            DiagnosticsAction::ClearAmpFaults => {
-                let proxy = match self.get_amp_proxy().await {
-                    Ok(p) => p,
-                    Err(msg) => {
-                        return ActionOutcome {
-                            success: false,
-                            message: msg,
-                        };
-                    }
-                };
-                match proxy.clear_faults().await {
-                    Ok(()) => ActionOutcome {
-                        success: true,
-                        message: "Amplifier faults cleared".into(),
-                    },
-                    Err(e) => {
-                        self.reset_amp_proxy().await;
-                        ActionOutcome {
-                            success: false,
-                            message: format!("Clear faults failed: {e}").into(),
-                        }
-                    }
-                }
-            }
-            DiagnosticsAction::ResetDspClipped => {
-                match self.dsp.reset_clipped_samples_async().await {
-                    Ok(()) => ActionOutcome {
-                        success: true,
-                        message: "DSP clipped counter reset".into(),
-                    },
-                    Err(e) => ActionOutcome {
-                        success: false,
-                        message: format!("Reset clipped failed: {}", e.summary()).into(),
-                    },
-                }
-            }
-            DiagnosticsAction::RunEncoderLedTest => {
-                if let Some(provider) = self.encoder.clone() {
-                    match tokio::task::spawn_blocking(move || provider.run_led_test()).await {
-                        Ok(outcome) => outcome,
-                        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-                        Err(_) => ActionOutcome {
-                            success: false,
-                            message: "Encoder LED test cancelled".into(),
-                        },
-                    }
-                } else {
-                    ActionOutcome {
-                        success: false,
-                        message: "Encoder adapter not attached".into(),
-                    }
-                }
-            }
+            DiagnosticsAction::ClearAmpFaults => self.clear_amp_faults().await,
+            DiagnosticsAction::ResetDspClipped => self.reset_dsp_clipped().await,
+            DiagnosticsAction::RunEncoderLedTest => self.run_encoder_led_test().await,
         }
     }
 }

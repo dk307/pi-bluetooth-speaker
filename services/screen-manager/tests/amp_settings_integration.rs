@@ -639,3 +639,145 @@ async fn live_backend_fetch_degrades_gracefully_without_sources_interface() {
     confirmed.apply_confirmed(AmpSettingCommand::ResetDefaults);
     assert_eq!(confirmed, AmpSettingsSnapshot::default());
 }
+
+struct ConfigurableAmpBackend {
+    snapshot: std::sync::Mutex<AmpSettingsSnapshot>,
+    fail_apply: std::sync::atomic::AtomicBool,
+    fail_fetch: std::sync::atomic::AtomicBool,
+    applied: std::sync::Mutex<Vec<AmpSettingCommand>>,
+}
+
+impl ConfigurableAmpBackend {
+    fn new(initial: AmpSettingsSnapshot) -> Self {
+        Self {
+            snapshot: std::sync::Mutex::new(initial),
+            fail_apply: std::sync::atomic::AtomicBool::new(false),
+            fail_fetch: std::sync::atomic::AtomicBool::new(false),
+            applied: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl AmpSettingsBackend for ConfigurableAmpBackend {
+    fn fetch_snapshot(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<AmpSettingsSnapshot, String>> + Send + '_>,
+    > {
+        Box::pin(async {
+            if self.fail_fetch.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("fetch failed".to_owned());
+            }
+            Ok(*self.snapshot.lock().unwrap())
+        })
+    }
+
+    fn apply_command(
+        &self,
+        cmd: AmpSettingCommand,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        Box::pin(async move {
+            if self.fail_apply.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("apply failed".to_owned());
+            }
+            self.applied.lock().unwrap().push(cmd);
+            self.snapshot.lock().unwrap().apply_confirmed(cmd);
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn amp_worker_loop_handles_fetch_apply_and_rollback_paths() {
+    use screen_manager::ui::{AmpWorkerRequest, AppShell};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    let initial = AmpSettingsSnapshot::default();
+    let backend_impl = Arc::new(ConfigurableAmpBackend::new(
+        initial.with_profile(AmpListeningProfile::LateNight),
+    ));
+    let backend: Arc<dyn AmpSettingsBackend> = Arc::<ConfigurableAmpBackend>::clone(&backend_impl);
+
+    let snap_ref = Arc::new(std::sync::Mutex::new(initial));
+    let confirmed_ref = Arc::new(std::sync::Mutex::new(initial));
+    let seq_ref = Arc::new(AtomicU64::new(1));
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+
+    let worker = tokio::spawn(AppShell::run_amp_worker_loop(
+        rx,
+        Arc::clone(&backend),
+        Arc::clone(&snap_ref),
+        Arc::clone(&confirmed_ref),
+        Arc::clone(&seq_ref),
+        slint::Weak::default(),
+    ));
+
+    // 1. Fetch reconciles confirmed_ref from backend truth.
+    tx.send(AmpWorkerRequest::Fetch { seq: 1 }).unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(
+        confirmed_ref.lock().unwrap().listening_profile,
+        AmpListeningProfile::LateNight
+    );
+
+    // 2. Successful Apply updates confirmed_ref directly.
+    seq_ref.store(2, Ordering::SeqCst);
+    tx.send(AmpWorkerRequest::Apply {
+        seq: 2,
+        cmd: AmpSettingCommand::SetVolumeCapDb(-6),
+    })
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(confirmed_ref.lock().unwrap().volume_cap_db, -6);
+
+    // 3. Failed Apply + successful Fetch reconciles back to backend truth.
+    backend_impl.fail_apply.store(true, Ordering::SeqCst);
+    seq_ref.store(3, Ordering::SeqCst);
+    tx.send(AmpWorkerRequest::Apply {
+        seq: 3,
+        cmd: AmpSettingCommand::SetVolumeCapDb(-12),
+    })
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(confirmed_ref.lock().unwrap().volume_cap_db, -6);
+
+    // 4. Failed Apply + failed Fetch uses fallback confirmed_ref without panicking.
+    backend_impl.fail_fetch.store(true, Ordering::SeqCst);
+    seq_ref.store(4, Ordering::SeqCst);
+    tx.send(AmpWorkerRequest::Apply {
+        seq: 4,
+        cmd: AmpSettingCommand::SetVolumeCapDb(-18),
+    })
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(confirmed_ref.lock().unwrap().volume_cap_db, -6);
+
+    drop(tx);
+    worker.await.unwrap();
+}
+
+#[tokio::test]
+async fn app_shell_amp_callbacks_dispatch_to_worker() {
+    use screen_manager::ui::{AppShell, Framebuffer, MainWindow};
+    use slint::ComponentHandle;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let (fb, _ctrl) = Framebuffer::new_mocked();
+    let _platform = fb.init_platform().expect("platform init");
+    let window = MainWindow::new().expect("MainWindow");
+    let backend = Arc::new(ConfigurableAmpBackend::new(AmpSettingsSnapshot::default()));
+    let backend_trait: Arc<dyn AmpSettingsBackend> = Arc::<ConfigurableAmpBackend>::clone(&backend);
+    let _shell = AppShell::with_amp_settings_backend(window.clone_strong(), backend_trait);
+
+    // Trigger a step on an amp setting key -> invokes send_amp_worker_request.
+    window.invoke_setting_step("amp_volume_cap_db".into(), -1);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    assert!(
+        !backend.applied.lock().unwrap().is_empty(),
+        "amp callback should have dispatched command to worker"
+    );
+}
