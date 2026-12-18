@@ -450,12 +450,16 @@ fn probe_dsp() -> Result<Box<str>, Box<str>> {
 ///
 /// # Errors
 ///
-/// Returns an error when the status read fails or the DSP is not operational.
+/// Returns an error when the status read fails, the `camilladsp` service is
+/// not active yet, or the DSP engine is still starting / stalled.
 pub fn probe_dsp_with(device: &DspDevice) -> Result<Box<str>, Box<str>> {
     let status = device
         .read_status()
         .map_err(|e| e.summary().into_boxed_str())?;
-    if !status.is_operational() {
+    if !status.service.is_active() {
+        return Err(format!("service: {}", status.service.description()).into());
+    }
+    if !status.is_ready() {
         return Err(format!("state: {}", status.state.as_str()).into());
     }
     Ok(format!(
