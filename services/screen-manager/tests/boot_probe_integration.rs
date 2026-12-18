@@ -212,3 +212,43 @@ fn run_cancellable_reaps_panicked_worker_on_timeout_tick() {
         "panicked probe must unwind via M-PANIC-ON-BUG"
     );
 }
+
+#[test]
+fn probe_dsp_accepts_inactive_and_paused_but_waits_for_service_starting_and_stalled() {
+    use speaker_common::systemd::ServiceState;
+    use speaker_dsp::ProcessingState;
+
+    let (dsp, ctrl) = DspDevice::new_mocked();
+
+    // Idle (Inactive) and Paused with an active service are healthy boot states.
+    for state in [
+        ProcessingState::Running,
+        ProcessingState::Paused,
+        ProcessingState::Inactive,
+    ] {
+        ctrl.set_service_state(ServiceState::Active);
+        ctrl.set_state(state);
+        probe_dsp_with(&dsp).expect("active service with healthy state must pass");
+    }
+
+    // Prior clipped samples must not block boot readiness.
+    ctrl.set_clipped_samples(5);
+    probe_dsp_with(&dsp).expect("prior clipped samples must not block boot readiness");
+
+    // Starting, Stalled, or Unknown engine states must keep waiting.
+    for state in [
+        ProcessingState::Starting,
+        ProcessingState::Stalled,
+        ProcessingState::Unknown("Init".into()),
+    ] {
+        ctrl.set_state(state);
+        let err = probe_dsp_with(&dsp).expect_err("must wait on non-settled DSP state");
+        assert!(err.contains("state:"), "unexpected error: {err}");
+    }
+
+    // Inactive/Starting systemd service must keep waiting even if state is Running.
+    ctrl.set_state(ProcessingState::Running);
+    ctrl.set_service_state(ServiceState::Inactive);
+    let err = probe_dsp_with(&dsp).expect_err("must wait when camilladsp service is inactive");
+    assert!(err.contains("service:"), "unexpected error: {err}");
+}

@@ -6,6 +6,7 @@
 //! `ScopedTempDir`-backed `StationCache`, and the shell tests drive the real
 //! Slint `MainWindow` through an offscreen mocked framebuffer.
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -18,6 +19,8 @@ use screen_manager::ui::{
     PlaylistLevel, PlaylistRow, PlaylistSharedUpdate, StationRow, merge_playlist_update,
     station_count_label,
 };
+use slint::platform::software_renderer::MinimalSoftwareWindow;
+use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, Model};
 use speaker_common::diag::ScopedTempDir;
 use speaker_mpd::{
@@ -37,11 +40,28 @@ const _: () = assert!(BrowseStatus::Ready as i32 == 2);
 const _: () = assert!(BrowseStatus::Error as i32 == 3);
 
 fn shell_with_window() -> AppShell {
+    shell_with_window_and_handle().0
+}
+
+fn shell_with_window_and_handle() -> (AppShell, Rc<MinimalSoftwareWindow>, Framebuffer) {
     let fb = Framebuffer::new_mocked().0;
-    let _window = fb.init_platform().expect("platform init");
+    let window = fb.init_platform().expect("platform init");
     let shell = AppShell::new(MainWindow::new().expect("MainWindow"));
     shell.window().show().expect("show");
-    shell
+    (shell, window, fb)
+}
+
+fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
+    let position = slint::LogicalPosition::new(x, y);
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerExited);
 }
 
 fn minimal_png_bytes() -> Vec<u8> {
@@ -2514,5 +2534,57 @@ fn closing_the_browser_invalidates_in_flight_station_publishes() {
         w.get_playlist_browser_current_level(),
         PlaylistLevel::Playlists as i32,
         "a late Ready publish must not force the closed overlay back to level 1"
+    );
+}
+
+#[test]
+fn playlist_browser_swallows_taps_and_close_never_opens_brightness_hud() {
+    let (shell, window, mut fb) = shell_with_window_and_handle();
+    let w = shell.window();
+
+    w.invoke_open_playlist_browser();
+    fb.render_frame(&window).expect("render frame");
+    assert!(w.get_playlist_browser_is_open());
+    assert!(!shell.is_brightness_hud_visible());
+
+    // Tap over TopStatusBar's volume pill (690, 30), source pill (100, 30), and
+    // brightness button left edge (735, 32) while the playlist browser is open:
+    // all must be swallowed and never fall through to TopStatusBar.
+    click(&window, 690.0, 30.0);
+    assert!(
+        !w.get_volume_hud_visible(),
+        "tapping over the volume pill area must not open volume HUD"
+    );
+    click(&window, 100.0, 30.0);
+    assert!(
+        !w.get_source_switcher_visible(),
+        "tapping over the source pill area must not open source switcher"
+    );
+    click(&window, 735.0, 32.0);
+    assert!(
+        !shell.is_brightness_hud_visible(),
+        "tapping near the close button must not fall through to the brightness button"
+    );
+    assert!(w.get_playlist_browser_is_open());
+
+    // Tap the center of the close button (768, 32): must close the playlist
+    // browser and must not open the brightness HUD.
+    click(&window, 768.0, 32.0);
+    fb.render_frame(&window).expect("render frame");
+    assert!(
+        !w.get_playlist_browser_is_open(),
+        "tapping the close button must close the playlist browser"
+    );
+    assert!(
+        !shell.is_brightness_hud_visible(),
+        "closing the playlist browser must not open the brightness HUD"
+    );
+
+    // Prove (735, 32) actually hits TopStatusBar's brightness button once the
+    // playlist browser is closed (so the earlier swallow check is non-vacuous).
+    click(&window, 735.0, 32.0);
+    assert!(
+        shell.is_brightness_hud_visible(),
+        "tapping (735, 32) after closing must hit TopStatusBar's brightness button"
     );
 }

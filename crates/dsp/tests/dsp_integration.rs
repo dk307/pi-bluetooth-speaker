@@ -206,6 +206,43 @@ fn dsp_status_calculations() {
     let mut zero_buf = status.clone();
     zero_buf.buffer_capacity = 0;
     assert_eq!(zero_buf.buffer_fill_percent(), 0.0);
+
+    // DspStatus::is_ready() accepts Active service + Running/Paused/Inactive
+    // (even with clipped_samples > 0), and rejects non-active service or
+    // Starting/Stalled/Unknown states.
+    for state in [
+        ProcessingState::Running,
+        ProcessingState::Paused,
+        ProcessingState::Inactive,
+    ] {
+        let mut s = status.clone();
+        s.service = ServiceState::Active;
+        s.state = state;
+        s.clipped_samples = 42;
+        assert!(s.is_ready(), "expected is_ready()=true for {:?}", s.state);
+    }
+
+    for state in [
+        ProcessingState::Starting,
+        ProcessingState::Stalled,
+        ProcessingState::Unknown("Init".into()),
+    ] {
+        let mut s = status.clone();
+        s.service = ServiceState::Active;
+        s.state = state;
+        assert!(!s.is_ready(), "expected is_ready()=false for {:?}", s.state);
+    }
+
+    for svc in [
+        ServiceState::Inactive,
+        ServiceState::Failed,
+        ServiceState::NotFound,
+    ] {
+        let mut s = status.clone();
+        s.service = svc;
+        s.state = ProcessingState::Running;
+        assert!(!s.is_ready(), "expected is_ready()=false for {svc:?}");
+    }
 }
 
 #[test]

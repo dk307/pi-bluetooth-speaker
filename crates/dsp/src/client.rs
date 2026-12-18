@@ -490,6 +490,22 @@ impl DspStatus {
         self.state.is_running() && self.clipped_samples == 0
     }
 
+    /// Returns `true` when the `CamillaDSP` service is active and the engine
+    /// has settled into a healthy state (`Running`, `Paused`, or `Inactive`).
+    ///
+    /// Unlike [`Self::is_operational`], this accepts `Inactive` (idle while
+    /// waiting for a stream configuration) and `Paused` (silent input), and
+    /// does not fail on prior clipped samples, while still waiting when the
+    /// service is not active or the engine is `Starting`, `Stalled`, or `Unknown`.
+    #[must_use]
+    pub const fn is_ready(&self) -> bool {
+        self.service.is_active()
+            && matches!(
+                self.state,
+                ProcessingState::Running | ProcessingState::Paused | ProcessingState::Inactive
+            )
+    }
+
     /// Returns `true` if any clipped samples have been detected.
     #[must_use]
     pub const fn has_clipping(&self) -> bool {
