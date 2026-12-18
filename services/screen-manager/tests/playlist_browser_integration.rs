@@ -2543,12 +2543,12 @@ fn playlist_browser_swallows_taps_and_close_never_opens_brightness_hud() {
     let w = shell.window();
 
     w.invoke_open_playlist_browser();
-    let _ = fb.render_frame(&window);
+    fb.render_frame(&window).expect("render frame");
     assert!(w.get_playlist_browser_is_open());
     assert!(!shell.is_brightness_hud_visible());
 
     // Tap over TopStatusBar's volume pill (690, 30), source pill (100, 30), and
-    // brightness button left edge (725, 32) while the playlist browser is open:
+    // brightness button left edge (735, 32) while the playlist browser is open:
     // all must be swallowed and never fall through to TopStatusBar.
     click(&window, 690.0, 30.0);
     assert!(
@@ -2560,7 +2560,7 @@ fn playlist_browser_swallows_taps_and_close_never_opens_brightness_hud() {
         !w.get_source_switcher_visible(),
         "tapping over the source pill area must not open source switcher"
     );
-    click(&window, 725.0, 32.0);
+    click(&window, 735.0, 32.0);
     assert!(
         !shell.is_brightness_hud_visible(),
         "tapping near the close button must not fall through to the brightness button"
@@ -2570,7 +2570,7 @@ fn playlist_browser_swallows_taps_and_close_never_opens_brightness_hud() {
     // Tap the center of the close button (768, 32): must close the playlist
     // browser and must not open the brightness HUD.
     click(&window, 768.0, 32.0);
-    let _ = fb.render_frame(&window);
+    fb.render_frame(&window).expect("render frame");
     assert!(
         !w.get_playlist_browser_is_open(),
         "tapping the close button must close the playlist browser"
@@ -2578,5 +2578,13 @@ fn playlist_browser_swallows_taps_and_close_never_opens_brightness_hud() {
     assert!(
         !shell.is_brightness_hud_visible(),
         "closing the playlist browser must not open the brightness HUD"
+    );
+
+    // Prove (735, 32) actually hits TopStatusBar's brightness button once the
+    // playlist browser is closed (so the earlier swallow check is non-vacuous).
+    click(&window, 735.0, 32.0);
+    assert!(
+        shell.is_brightness_hud_visible(),
+        "tapping (735, 32) after closing must hit TopStatusBar's brightness button"
     );
 }
