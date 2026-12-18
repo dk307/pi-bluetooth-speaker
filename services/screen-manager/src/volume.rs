@@ -143,6 +143,8 @@ pub struct AmpVolumeState {
     pub level: u8,
     /// Whether the amp serial mute bit is set.
     pub muted: bool,
+    /// Whether the amplifier is in fault recovery or thermal throttling.
+    pub fault_active: bool,
 }
 
 impl AmpVolumeState {
@@ -152,7 +154,15 @@ impl AmpVolumeState {
         Self {
             level: level.min(100),
             muted,
+            fault_active: false,
         }
+    }
+
+    /// Returns a copy of this state with [`Self::fault_active`] set.
+    #[must_use]
+    pub const fn with_fault_active(mut self, fault_active: bool) -> Self {
+        self.fault_active = fault_active;
+        self
     }
 }
 
@@ -188,6 +198,17 @@ impl AmpVolumeMockCtrl {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .state = Some(state);
+    }
+
+    /// Updates only `fault_active` on the mocked amp state.
+    pub fn set_fault_active(&self, fault_active: bool) {
+        let mut lock = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(state) = lock.state.as_mut() {
+            state.fault_active = fault_active;
+        }
     }
 }
 
@@ -282,7 +303,20 @@ impl AmpVolumeClient {
             AmpVolumeBackend::Hardware(amp) => {
                 let level: u8 = amp.get_property("Level").map_err(VolumeError::bus)?;
                 let muted: bool = amp.get_property("Muted").map_err(VolumeError::bus)?;
-                Ok(AmpVolumeState::new(level, muted))
+                // Graceful fallback only when an older audio-manager lacks FaultActive;
+                // transport/timeout errors must propagate via VolumeError::bus.
+                let fault_active: bool = amp
+                    .get_property("FaultActive")
+                    .or_else(|e| match e {
+                        zbus::Error::FDO(ref fdo)
+                            if matches!(**fdo, zbus::fdo::Error::UnknownProperty(_)) =>
+                        {
+                            Ok(false)
+                        }
+                        other => Err(other),
+                    })
+                    .map_err(VolumeError::bus)?;
+                Ok(AmpVolumeState::new(level, muted).with_fault_active(fault_active))
             }
             AmpVolumeBackend::Mock(state) => {
                 let lock = state

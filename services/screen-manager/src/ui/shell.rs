@@ -350,6 +350,8 @@ pub struct AppShell {
     amp_settings_backend: Arc<dyn crate::amp_settings::AmpSettingsBackend>,
     amp_worker_tx: Rc<RefCell<Option<tokio::sync::mpsc::UnboundedSender<AmpWorkerRequest>>>>,
     amp_req_seq: Arc<std::sync::atomic::AtomicU64>,
+    amp_fault_active: Cell<bool>,
+    network_connected: Cell<Option<bool>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -489,6 +491,8 @@ impl AppShell {
             amp_settings_backend: Arc::new(crate::amp_settings::LiveAmpSettingsBackend::new()),
             amp_worker_tx: Rc::new(RefCell::new(None)),
             amp_req_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            amp_fault_active: Cell::new(false),
+            network_connected: Cell::new(None),
         };
 
         // One-shot seed, not runtime config: the blur pipeline crops at
@@ -566,6 +570,7 @@ impl AppShell {
             "codec_hud_timeout_ms",
         ));
         window.set_auto_brightness_enabled(config.auto_brightness_enabled);
+        window.set_rotary_led_enabled(config.rotary_led_enabled);
         window.set_brightness_value(f32::from(config.brightness_manual_percent.value()));
         window.set_viz_force_60fps(config.visualizer_force_60fps);
         window.set_viz_auto_start(config.visualizer_auto_start);
@@ -1150,6 +1155,7 @@ impl AppShell {
             font_scale: FontScale::try_from(window.global::<TouchScale>().get_clamped_font_scale())
                 .unwrap_or_default(),
             auto_brightness_enabled: window.get_auto_brightness_enabled(),
+            rotary_led_enabled: window.get_rotary_led_enabled(),
             brightness_manual_percent: Self::brightness_percent_from_window(window),
             visualizer_force_60fps: window.get_viz_force_60fps(),
             visualizer_auto_start: window.get_viz_auto_start(),
@@ -1205,6 +1211,7 @@ impl AppShell {
                 volume_hud_fade_ms = config.volume_hud_fade_ms.value(),
                 codec_hud_timeout_ms = config.codec_hud_timeout_ms.value(),
                 auto_brightness = config.auto_brightness_enabled,
+                rotary_led = config.rotary_led_enabled,
                 brightness_percent = config.brightness_manual_percent.value(),
                 visualizer_auto_start = config.visualizer_auto_start,
                 visualizer_auto_start_secs = config.visualizer_auto_start_secs.value(),
@@ -1611,6 +1618,7 @@ impl AppShell {
     /// (for example, a phone changing the amplifier volume).
     pub fn apply_amp_volume(&self, state: &crate::volume::AmpVolumeState) {
         let previous = self.last_amp_volume.replace(Some(*state));
+        self.amp_fault_active.set(state.fault_active);
         let volume = f32::from(state.level);
         if (self.window.get_volume_value() - volume).abs() >= 0.5 {
             self.set_volume(volume);
@@ -1618,7 +1626,7 @@ impl AppShell {
         if self.window.get_is_muted() != state.muted {
             self.window.set_is_muted(state.muted);
         }
-        if previous.is_some_and(|previous| previous != *state) {
+        if previous.is_some_and(|prev| prev.level != state.level || prev.muted != state.muted) {
             self.show_volume_hud();
         }
     }
@@ -2486,8 +2494,54 @@ impl AppShell {
 
     /// Applies a [`crate::ui::NetworkUiUpdate`] to the window if accepted by the dedup gate.
     pub fn apply_network_update(&self, update: &crate::ui::NetworkUiUpdate) {
+        let snap = &update.snapshot;
+        if update.error_banner.is_none()
+            || snap.ethernet.is_some()
+            || !snap.wifi_networks.is_empty()
+        {
+            let connected = snap.ethernet.as_ref().is_some_and(|e| e.connected)
+                || snap.wifi_networks.iter().any(|w| w.connected);
+            self.network_connected.set(Some(connected));
+        }
         if self.network_controller.borrow_mut().accepts(update) {
             crate::ui::apply_network_update(&self.window, update);
+        }
+    }
+
+    /// Snapshots the current appliance status for [`crate::ui::RotaryLedController`].
+    ///
+    /// # Panics
+    /// Panics if `self.active_source` is currently mutably borrowed.
+    #[must_use]
+    pub fn rotary_led_input(
+        &self,
+        test_in_progress: bool,
+        test_generation: u64,
+    ) -> crate::ui::RotaryLedInput {
+        let enabled = self.window.get_rotary_led_enabled();
+        if test_in_progress || !enabled {
+            return crate::ui::RotaryLedInput {
+                enabled,
+                test_in_progress,
+                test_generation,
+                ..crate::ui::RotaryLedInput::default()
+            };
+        }
+        let booting = self.window.get_boot_splash_visible();
+        crate::ui::RotaryLedInput {
+            enabled,
+            test_in_progress,
+            test_generation,
+            amp_fault: self.amp_fault_active.get(),
+            booting,
+            boot_failed: booting && self.window.get_boot_failed(),
+            muted: self.is_muted(),
+            // BT devices screen mode 2 == pairing modal (see `bt_devices_mode` in appwindow.slint).
+            bt_pairing: self.window.get_bt_devices_mode() == 2 || self.window.get_bt_scanning(),
+            bt_connected: self.window.get_bt_connected(),
+            active_source: self.active_source.borrow().clone(),
+            playing: self.is_playing(),
+            network_connected: self.network_connected.get(),
         }
     }
 

@@ -5,6 +5,7 @@
 //! runtime (`M-NO-DBUS-ON-RENDER-THREAD`).
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -339,17 +340,80 @@ impl LightTelemetry for CachedLightAdapter {
     }
 }
 
+/// Coordinates exclusive Diagnostics RGB LED sweeps with [`super::RotaryLedController`].
+#[derive(Debug, Default)]
+pub struct LedTestCoord {
+    active: AtomicBool,
+    generation: AtomicU64,
+}
+
+impl LedTestCoord {
+    /// Creates a new idle test coordinator.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            active: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+        }
+    }
+
+    /// Returns `true` while a Diagnostics LED sweep is in progress.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    /// Returns the monotonic generation counter bumped whenever a sweep ends.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+}
+
 /// In-process EC12 rotary encoder telemetry and RGB LED test adapter.
 #[derive(Debug, Clone)]
 pub struct ScreenEncoderAdapter {
     device: Option<EncoderDevice>,
+    led_test_coord: Arc<LedTestCoord>,
+}
+
+struct LedTestLease {
+    coord: Arc<LedTestCoord>,
+}
+
+impl LedTestLease {
+    fn acquire(coord: &Arc<LedTestCoord>) -> Self {
+        coord.active.store(true, Ordering::Release);
+        Self {
+            coord: Arc::clone(coord),
+        }
+    }
+}
+
+impl Drop for LedTestLease {
+    fn drop(&mut self) {
+        self.coord.generation.fetch_add(1, Ordering::AcqRel);
+        self.coord.active.store(false, Ordering::Release);
+    }
 }
 
 impl ScreenEncoderAdapter {
     /// Creates an adapter wrapping the daemon's [`EncoderDevice`], if initialized.
     #[must_use]
-    pub const fn new(device: Option<EncoderDevice>) -> Self {
-        Self { device }
+    pub fn new(device: Option<EncoderDevice>) -> Self {
+        Self::with_test_coord(device, Arc::new(LedTestCoord::new()))
+    }
+
+    /// Creates an adapter sharing `led_test_coord` with the status LED controller.
+    #[must_use]
+    pub const fn with_test_coord(
+        device: Option<EncoderDevice>,
+        led_test_coord: Arc<LedTestCoord>,
+    ) -> Self {
+        Self {
+            device,
+            led_test_coord,
+        }
     }
 }
 
@@ -398,6 +462,7 @@ impl EncoderTelemetry for ScreenEncoderAdapter {
                 message: "Encoder not initialized".into(),
             };
         };
+        let _lease = LedTestLease::acquire(&self.led_test_coord);
         let prev = dev.read_status().map_or(RgbColor::OFF, |s| s.led_color);
         for color in [RgbColor::RED, RgbColor::GREEN, RgbColor::BLUE, prev] {
             if let Err(e) = dev.set_leds(color) {

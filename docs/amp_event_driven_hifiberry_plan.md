@@ -11,6 +11,7 @@
 - **D-Bus interface:** Service `org.speaker.AudioManager`, object `/org/speaker/amp`, interface `org.speaker.AudioManager1`:
   - `SetLevel(percent: y)` — maps `0..100`% via `speaker_hardware::amp::PERCENT_TO_RAW` to MA12070P `0x40` (`168 - raw`, where `raw 0..144` = `-144..0 dB`).
   - `SetMute(muted: b)` — mutes (`0x36` bit 7 + raw `0`) or restores the stored level.
+  - `FaultActive: b` (read-only property + `PropertiesChanged`) — `true` while `AmpController` is in `CtrlState::Faulted` or active thermal throttling (`thermal_offset_raw > 0`).
 - **Event-driven lifecycle (`dsp_watch.rs` + `rate_watch.rs`):**
   - `rate_watch.rs` monitors `hw:Loopback` ALSA control events (`PCM Slave Active`, `PCM Slave Rate`, `PCM Notify`) and pushes updated `SetConfigJson` to CamillaDSP 5.0.
   - `dsp_watch.rs` subscribes to CamillaDSP `SubscribeState` push events (`StateEvent`) and gates unmute on `amp_controller.rs` PLL lock.

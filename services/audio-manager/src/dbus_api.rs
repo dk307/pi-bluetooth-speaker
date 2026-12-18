@@ -1,6 +1,7 @@
 //! D-Bus API for audio-manager (org.speaker.AudioManager1).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracing::{debug, info, warn};
 use zbus::fdo::Error as ZBusError;
@@ -26,6 +27,8 @@ pub struct AudioManagerInterface {
     diag_requests: Option<tokio::sync::mpsc::Sender<tokio::sync::oneshot::Sender<AmpDiag>>>,
     /// Fallback hardware handle for standalone unit tests without a controller loop.
     device: Option<Arc<AmpDevice>>,
+    /// Shared fault-active flag from [`AmpController`].
+    fault_active: Arc<AtomicBool>,
 }
 
 impl AudioManagerInterface {
@@ -41,6 +44,7 @@ impl AudioManagerInterface {
             commands: None,
             diag_requests: None,
             device: None,
+            fault_active: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -60,7 +64,15 @@ impl AudioManagerInterface {
             commands: Some(commands),
             diag_requests: None,
             device: None,
+            fault_active: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Attaches the shared [`AmpController`] fault-active flag.
+    #[must_use]
+    pub fn with_fault_flag(mut self, fault_active: Arc<AtomicBool>) -> Self {
+        self.fault_active = fault_active;
+        self
     }
 
     /// Attaches the serialized [`AmpController`] diagnostics channel.
@@ -223,6 +235,12 @@ impl AudioManagerInterface {
     pub async fn muted(&self) -> bool {
         let state = self.state.lock().await;
         state.muted
+    }
+
+    /// Returns `true` when the amplifier is in fault recovery or thermal throttling.
+    #[zbus(property)]
+    pub async fn fault_active(&self) -> bool {
+        self.fault_active.load(Ordering::Acquire)
     }
 
     /// Return a JSON-encoded [`AmpDiag`] snapshot for UI and web diagnostics.

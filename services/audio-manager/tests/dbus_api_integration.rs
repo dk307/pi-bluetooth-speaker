@@ -253,3 +253,19 @@ async fn state_persists_across_dbus_calls() {
     assert!((final_level as i16 - 80).abs() <= 4);
     assert!(!final_muted);
 }
+
+#[tokio::test]
+async fn fault_active_property_tracks_shared_atomic_flag() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (iface, _ctrl, _dir) = make_interface();
+    assert!(!iface.fault_active().await);
+
+    let flag = Arc::new(AtomicBool::new(true));
+    let iface = iface.with_fault_flag(Arc::clone(&flag));
+    assert!(iface.fault_active().await);
+
+    flag.store(false, Ordering::Release);
+    assert!(!iface.fault_active().await);
+}

@@ -34,6 +34,10 @@ pub enum SourceCommandKind {
     /// (`true` ⇔ the phone is the genuine active source). The only path that
     /// activates the Bluetooth source; the raw loopback/PCM edge never does.
     BluetoothActiveDevice(bool),
+    /// `CamillaDSP` stream activity reported by [`crate::dsp_watch`] (`true` when
+    /// audio is actively flowing, `false` when paused/stalled/inactive). Used to
+    /// distinguish actual playback from a silent open UAC2 PCM stream.
+    DspRunning(bool),
 }
 
 /// Command envelope with a synchronous reply channel for D-Bus callers.

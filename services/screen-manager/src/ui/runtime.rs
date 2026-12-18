@@ -291,6 +291,8 @@ struct Session {
     playlist_worker: std::io::Result<std::thread::JoinHandle<()>>,
     bt_worker: Option<std::io::Result<std::thread::JoinHandle<()>>>,
     shell: Rc<crate::ui::AppShell>,
+    encoder: Option<speaker_hardware::EncoderDevice>,
+    led_ctrl: Rc<RefCell<crate::ui::RotaryLedController>>,
     _sync_timer: Timer,
 }
 
@@ -447,6 +449,7 @@ impl Session {
         };
 
         let encoder_notify = Arc::new(tokio::sync::Notify::new());
+        let led_test_coord = Arc::new(crate::ui::LedTestCoord::new());
         let (diag_cmd_tx, diag_ui_rx) = if mocked {
             crate::ui::spawn_diagnostics_worker(
                 Arc::new(diagnostics::MockDiagnosticsBackend::new()),
@@ -454,7 +457,10 @@ impl Session {
             )
         } else {
             let light_adapter = Arc::new(shell.light_diag_adapter());
-            let encoder_adapter = Arc::new(crate::ui::ScreenEncoderAdapter::new(encoder.clone()));
+            let encoder_adapter = Arc::new(crate::ui::ScreenEncoderAdapter::with_test_coord(
+                encoder.clone(),
+                Arc::clone(&led_test_coord),
+            ));
             crate::ui::spawn_live_diagnostics_worker(
                 light_adapter,
                 encoder_adapter,
@@ -463,13 +469,16 @@ impl Session {
         };
         shell.wire_diagnostics(diag_cmd_tx, diag_ui_rx);
 
+        let led_ctrl = Rc::new(RefCell::new(crate::ui::RotaryLedController::new()));
         let sync_timer = Self::spawn_sync_timer(
             &shell,
             &shared,
             &commands,
             &bt_connected,
-            encoder,
+            encoder.clone(),
             encoder_notify,
+            Rc::clone(&led_ctrl),
+            led_test_coord,
         );
 
         Self {
@@ -481,10 +490,16 @@ impl Session {
             playlist_worker,
             bt_worker,
             shell,
+            encoder,
+            led_ctrl,
             _sync_timer: sync_timer,
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal helper bundling shared session timer dependencies"
+    )]
     fn spawn_sync_timer(
         shell: &Rc<crate::ui::AppShell>,
         shared: &Arc<Mutex<BtSharedUpdate>>,
@@ -492,6 +507,8 @@ impl Session {
         bt_connected: &Arc<AtomicBool>,
         encoder: Option<speaker_hardware::EncoderDevice>,
         encoder_notify: Arc<tokio::sync::Notify>,
+        led_ctrl: Rc<RefCell<crate::ui::RotaryLedController>>,
+        led_test_coord: Arc<crate::ui::LedTestCoord>,
     ) -> Timer {
         let sync_timer = Timer::default();
         let shell_sync = Rc::clone(shell);
@@ -502,12 +519,15 @@ impl Session {
         let mut tracker = crate::ui::EncoderVolumeTracker::new();
         let mut warned = false;
         sync_timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+            let now = Instant::now();
+            let mut interacted = false;
             daemon::poll_encoder_input_with_notify(
                 encoder.as_ref(),
                 &mut tracker,
                 &shell_sync,
                 &mut warned,
                 || {
+                    interacted = true;
                     if shell_sync.window().get_diagnostics_open() {
                         encoder_notify.notify_one();
                     }
@@ -518,6 +538,15 @@ impl Session {
                 shell_sync.wire_bluetooth_transport(&commands_sync);
             }
             daemon::apply_shared_bt_state(&shell_sync, &shared);
+            if let Some(enc) = encoder.as_ref() {
+                let mut ctrl = led_ctrl.borrow_mut();
+                if interacted {
+                    ctrl.trigger_interaction(now);
+                }
+                let input = shell_sync
+                    .rotary_led_input(led_test_coord.is_active(), led_test_coord.generation());
+                ctrl.sync_to_device(&input, enc, now);
+            }
             let network_modal_active = shell_sync.window().get_network_open()
                 && shell_sync.window().get_network_modal_mode() > 0;
             if shell_sync.window().get_overlay_backdrop_available()
@@ -538,6 +567,9 @@ impl Session {
     /// any worker panic (M-PANIC-ON-BUG) instead of swallowing it.
     fn shutdown(self) {
         self.bg_running.store(false, Ordering::Relaxed);
+        if let Some(enc) = self.encoder.as_ref() {
+            self.led_ctrl.borrow_mut().turn_off(enc);
+        }
         self.shell.shutdown_visualizer();
         daemon::join_amp_volume_worker(self.amp_worker);
         daemon::join_brightness_worker(self.brightness_worker);
@@ -685,6 +717,9 @@ fn run_appliance(
         deadline,
         move |line, progress| {
             if let Some(window) = apply_window.upgrade() {
+                if !line.running && !line.ok && !line.text.is_empty() {
+                    window.set_boot_failed(true);
+                }
                 window.set_boot_current_check(line);
                 window.set_boot_progress(progress);
             }
@@ -702,6 +737,7 @@ fn run_appliance(
                         ok: true,
                     });
                 } else {
+                    window.set_boot_failed(true);
                     tracing::warn!(
                         "Boot checks finished with failures or timeout; holding status before hiding splash"
                     );

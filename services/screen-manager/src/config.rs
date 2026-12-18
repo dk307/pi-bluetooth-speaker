@@ -2018,6 +2018,10 @@ where
 /// (e.g. `{}` or `{"theme": "peppy"}`) remain valid. Domain newtypes enforce
 /// allowed bounds at the deserialization boundary, so an invalid value cannot
 /// inhabit this struct.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "serialized configuration flags"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CoreConfig {
@@ -2042,6 +2046,8 @@ pub struct CoreConfig {
     pub font_scale: FontScale,
     /// Whether ambient light drives screen brightness automatically.
     pub auto_brightness_enabled: bool,
+    /// Whether the EC12 rotary encoder RGB status LED is enabled.
+    pub rotary_led_enabled: bool,
     /// Last user-selected brightness percent while in manual mode (`0..=100`).
     pub brightness_manual_percent: ManualBrightnessPercent,
     /// Force 60 FPS on music visualizations (`false` = 33 Hz / 30 ms, `true` = 60 Hz / 16 ms).
@@ -2237,6 +2243,7 @@ impl Default for CoreConfig {
             codec_hud_timeout_ms: CodecHudTimeoutMs::default(),
             font_scale: FontScale::default(),
             auto_brightness_enabled: true,
+            rotary_led_enabled: true,
             brightness_manual_percent: ManualBrightnessPercent::DEFAULT,
             visualizer_force_60fps: false,
             visualizer_auto_start: true,

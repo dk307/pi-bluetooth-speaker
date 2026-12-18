@@ -150,7 +150,7 @@ async fn loop_first_poll_running_emits_starting_then_edges_once() {
         mut cmd_rx,
     } = loop_fixture();
     mock.set_state(ProcessingState::Running);
-    let task = tokio::spawn(run(device, cmd_tx.clone(), TEST_INTERVAL));
+    let task = tokio::spawn(run(device, cmd_tx.clone(), None, TEST_INTERVAL));
 
     let started = std::time::Instant::now();
     let cmd = tokio::time::timeout(Duration::from_secs(2), cmd_rx.recv())
@@ -186,7 +186,7 @@ async fn loop_running_to_paused_emits_both_edges_exactly_once() {
         mut cmd_rx,
     } = loop_fixture();
     mock.set_state(ProcessingState::Running);
-    let task = tokio::spawn(run(device, cmd_tx.clone(), TEST_INTERVAL));
+    let task = tokio::spawn(run(device, cmd_tx.clone(), None, TEST_INTERVAL));
 
     let cmd = tokio::time::timeout(Duration::from_secs(2), cmd_rx.recv())
         .await
@@ -227,7 +227,7 @@ async fn loop_stalled_stops_only_after_two_consecutive_polls() {
         mut cmd_rx,
     } = loop_fixture();
     mock.set_state(ProcessingState::Running);
-    let task = tokio::spawn(run(device, cmd_tx.clone(), TEST_INTERVAL));
+    let task = tokio::spawn(run(device, cmd_tx.clone(), None, TEST_INTERVAL));
 
     let cmd = tokio::time::timeout(Duration::from_secs(2), cmd_rx.recv())
         .await
@@ -275,7 +275,7 @@ async fn loop_telemetry_failure_holds_lifecycle_then_resumes() {
         mut cmd_rx,
     } = loop_fixture();
     mock.set_state(ProcessingState::Running);
-    let task = tokio::spawn(run(device, cmd_tx.clone(), TEST_INTERVAL));
+    let task = tokio::spawn(run(device, cmd_tx.clone(), None, TEST_INTERVAL));
 
     let cmd = tokio::time::timeout(Duration::from_secs(2), cmd_rx.recv())
         .await
@@ -320,7 +320,7 @@ async fn loop_exits_when_command_channel_closes() {
         cmd_rx,
     } = loop_fixture();
     mock.set_state(ProcessingState::Paused); // no edges ever
-    let task = tokio::spawn(run(device, cmd_tx.clone(), TEST_INTERVAL));
+    let task = tokio::spawn(run(device, cmd_tx.clone(), None, TEST_INTERVAL));
     tokio::time::sleep(Duration::from_millis(60)).await;
     drop(cmd_tx);
     drop(cmd_rx);
@@ -396,7 +396,7 @@ async fn loop_telemetry_failure_holds_lifecycle_and_recovers() {
         mut cmd_rx,
     } = loop_fixture();
     mock.set_state(ProcessingState::Running);
-    let task = tokio::spawn(run(device, cmd_tx.clone(), TEST_INTERVAL));
+    let task = tokio::spawn(run(device, cmd_tx.clone(), None, TEST_INTERVAL));
 
     // First poll: Running -> StreamStarting edge.
     let cmd = tokio::time::timeout(Duration::from_secs(2), cmd_rx.recv())
@@ -442,7 +442,7 @@ async fn loop_reissues_starting_while_running_until_confirmed() {
         mut cmd_rx,
     } = loop_fixture();
     mock.set_state(ProcessingState::Running);
-    let task = tokio::spawn(run(device, cmd_tx.clone(), TEST_INTERVAL));
+    let task = tokio::spawn(run(device, cmd_tx.clone(), None, TEST_INTERVAL));
 
     // First poll: StreamStarting.
     let cmd = tokio::time::timeout(Duration::from_secs(2), cmd_rx.recv())
@@ -485,7 +485,7 @@ async fn loop_handles_running_to_paused_transition() {
         mut cmd_rx,
     } = loop_fixture();
     mock.set_state(ProcessingState::Running);
-    let task = tokio::spawn(run(device, cmd_tx.clone(), TEST_INTERVAL));
+    let task = tokio::spawn(run(device, cmd_tx.clone(), None, TEST_INTERVAL));
 
     let cmd = tokio::time::timeout(Duration::from_secs(2), cmd_rx.recv())
         .await
@@ -518,7 +518,7 @@ async fn loop_handles_paused_to_running_transition() {
         mut cmd_rx,
     } = loop_fixture();
     mock.set_state(ProcessingState::Paused);
-    let task = tokio::spawn(run(device, cmd_tx.clone(), TEST_INTERVAL));
+    let task = tokio::spawn(run(device, cmd_tx.clone(), None, TEST_INTERVAL));
 
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert!(
@@ -551,7 +551,7 @@ async fn loop_handles_inactive_to_running_transition() {
         mut cmd_rx,
     } = loop_fixture();
     mock.set_state(ProcessingState::Inactive);
-    let task = tokio::spawn(run(device, cmd_tx.clone(), TEST_INTERVAL));
+    let task = tokio::spawn(run(device, cmd_tx.clone(), None, TEST_INTERVAL));
 
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert!(
@@ -584,7 +584,7 @@ async fn loop_handles_unknown_state_as_stopped() {
         mut cmd_rx,
     } = loop_fixture();
     mock.set_state(ProcessingState::Unknown("test".into()));
-    let task = tokio::spawn(run(device, cmd_tx.clone(), TEST_INTERVAL));
+    let task = tokio::spawn(run(device, cmd_tx.clone(), None, TEST_INTERVAL));
 
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert!(
@@ -617,7 +617,7 @@ async fn loop_multiple_start_stop_cycles() {
         mut cmd_rx,
     } = loop_fixture();
     mock.set_state(ProcessingState::Running);
-    let task = tokio::spawn(run(device, cmd_tx.clone(), TEST_INTERVAL));
+    let task = tokio::spawn(run(device, cmd_tx.clone(), None, TEST_INTERVAL));
 
     // Cycle 1: Running -> Starting
     let cmd = tokio::time::timeout(Duration::from_secs(2), cmd_rx.recv())
