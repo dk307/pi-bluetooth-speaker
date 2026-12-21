@@ -33,14 +33,14 @@ fn parse_cli_args_happy_paths() {
     );
 
     let CliParse::Options(opts) =
-        parse_cli_args_from(args(&["--power-abort"])).expect("power-abort should parse")
+        parse_cli_args_from(args(&["--power-off-abort"])).expect("power-off-abort should parse")
     else {
         panic!("expected Options");
     };
     assert_eq!(opts.action, Action::PowerAbort);
 
     let CliParse::Options(opts) =
-        parse_cli_args_from(args(&["--power-status"])).expect("power-status should parse")
+        parse_cli_args_from(args(&["--power-off-status"])).expect("power-off-status should parse")
     else {
         panic!("expected Options");
     };
@@ -64,10 +64,10 @@ fn parse_cli_args_rejects_invalid_inputs() {
         &["--power-off", "9"],
         &["--power-off", "301"],
         &["--power-off", "abc"],
-        &["--power-off", "30", "--power-abort"],
-        &["--power-abort", "--power-off", "30"],
-        &["--power-status", "--power-off", "30"],
-        &["--power-abort", "--power-status"],
+        &["--power-off", "30", "--power-off-abort"],
+        &["--power-off-abort", "--power-off", "30"],
+        &["--power-off-status", "--power-off", "30"],
+        &["--power-off-abort", "--power-off-status"],
         &["--interval", "0.5"],
         &["--unknown"],
     ] {
@@ -126,8 +126,8 @@ fn run_app_power_off_and_abort_paths() {
     let mut mock = MockTransport::new();
     mock.push_line(format_frame("ACK,PWR_ABORT"));
     let mut client = RotoPdClient::with_transport(mock);
-    let CliParse::Options(opts) =
-        parse_cli_args_from(args(&["--power-abort", "-j"])).expect("valid power-abort json")
+    let CliParse::Options(opts) = parse_cli_args_from(args(&["--power-off-abort", "-j"]))
+        .expect("valid power-off-abort json")
     else {
         panic!("expected Options");
     };
@@ -139,7 +139,7 @@ fn run_app_power_off_and_abort_paths() {
     mock.push_timeout();
     let mut client = RotoPdClient::with_transport(mock);
     let CliParse::Options(opts) =
-        parse_cli_args_from(args(&["--power-abort"])).expect("valid power-abort human")
+        parse_cli_args_from(args(&["--power-off-abort"])).expect("valid power-off-abort human")
     else {
         panic!("expected Options");
     };
@@ -194,7 +194,7 @@ fn run_app_summary_and_human_error_paths() {
     mock.push_line(format_frame("ACK,PWR_ABORT"));
     let mut client = RotoPdClient::with_transport(mock);
     let CliParse::Options(opts) =
-        parse_cli_args_from(args(&["--power-abort"])).expect("valid power-abort")
+        parse_cli_args_from(args(&["--power-off-abort"])).expect("valid power-off-abort")
     else {
         panic!("expected Options");
     };
@@ -238,7 +238,7 @@ fn run_app_power_status_paths() {
     mock.push_line("$PWR_STATUS,IDLE,0*0B\n");
     let mut client = RotoPdClient::with_transport(mock);
     let CliParse::Options(opts) =
-        parse_cli_args_from(args(&["--power-status"])).expect("valid power-status")
+        parse_cli_args_from(args(&["--power-off-status"])).expect("valid power-off-status")
     else {
         panic!("expected Options");
     };
@@ -247,8 +247,8 @@ fn run_app_power_status_paths() {
     let mut mock = MockTransport::new();
     mock.push_line("$PWR_STATUS,ARMED,24500*8B\n");
     let mut client = RotoPdClient::with_transport(mock);
-    let CliParse::Options(opts) =
-        parse_cli_args_from(args(&["--power-status", "-j"])).expect("valid power-status json")
+    let CliParse::Options(opts) = parse_cli_args_from(args(&["--power-off-status", "-j"]))
+        .expect("valid power-off-status json")
     else {
         panic!("expected Options");
     };
@@ -258,7 +258,7 @@ fn run_app_power_status_paths() {
     mock.push_line(format_frame("ERR,BAD_CMD"));
     let mut client = RotoPdClient::with_transport(mock);
     let CliParse::Options(opts) =
-        parse_cli_args_from(args(&["--power-status"])).expect("valid power-status")
+        parse_cli_args_from(args(&["--power-off-status"])).expect("valid power-off-status")
     else {
         panic!("expected Options");
     };
@@ -267,8 +267,8 @@ fn run_app_power_status_paths() {
     let mut mock = MockTransport::new();
     mock.push_line(format_frame("ERR,BAD_CMD"));
     let mut client = RotoPdClient::with_transport(mock);
-    let CliParse::Options(opts) =
-        parse_cli_args_from(args(&["--power-status", "-j"])).expect("valid power-status json")
+    let CliParse::Options(opts) = parse_cli_args_from(args(&["--power-off-status", "-j"]))
+        .expect("valid power-off-status json")
     else {
         panic!("expected Options");
     };

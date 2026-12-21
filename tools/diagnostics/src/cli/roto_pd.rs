@@ -60,8 +60,8 @@ pub fn print_usage(bin_name: &str) {
     println!("Options:");
     println!("  -p, --port <PATH>        UART device path (default: {DEFAULT_UART_PORT})");
     println!("      --power-off <SECS>   Arm shutdown countdown (10..=300 seconds)");
-    println!("      --power-abort        Abort any armed shutdown countdown");
-    println!("      --power-status       Query current shutdown countdown state");
+    println!("      --power-off-abort    Abort any armed shutdown countdown");
+    println!("      --power-off-status   Query current shutdown countdown state");
     println!("  -1, --once               Read telemetry once and exit (default)");
     println!("  -R, --repeat             Poll telemetry repeatedly until Ctrl+C");
     println!("  -n, --count <COUNT>      Read telemetry COUNT times and exit");
@@ -98,7 +98,7 @@ where
             "--power-off" => {
                 if opts.action != Action::Telemetry {
                     return Err(
-                        "conflicting options: specify only one of --power-off, --power-abort, or --power-status"
+                        "conflicting options: specify only one of --power-off, --power-off-abort, or --power-off-status"
                             .to_string(),
                     );
                 }
@@ -106,20 +106,20 @@ where
                 opts.action = Action::PowerOff(delay);
                 Ok(true)
             }
-            "--power-abort" => {
+            "--power-off-abort" => {
                 if opts.action != Action::Telemetry {
                     return Err(
-                        "conflicting options: specify only one of --power-off, --power-abort, or --power-status"
+                        "conflicting options: specify only one of --power-off, --power-off-abort, or --power-off-status"
                             .to_string(),
                     );
                 }
                 opts.action = Action::PowerAbort;
                 Ok(true)
             }
-            "--power-status" => {
+            "--power-off-status" => {
                 if opts.action != Action::Telemetry {
                     return Err(
-                        "conflicting options: specify only one of --power-off, --power-abort, or --power-status"
+                        "conflicting options: specify only one of --power-off, --power-off-abort, or --power-off-status"
                             .to_string(),
                     );
                 }

@@ -90,8 +90,9 @@ This plan defines the Raspberry Pi 4 Rust implementation matching the ESP32-S3 R
   - Shared `CommonCliOptions` (`-1`/`--once`, `-R`/`--repeat`, `-n`/`--count <N>`, `-i`/`--interval <SECS>`, `-j`/`--json`, `-v`/`--verbose`, `-V`/`--version`, `-h`/`--help`), with default interval `1.0 s` and validation rejecting intervals `< 1.0 s` per protocol safety rules.
   - `-p`, `--port <PATH>`: UART device path (default: `/dev/ttyAMA4`).
   - `--power-off <SECS>`: Send `PWR_OFF,<SECS>,CONFIRM` (`10..=300`), verify matching `$ACK,PWR_OFF,<SECS>`, and print confirmation (human or JSON). Does **not** invoke OS `shutdown` automatically.
-  - `--power-abort`: Send `PWR_ABORT` and verify `$ACK,PWR_ABORT`.
-  - Default action (when neither `--power-off` nor `--power-abort` is set): poll `TEL_REQ` and print timestamped telemetry (`uptime_ms`, `vbus_mV` / `V`, `load_mA` / `A`, `pwr_mW` / `W`, `temp_C`), plus `NumericStats` min/max/avg summary on exit in repeat/count mode.
+  - `--power-off-abort`: Send `PWR_ABORT` and verify `$ACK,PWR_ABORT`.
+  - `--power-off-status`: Send `PWR_STATUS` and print the current state (`IDLE` / `ARMED` / `EXECUTED`) and remaining milliseconds.
+  - Default action (when none of `--power-off`, `--power-off-abort`, or `--power-off-status` is set): poll `TEL_REQ` and print timestamped telemetry (`uptime_ms`, `vbus_mV` / `V`, `load_mA` / `A`, `pwr_mW` / `W`, `temp_C`), plus `NumericStats` min/max/avg summary on exit in repeat/count mode.
 - **CLI Tests (`tools/diagnostics/tests/cli_tests.rs`):**
   - Subprocess probes for `--help`, `--version`, invalid `--port` / missing argument, `--power-off` out-of-range (`9`, `301`, `abc`), `--interval 0.5` (`< 1 s`), and conflicting action flags.
   - In-process `run_app` tests using `MockTransport` for telemetry once/repeat, JSON output, `power-off` ack, `power-abort` ack, and remote/timeout errors.
