@@ -67,6 +67,7 @@ changelog_include = [
     "speaker-hardware",
     "speaker-hostname",
     "speaker-mpd",
+    "speaker-roto-pd",
     "speaker-title-breaker",
 ]
 
@@ -104,6 +105,10 @@ git_tag_name = "speaker-hostname-v{{ version }}"
 
 [[package]]
 name = "speaker-mpd"
+version_group = "appliance"
+
+[[package]]
+name = "speaker-roto-pd"
 version_group = "appliance"
 
 [[package]]

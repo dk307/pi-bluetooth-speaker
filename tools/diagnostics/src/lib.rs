@@ -6,5 +6,6 @@ pub mod cli {
     pub mod dsp;
     pub mod encoder;
     pub mod light;
+    pub mod roto_pd;
     pub mod temp;
 }

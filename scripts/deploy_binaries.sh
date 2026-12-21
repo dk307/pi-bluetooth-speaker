@@ -34,6 +34,7 @@ KNOWN_BINARIES=(
   dsp-info
   encoder-read
   light-read
+  roto-pd
   temp-read
 )
 

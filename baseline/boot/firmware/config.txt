@@ -11,16 +11,19 @@ dtparam=i2c_arm=on
 #dtparam=spi=off
 
 #-------Serial/UART-----
+# connection to roto_pd
 enable_uart=0
+dtoverlay=disable-bt
+dtoverlay=uart4
 
 #-------SD card HPD-----
 # Comment to enable SD card hot-plug detection, while booting via USB or network.
 # NB: This causes constant CPU load and kernel errors when no SD card is inserted.
 dtparam=sd_poll_once
 
-#
+# Not used
 dtparam=audio=off
-dtoverlay=disable-bt
+
 
 # InnoMaker AMP Pro (Infineon MERUS MA12070P) driver, but using generic one
 dtoverlay=hifiberry-dac

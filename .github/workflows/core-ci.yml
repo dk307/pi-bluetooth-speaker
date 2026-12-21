@@ -131,7 +131,7 @@ jobs:
 
       - name: Verify Binary Architecture & Compatibility
         run: |
-          for bin in screen-manager bt-manager amp-info bt-info dsp-info encoder-read light-read temp-read; do
+          for bin in screen-manager bt-manager amp-info bt-info dsp-info encoder-read light-read roto-pd temp-read; do
             file "target/aarch64-unknown-linux-gnu/release/$bin"
             readelf -h "target/aarch64-unknown-linux-gnu/release/$bin"
             ls -lh "target/aarch64-unknown-linux-gnu/release/$bin"
@@ -149,6 +149,7 @@ jobs:
             target/aarch64-unknown-linux-gnu/release/dsp-info
             target/aarch64-unknown-linux-gnu/release/encoder-read
             target/aarch64-unknown-linux-gnu/release/light-read
+            target/aarch64-unknown-linux-gnu/release/roto-pd
             target/aarch64-unknown-linux-gnu/release/temp-read
           if-no-files-found: error
 
