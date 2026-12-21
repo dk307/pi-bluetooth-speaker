@@ -7,9 +7,8 @@ use std::io;
 
 use crate::protocol::{RemoteError, Response};
 
-/// Categorized error causes produced by Roto-PD operations.
 #[derive(Debug)]
-pub enum RotoPdErrorKind {
+pub(crate) enum RotoPdErrorKind {
     /// Underlying I/O error on the serial transport.
     Io {
         /// Original [`io::Error`].
@@ -89,10 +88,34 @@ impl RotoPdError {
         Self::new(RotoPdErrorKind::Timeout)
     }
 
-    /// Returns the structured error kind.
+    /// Returns `true` if this error represents an underlying transport I/O error.
     #[must_use]
-    pub const fn kind(&self) -> &RotoPdErrorKind {
-        &self.kind
+    pub const fn is_io(&self) -> bool {
+        matches!(self.kind, RotoPdErrorKind::Io { .. })
+    }
+
+    /// Returns `true` if opening or configuring the serial port failed.
+    #[must_use]
+    pub const fn is_serial(&self) -> bool {
+        matches!(self.kind, RotoPdErrorKind::Serial { .. })
+    }
+
+    /// Returns `true` if a caller-supplied argument violated a protocol constraint.
+    #[must_use]
+    pub const fn is_invalid_arg(&self) -> bool {
+        matches!(self.kind, RotoPdErrorKind::InvalidArg { .. })
+    }
+
+    /// Returns `true` if the remote firmware returned an error frame.
+    #[must_use]
+    pub const fn is_remote(&self) -> bool {
+        matches!(self.kind, RotoPdErrorKind::Remote { .. })
+    }
+
+    /// Returns `true` if the response frame did not match the issued command.
+    #[must_use]
+    pub const fn is_unexpected_response(&self) -> bool {
+        matches!(self.kind, RotoPdErrorKind::UnexpectedResponse { .. })
     }
 
     /// Returns `true` if this error represents a retry timeout.

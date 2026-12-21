@@ -1,17 +1,18 @@
 //! Integration tests for `RotoPdClient`, retries, timeouts, and error reporting.
 
 use std::error::Error;
-use std::io;
+use std::io::{self, Read};
 
 use speaker_roto_pd::{
-    MockTransport, PowerOffDelay, PowerState, PowerStatus, RemoteError, Response, RotoPdClient,
-    RotoPdError, RotoPdErrorKind, Telemetry, format_frame,
+    MAX_LINE_LEN, MockTransport, PowerOffDelay, PowerState, PowerStatus, RotoPdClient, RotoPdError,
+    Telemetry, format_frame,
 };
 
 #[test]
-fn get_telemetry_discards_noise_and_returns_sample() {
+fn get_telemetry_discards_noise_and_oversized_lines() {
     let mut mock = MockTransport::new();
     mock.push_line("ESP-ROM:esp32s3-20210327\r\n");
+    mock.push_line(format!("{}\n", "X".repeat(MAX_LINE_LEN + 20)));
     mock.push_line("corrupt$TEL,1,2*FF\n");
     mock.push_line(format_frame("TEL,330467,24160,70,1740,28"));
 
@@ -55,7 +56,6 @@ fn exhausts_retries_and_returns_timeout() {
     let mut client = RotoPdClient::with_transport(mock);
     let err = client.get_telemetry().expect_err("should time out");
     assert!(err.is_timeout());
-    assert!(matches!(err.kind(), RotoPdErrorKind::Timeout));
     assert!(err.summary().contains("timed out"));
     assert!(err.to_string().contains("timed out"));
     assert!(err.source().is_none());
@@ -83,13 +83,13 @@ fn fatal_io_error_aborts_immediately() {
     let mut client = RotoPdClient::with_transport(mock);
     let err = client.get_telemetry().expect_err("fatal IO error");
     assert!(!err.is_timeout());
-    assert!(matches!(err.kind(), RotoPdErrorKind::Io { .. }));
+    assert!(err.is_io());
     assert!(err.source().is_some());
     assert!(err.summary().contains("UART unplugged"));
 }
 
 #[test]
-fn power_off_happy_path_remote_busy_and_mismatched_ack() {
+fn power_off_happy_path_remote_busy_mismatched_ack_and_reconcile() {
     let delay = PowerOffDelay::new(30).unwrap();
 
     // Happy path.
@@ -102,11 +102,35 @@ fn power_off_happy_path_remote_busy_and_mismatched_ack() {
         "$PWR_OFF,30,CONFIRM*35\n"
     );
 
+    // Lost ACK is reconciled via PWR_STATUS (armed -> Ok(()) without blind retry).
+    let mut mock = MockTransport::new();
+    mock.push_timeout();
+    mock.push_line(format_frame("PWR_STATUS,ARMED,29500"));
+    let mut client = RotoPdClient::with_transport(mock);
+    client
+        .power_off(delay)
+        .expect("reconciled armed status succeeds");
+    assert_eq!(
+        client.transport().written_utf8(),
+        "$PWR_OFF,30,CONFIRM*35\n$PWR_STATUS*96\n"
+    );
+
+    // Lost ACK when PWR_STATUS is IDLE propagates timeout.
+    let mut mock = MockTransport::new();
+    mock.push_timeout();
+    mock.push_line("$PWR_STATUS,IDLE,0*0B\n");
+    let mut client = RotoPdClient::with_transport(mock);
+    let err = client
+        .power_off(delay)
+        .expect_err("idle reconcile should fail");
+    assert!(err.is_timeout());
+
     // Remote BUSY.
     let mut mock = MockTransport::new();
     mock.push_line(format_frame("ERR,BUSY"));
     let mut client = RotoPdClient::with_transport(mock);
     let err = client.power_off(delay).expect_err("remote BUSY");
+    assert!(err.is_remote());
     assert!(err.is_remote_busy());
     assert!(err.summary().contains("BUSY"));
 
@@ -115,88 +139,35 @@ fn power_off_happy_path_remote_busy_and_mismatched_ack() {
     mock.push_line(format_frame("ACK,PWR_OFF,60"));
     let mut client = RotoPdClient::with_transport(mock);
     let err = client.power_off(delay).expect_err("mismatched delay");
-    assert!(matches!(
-        err.kind(),
-        RotoPdErrorKind::UnexpectedResponse {
-            response: Response::AckPwrOff(60)
-        }
-    ));
+    assert!(err.is_unexpected_response());
 }
 
 #[test]
-fn telemetry_and_abort_handle_remote_and_unexpected_responses() {
+fn telemetry_abort_and_status_handle_remote_and_unexpected_responses() {
     let mut mock = MockTransport::new();
     mock.push_line(format_frame("ERR,BAD_CMD"));
     let mut client = RotoPdClient::with_transport(mock);
     let err = client.get_telemetry().expect_err("remote error");
-    assert!(matches!(
-        err.kind(),
-        RotoPdErrorKind::Remote {
-            code: RemoteError::BadCmd
-        }
-    ));
+    assert!(err.is_remote());
 
     let mut mock = MockTransport::new();
     mock.push_line(format_frame("ACK,PWR_ABORT"));
     let mut client = RotoPdClient::with_transport(mock);
     let err = client.get_telemetry().expect_err("unexpected response");
-    assert!(matches!(
-        err.kind(),
-        RotoPdErrorKind::UnexpectedResponse { .. }
-    ));
+    assert!(err.is_unexpected_response());
 
     let mut mock = MockTransport::new();
     mock.push_line(format_frame("ERR,BAD_ARG"));
     let mut client = RotoPdClient::with_transport(mock);
     let err = client.power_abort().expect_err("remote error");
-    assert!(matches!(
-        err.kind(),
-        RotoPdErrorKind::Remote {
-            code: RemoteError::BadArg
-        }
-    ));
+    assert!(err.is_remote());
 
     let mut mock = MockTransport::new();
     mock.push_line(format_frame("ACK,PWR_OFF,30"));
     let mut client = RotoPdClient::with_transport(mock);
     let err = client.power_abort().expect_err("unexpected response");
-    assert!(matches!(
-        err.kind(),
-        RotoPdErrorKind::UnexpectedResponse { .. }
-    ));
-}
+    assert!(err.is_unexpected_response());
 
-#[test]
-fn open_nonexistent_port_returns_serial_error() {
-    let err = RotoPdClient::open("/dev/nonexistent-roto-pd-tty0")
-        .expect_err("missing serial port should fail");
-    assert!(matches!(err.kind(), RotoPdErrorKind::Serial { .. }));
-    assert!(err.source().is_some());
-    assert!(err.summary().contains("/dev/nonexistent-roto-pd-tty0"));
-}
-
-#[test]
-fn error_constructor_invalid_arg_formats_cleanly() {
-    let err = RotoPdError::invalid_arg("bad delay");
-    assert!(err.summary().contains("bad delay"));
-    assert!(err.source().is_none());
-}
-
-#[test]
-fn mock_transport_accessors_work() {
-    let mut mock = MockTransport::new();
-    mock.push_line(format_frame("ACK,PWR_ABORT"));
-    let mut client = RotoPdClient::with_transport(mock);
-    client.power_abort().expect("abort ok");
-    assert_eq!(client.transport().written_bytes(), b"$PWR_ABORT*0B\n");
-    client
-        .transport_mut()
-        .push_line(format_frame("ACK,PWR_ABORT"));
-    client.power_abort().expect("second abort ok");
-}
-
-#[test]
-fn power_status_happy_path_remote_and_unexpected_responses() {
     let mut mock = MockTransport::new();
     mock.push_line("$PWR_STATUS,ARMED,24500*8B\n");
     let mut client = RotoPdClient::with_transport(mock);
@@ -213,20 +184,46 @@ fn power_status_happy_path_remote_and_unexpected_responses() {
     let mut mock = MockTransport::new();
     mock.push_line(format_frame("ERR,BAD_CMD"));
     let mut client = RotoPdClient::with_transport(mock);
-    let err = client.power_status().expect_err("remote error");
-    assert!(matches!(
-        err.kind(),
-        RotoPdErrorKind::Remote {
-            code: RemoteError::BadCmd
-        }
-    ));
+    assert!(client.power_status().unwrap_err().is_remote());
 
     let mut mock = MockTransport::new();
     mock.push_line(format_frame("ACK,PWR_ABORT"));
     let mut client = RotoPdClient::with_transport(mock);
-    let err = client.power_status().expect_err("unexpected response");
-    assert!(matches!(
-        err.kind(),
-        RotoPdErrorKind::UnexpectedResponse { .. }
-    ));
+    assert!(client.power_status().unwrap_err().is_unexpected_response());
+}
+
+#[test]
+fn open_nonexistent_port_returns_serial_error() {
+    let err = RotoPdClient::open("/dev/nonexistent-roto-pd-tty0")
+        .expect_err("missing serial port should fail");
+    assert!(err.is_serial());
+    assert!(err.source().is_some());
+    assert!(err.summary().contains("/dev/nonexistent-roto-pd-tty0"));
+}
+
+#[test]
+fn error_constructor_invalid_arg_formats_cleanly() {
+    let err = RotoPdError::invalid_arg("bad delay");
+    assert!(err.is_invalid_arg());
+    assert!(err.summary().contains("bad delay"));
+    assert!(err.source().is_none());
+}
+
+#[test]
+fn mock_transport_read_and_accessors_work() {
+    let mut mock = MockTransport::new();
+    mock.push_line("OK\n");
+    let mut buf = [0u8; 8];
+    let n = mock.read(&mut buf).expect("read ok");
+    assert_eq!(&buf[..n], b"OK\n");
+    assert_eq!(mock.read(&mut buf).expect("eof ok"), 0);
+
+    mock.push_line(format_frame("ACK,PWR_ABORT"));
+    let mut client = RotoPdClient::with_transport(mock);
+    client.power_abort().expect("abort ok");
+    assert_eq!(client.transport().written_bytes(), b"$PWR_ABORT*0B\n");
+    client
+        .transport_mut()
+        .push_line(format_frame("ACK,PWR_ABORT"));
+    client.power_abort().expect("second abort ok");
 }

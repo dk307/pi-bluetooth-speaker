@@ -72,6 +72,17 @@ pub fn print_usage(bin_name: &str) {
     println!("  -h, --help               Display this help text");
 }
 
+fn set_action(opts: &mut CliOptions, action: Action) -> Result<bool, String> {
+    if opts.action != Action::Telemetry {
+        return Err(
+            "conflicting options: specify only one of --power-off, --power-off-abort, or --power-off-status"
+                .to_string(),
+        );
+    }
+    opts.action = action;
+    Ok(true)
+}
+
 /// Parses CLI arguments from an arbitrary iterator into [`CliParse<CliOptions>`].
 ///
 /// # Errors
@@ -96,36 +107,11 @@ where
                 Ok(true)
             }
             "--power-off" => {
-                if opts.action != Action::Telemetry {
-                    return Err(
-                        "conflicting options: specify only one of --power-off, --power-off-abort, or --power-off-status"
-                            .to_string(),
-                    );
-                }
                 let delay = PowerOffDelay::parse_str(&next_arg_value(args, "--power-off")?)?;
-                opts.action = Action::PowerOff(delay);
-                Ok(true)
+                set_action(opts, Action::PowerOff(delay))
             }
-            "--power-off-abort" => {
-                if opts.action != Action::Telemetry {
-                    return Err(
-                        "conflicting options: specify only one of --power-off, --power-off-abort, or --power-off-status"
-                            .to_string(),
-                    );
-                }
-                opts.action = Action::PowerAbort;
-                Ok(true)
-            }
-            "--power-off-status" => {
-                if opts.action != Action::Telemetry {
-                    return Err(
-                        "conflicting options: specify only one of --power-off, --power-off-abort, or --power-off-status"
-                            .to_string(),
-                    );
-                }
-                opts.action = Action::PowerStatus;
-                Ok(true)
-            }
+            "--power-off-abort" => set_action(opts, Action::PowerAbort),
+            "--power-off-status" => set_action(opts, Action::PowerStatus),
             _ => Ok(false),
         },
     )?;
@@ -255,31 +241,24 @@ pub fn run_app<T: SerialTransport>(
     }
 }
 
-fn run_power_off<T: SerialTransport>(
-    client: &mut RotoPdClient<T>,
-    port: &str,
-    delay: PowerOffDelay,
+fn emit_action_result(
     format: OutputFormat,
+    port: &str,
+    label: &str,
+    result: Result<(serde_json::Value, String), RotoPdError>,
 ) -> ExitCode {
     let timestamp = format_timestamp();
-    match client.power_off(delay) {
-        Ok(()) => {
+    match result {
+        Ok((json, human)) => {
             if format == OutputFormat::Json {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "timestamp": timestamp,
-                        "port": port,
-                        "action": "power_off",
-                        "delay_s": delay.as_u32(),
-                        "ok": true,
-                    })
-                );
+                let mut payload = json;
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert("timestamp".to_string(), serde_json::json!(timestamp));
+                    obj.insert("port".to_string(), serde_json::json!(port));
+                }
+                println!("{payload}");
             } else {
-                println!(
-                    "[{timestamp}] ACK,PWR_OFF,{delay_s} — safe to run: sudo shutdown -h now",
-                    delay_s = delay.as_u32()
-                );
+                println!("[{timestamp}] {human}");
             }
             ExitCode::SUCCESS
         }
@@ -287,11 +266,31 @@ fn run_power_off<T: SerialTransport>(
             if format == OutputFormat::Json {
                 output_json_error(&timestamp, port, &err);
             } else {
-                eprintln!("[{timestamp}] PWR_OFF failed: {err}");
+                eprintln!("[{timestamp}] {label} failed: {err}");
             }
             ExitCode::FAILURE
         }
     }
+}
+
+fn run_power_off<T: SerialTransport>(
+    client: &mut RotoPdClient<T>,
+    port: &str,
+    delay: PowerOffDelay,
+    format: OutputFormat,
+) -> ExitCode {
+    let delay_s = delay.as_u32();
+    let res = client.power_off(delay).map(|()| {
+        (
+            serde_json::json!({
+                "action": "power_off",
+                "delay_s": delay_s,
+                "ok": true,
+            }),
+            format!("ACK,PWR_OFF,{delay_s} — safe to run: sudo shutdown -h now"),
+        )
+    });
+    emit_action_result(format, port, "PWR_OFF", res)
 }
 
 fn run_power_abort<T: SerialTransport>(
@@ -299,33 +298,16 @@ fn run_power_abort<T: SerialTransport>(
     port: &str,
     format: OutputFormat,
 ) -> ExitCode {
-    let timestamp = format_timestamp();
-    match client.power_abort() {
-        Ok(()) => {
-            if format == OutputFormat::Json {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "timestamp": timestamp,
-                        "port": port,
-                        "action": "power_abort",
-                        "ok": true,
-                    })
-                );
-            } else {
-                println!("[{timestamp}] ACK,PWR_ABORT — shutdown countdown cleared");
-            }
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            if format == OutputFormat::Json {
-                output_json_error(&timestamp, port, &err);
-            } else {
-                eprintln!("[{timestamp}] PWR_ABORT failed: {err}");
-            }
-            ExitCode::FAILURE
-        }
-    }
+    let res = client.power_abort().map(|()| {
+        (
+            serde_json::json!({
+                "action": "power_abort",
+                "ok": true,
+            }),
+            "ACK,PWR_ABORT — shutdown countdown cleared".to_string(),
+        )
+    });
+    emit_action_result(format, port, "PWR_ABORT", res)
 }
 
 fn run_power_status<T: SerialTransport>(
@@ -333,37 +315,20 @@ fn run_power_status<T: SerialTransport>(
     port: &str,
     format: OutputFormat,
 ) -> ExitCode {
-    let timestamp = format_timestamp();
-    match client.power_status() {
-        Ok(status) => {
-            if format == OutputFormat::Json {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "timestamp": timestamp,
-                        "port": port,
-                        "action": "power_status",
-                        "state": status.state,
-                        "remaining_ms": status.remaining_ms,
-                    })
-                );
-            } else {
-                println!(
-                    "[{timestamp}] State: {} | Remaining: {} ms",
-                    status.state, status.remaining_ms
-                );
-            }
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            if format == OutputFormat::Json {
-                output_json_error(&timestamp, port, &err);
-            } else {
-                eprintln!("[{timestamp}] PWR_STATUS failed: {err}");
-            }
-            ExitCode::FAILURE
-        }
-    }
+    let res = client.power_status().map(|status| {
+        (
+            serde_json::json!({
+                "action": "power_status",
+                "state": status.state,
+                "remaining_ms": status.remaining_ms,
+            }),
+            format!(
+                "State: {} | Remaining: {} ms",
+                status.state, status.remaining_ms
+            ),
+        )
+    });
+    emit_action_result(format, port, "PWR_STATUS", res)
 }
 
 fn run_telemetry<T: SerialTransport>(

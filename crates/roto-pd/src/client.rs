@@ -2,12 +2,12 @@
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::error::RotoPdError;
 use crate::protocol::{
-    MAX_LINE_LEN, PowerOffDelay, PowerStatus, RemoteError, Response, Telemetry, format_frame,
-    parse_frame,
+    MAX_LINE_LEN, PowerOffDelay, PowerState, PowerStatus, RemoteError, Response, Telemetry,
+    format_frame, parse_frame,
 };
 use crate::{DEFAULT_BAUD_RATE, DEFAULT_TIMEOUT, MAX_RETRIES};
 
@@ -180,6 +180,42 @@ impl Write for MockTransport {
     }
 }
 
+/// Reads a single line up to `max_len` bytes, returning `Ok(None)` if the line
+/// exceeded `max_len` (discarding remaining bytes up to the next `\n` or EOF).
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    out: &mut String,
+    max_len: usize,
+) -> io::Result<Option<usize>> {
+    out.clear();
+    let mut total = 0usize;
+    let mut overflow = false;
+
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(if overflow { None } else { Some(total) });
+        }
+        let nl_pos = buf.iter().position(|&b| b == b'\n');
+        let take = nl_pos.map_or(buf.len(), |i| i + 1);
+        total += take;
+
+        if !overflow {
+            if total <= max_len {
+                out.push_str(&String::from_utf8_lossy(&buf[..take]));
+            } else {
+                overflow = true;
+                out.clear();
+            }
+        }
+        reader.consume(take);
+
+        if nl_pos.is_some() {
+            return Ok(if overflow { None } else { Some(total) });
+        }
+    }
+}
+
 /// Request–response client for the ESP32-S3 Roto-PD power & telemetry controller.
 #[derive(Debug)]
 pub struct RotoPdClient<T: SerialTransport = SerialPortTransport> {
@@ -240,18 +276,29 @@ impl<T: SerialTransport> RotoPdClient<T> {
     /// Returns [`RotoPdError::Timeout`] if all retry attempts fail without a valid response,
     /// or [`RotoPdError`] (`Io`) on fatal transport errors.
     pub fn request(&mut self, payload: &str) -> Result<Response, RotoPdError> {
+        self.request_attempts(payload, self.max_retries)
+    }
+
+    fn request_attempts(
+        &mut self,
+        payload: &str,
+        attempts: usize,
+    ) -> Result<Response, RotoPdError> {
         let frame = format_frame(payload);
         let mut line = String::with_capacity(MAX_LINE_LEN);
 
-        for _ in 0..self.max_retries {
+        for _ in 0..attempts {
             self.transport.write_all(frame.as_bytes())?;
             self.transport.flush()?;
+            let deadline = Instant::now() + DEFAULT_TIMEOUT;
 
             loop {
-                line.clear();
-                match self.transport.read_line(&mut line) {
-                    Ok(0) => break, // EOF: retry
-                    Ok(_) => {
+                if Instant::now() >= deadline {
+                    break; // per-attempt deadline exceeded: retry
+                }
+                match read_bounded_line(&mut self.transport, &mut line, MAX_LINE_LEN) {
+                    Ok(Some(0)) => break, // EOF: retry
+                    Ok(Some(_)) => {
                         if let Some(resp) = parse_frame(&line) {
                             if matches!(resp, Response::Err(RemoteError::BadCrc)) {
                                 break; // retry
@@ -259,6 +306,9 @@ impl<T: SerialTransport> RotoPdClient<T> {
                             return Ok(resp);
                         }
                         // Discard boot noise / malformed lines and keep waiting.
+                    }
+                    Ok(None) => {
+                        // Oversized line drained up to newline; keep waiting until deadline.
                     }
                     Err(err) if err.kind() == io::ErrorKind::TimedOut => break, // retry
                     Err(err) => return Err(RotoPdError::from(err)),
@@ -283,18 +333,32 @@ impl<T: SerialTransport> RotoPdClient<T> {
 
     /// Arms the ESP32-S3 shutdown countdown (`PWR_OFF,<delay_s>,CONFIRM`).
     ///
-    /// Wait for `Ok(())` (matching `$ACK,PWR_OFF,<delay_s>`) before calling `shutdown -h now`.
+    /// Because `PWR_OFF` is non-idempotent, it is sent once (never blindly retried).
+    /// If the attempt times out or hits a corrupted reply, `PWR_STATUS` is queried
+    /// to reconcile whether the countdown was actually armed before returning an error.
+    ///
+    /// Wait for `Ok(())` before calling `shutdown -h now`.
     ///
     /// # Errors
     ///
-    /// Returns [`RotoPdError`] on I/O, timeout, remote error (`BAD_ARG`/`BUSY`), or mismatched ack.
+    /// Returns [`RotoPdError`] on I/O, timeout (when not armed), remote error (`BAD_ARG`/`BUSY`),
+    /// or mismatched ack.
     pub fn power_off(&mut self, delay: PowerOffDelay) -> Result<(), RotoPdError> {
         let delay_s = delay.as_u32();
         let cmd = format!("PWR_OFF,{delay_s},CONFIRM");
-        match self.request(&cmd)? {
-            Response::AckPwrOff(d) if d == delay_s => Ok(()),
-            Response::Err(code) => Err(RotoPdError::remote(code)),
-            other => Err(RotoPdError::unexpected_response(other)),
+        match self.request_attempts(&cmd, 1) {
+            Ok(Response::AckPwrOff(d)) if d == delay_s => Ok(()),
+            Ok(Response::Err(code)) => Err(RotoPdError::remote(code)),
+            Ok(other) => Err(RotoPdError::unexpected_response(other)),
+            Err(err) if err.is_timeout() => {
+                if let Ok(status) = self.power_status()
+                    && status.state == PowerState::Armed
+                {
+                    return Ok(());
+                }
+                Err(err)
+            }
+            Err(err) => Err(err),
         }
     }
 

@@ -16,7 +16,7 @@ pub mod protocol;
 pub use client::{MockTransport, RotoPdClient, SerialPortTransport, SerialTransport};
 
 #[doc(inline)]
-pub use error::{RotoPdError, RotoPdErrorKind};
+pub use error::RotoPdError;
 
 #[doc(inline)]
 pub use protocol::{

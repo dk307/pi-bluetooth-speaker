@@ -111,6 +111,8 @@ fn power_off_delay_validation_and_display() {
     let _ = PowerOffDelay::new(301).unwrap_err();
 
     assert_eq!(PowerOffDelay::parse_str(" 30 ").unwrap().as_u32(), 30);
+    let _ = PowerOffDelay::parse_str("+30").unwrap_err();
+    let _ = PowerOffDelay::parse_str("-30").unwrap_err();
     let _ = PowerOffDelay::parse_str("9").unwrap_err();
     let _ = PowerOffDelay::parse_str("301").unwrap_err();
     let _ = PowerOffDelay::parse_str("abc").unwrap_err();
@@ -170,6 +172,8 @@ fn parse_power_status_valid_and_malformed() {
 
     for invalid in [
         format_frame("PWR_STATUS,IDLE"),
+        format_frame("PWR_STATUS,IDLE,1234"),
+        format_frame("PWR_STATUS,EXECUTED,5"),
         format_frame("PWR_STATUS,IDLE,0,extra"),
         format_frame("PWR_STATUS,UNKNOWN,0"),
         format_frame("PWR_STATUS,ARMED,-1"),

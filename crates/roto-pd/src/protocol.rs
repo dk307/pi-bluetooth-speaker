@@ -21,7 +21,7 @@ const _: () = {
 };
 
 /// Validated shutdown countdown delay for `PWR_OFF,<delay_s>,CONFIRM` (`10..=300` s).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct PowerOffDelay(u32);
 
 impl PowerOffDelay {
@@ -55,6 +55,11 @@ impl PowerOffDelay {
     /// Returns an error message if `s` is not a valid integer in `10..=300`.
     pub fn parse_str(s: &str) -> Result<Self, String> {
         let trimmed = s.trim();
+        if trimmed.starts_with(['+', '-']) {
+            return Err(format!(
+                "invalid power-off delay '{trimmed}': sign characters are not allowed"
+            ));
+        }
         let value = trimmed
             .parse::<u32>()
             .map_err(|err| format!("invalid power-off delay '{trimmed}': {err}"))?;
@@ -271,6 +276,11 @@ pub fn format_frame(payload: &str) -> String {
 /// contains an unrecognized/malformed payload.
 #[must_use]
 pub fn parse_frame(line: &str) -> Option<Response> {
+    let payload = extract_verified_payload(line)?;
+    parse_payload(payload)
+}
+
+fn extract_verified_payload(line: &str) -> Option<&str> {
     let line = line.trim_end_matches(['\r', '\n']);
     let start = line.rfind('$')?;
     let body = &line[start + 1..];
@@ -293,10 +303,10 @@ pub fn parse_frame(line: &str) -> Option<Response> {
     }
 
     let expected = u8::from_str_radix(hex, 16).ok()?;
-    if crc8_ccitt(payload.as_bytes()) != expected {
-        return None;
-    }
+    (crc8_ccitt(payload.as_bytes()) == expected).then_some(payload)
+}
 
+fn parse_payload(payload: &str) -> Option<Response> {
     if payload == "ACK,PWR_ABORT" {
         return Some(Response::AckPwrAbort);
     }
@@ -307,30 +317,35 @@ pub fn parse_frame(line: &str) -> Option<Response> {
         return Some(Response::Err(RemoteError::parse(code)));
     }
     if let Some(rest) = payload.strip_prefix("PWR_STATUS,") {
-        let mut it = rest.split(',');
-        let state = PowerState::parse(it.next()?)?;
-        let remaining_ms = it.next()?.parse().ok()?;
-        if it.next().is_some() {
-            return None;
-        }
-        return Some(Response::PowerStatus(PowerStatus {
-            state,
-            remaining_ms,
-        }));
+        return parse_power_status(rest).map(Response::PowerStatus);
     }
     if let Some(rest) = payload.strip_prefix("TEL,") {
-        let mut it = rest.split(',');
-        let tel = Telemetry {
-            uptime_ms: it.next()?.parse().ok()?,
-            vbus_mv: it.next()?.parse().ok()?,
-            load_ma: it.next()?.parse().ok()?,
-            pwr_mw: it.next()?.parse().ok()?,
-            temp_c: it.next()?.parse().ok()?,
-        };
-        if it.next().is_some() {
-            return None;
-        }
-        return Some(Response::Tel(tel));
+        return parse_telemetry(rest).map(Response::Tel);
     }
     None
+}
+
+fn parse_power_status(rest: &str) -> Option<PowerStatus> {
+    let mut it = rest.split(',');
+    let state = PowerState::parse(it.next()?)?;
+    let remaining_ms = it.next()?.parse().ok()?;
+    if it.next().is_some() || (state != PowerState::Armed && remaining_ms != 0) {
+        return None;
+    }
+    Some(PowerStatus {
+        state,
+        remaining_ms,
+    })
+}
+
+fn parse_telemetry(rest: &str) -> Option<Telemetry> {
+    let mut it = rest.split(',');
+    let tel = Telemetry {
+        uptime_ms: it.next()?.parse().ok()?,
+        vbus_mv: it.next()?.parse().ok()?,
+        load_ma: it.next()?.parse().ok()?,
+        pwr_mw: it.next()?.parse().ok()?,
+        temp_c: it.next()?.parse().ok()?,
+    };
+    it.next().is_none().then_some(tel)
 }
