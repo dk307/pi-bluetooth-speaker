@@ -180,7 +180,11 @@ impl Write for MockTransport {
     }
 }
 
-/// Reads a single ASCII line up to `max_len` bytes into `out`.
+/// Allowance for clock/scheduling jitter when checking `PWR_STATUS` remaining time
+/// against elapsed time since `PWR_OFF` was transmitted.
+const RECONCILE_JITTER_MS: u32 = 2_000;
+
+/// Reads a single ASCII line up to `max_len` bytes into `out`, enforcing `deadline`.
 ///
 /// Returns `Ok(None)` if the line exceeded `max_len` (draining remaining bytes
 /// up to the next `\n` or EOF) or contained non-ASCII bytes, preventing lossy
@@ -189,12 +193,19 @@ fn read_bounded_line<R: BufRead>(
     reader: &mut R,
     out: &mut Vec<u8>,
     max_len: usize,
+    deadline: Instant,
 ) -> io::Result<Option<usize>> {
     out.clear();
     let mut total = 0usize;
     let mut invalid = false;
 
     loop {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "UART line read deadline exceeded",
+            ));
+        }
         let buf = reader.fill_buf()?;
         if buf.is_empty() {
             return Ok(if invalid { None } else { Some(total) });
@@ -299,7 +310,8 @@ impl<T: SerialTransport> RotoPdClient<T> {
                 if Instant::now() >= deadline {
                     break; // per-attempt deadline exceeded: retry
                 }
-                match read_bounded_line(&mut self.transport, &mut raw_line, MAX_LINE_LEN) {
+                match read_bounded_line(&mut self.transport, &mut raw_line, MAX_LINE_LEN, deadline)
+                {
                     Ok(Some(0)) => break, // EOF: retry
                     Ok(Some(_)) => {
                         if let Ok(line) = std::str::from_utf8(&raw_line)
@@ -339,8 +351,9 @@ impl<T: SerialTransport> RotoPdClient<T> {
     /// Arms the ESP32-S3 shutdown countdown (`PWR_OFF,<delay_s>,CONFIRM`).
     ///
     /// Because `PWR_OFF` is non-idempotent, it is sent once (never blindly retried).
-    /// If the attempt times out or hits a corrupted reply, `PWR_STATUS` is queried
-    /// to reconcile whether the countdown was actually armed before returning an error.
+    /// If the attempt times out or reads a stale/unexpected frame, `PWR_STATUS` is
+    /// queried to reconcile whether the countdown was actually armed before returning
+    /// an error.
     ///
     /// Wait for `Ok(())` before calling `shutdown -h now`.
     ///
@@ -351,32 +364,49 @@ impl<T: SerialTransport> RotoPdClient<T> {
     pub fn power_off(&mut self, delay: PowerOffDelay) -> Result<(), RotoPdError> {
         let delay_s = delay.as_u32();
         let cmd = format!("PWR_OFF,{delay_s},CONFIRM");
+        let sent_at = Instant::now();
         match self.request_attempts(&cmd, 1) {
             Ok(Response::AckPwrOff(d)) if d == delay_s => Ok(()),
             Ok(Response::Err(code)) => Err(RotoPdError::remote(code)),
-            Ok(other) => Err(RotoPdError::unexpected_response(other)),
-            Err(err) if err.is_timeout() => {
-                let max_remaining_ms = delay_s.saturating_mul(1_000);
-                for _ in 0..MAX_RETRIES {
-                    match self.power_status() {
-                        Ok(status)
-                            if status.state == PowerState::Armed
-                                && status.remaining_ms > 0
-                                && status.remaining_ms <= max_remaining_ms =>
-                        {
-                            return Ok(());
-                        }
-                        Ok(_) => return Err(err),
-                        // Drain stale frames (e.g. a late ACK,PWR_OFF) and retry PWR_STATUS.
-                        Err(retry_err) if retry_err.is_unexpected_response() => {}
-                        Err(retry_err) if retry_err.is_timeout() => return Err(err),
-                        Err(fatal) => return Err(fatal),
-                    }
-                }
-                Err(err)
+            Ok(other) => {
+                let err = RotoPdError::unexpected_response(other);
+                self.reconcile_power_off(delay_s, sent_at, err)
             }
+            Err(err) if err.is_timeout() => self.reconcile_power_off(delay_s, sent_at, err),
             Err(err) => Err(err),
         }
+    }
+
+    fn reconcile_power_off(
+        &mut self,
+        delay_s: u32,
+        sent_at: Instant,
+        original_err: RotoPdError,
+    ) -> Result<(), RotoPdError> {
+        let max_remaining_ms = delay_s.saturating_mul(1_000);
+        for _ in 0..self.max_retries {
+            match self.power_status() {
+                Ok(status) => {
+                    let elapsed_ms =
+                        u32::try_from(sent_at.elapsed().as_millis()).unwrap_or(u32::MAX);
+                    let min_remaining_ms = max_remaining_ms
+                        .saturating_sub(elapsed_ms.saturating_add(RECONCILE_JITTER_MS));
+                    if status.state == PowerState::Armed
+                        && status.remaining_ms > 0
+                        && status.remaining_ms >= min_remaining_ms
+                        && status.remaining_ms <= max_remaining_ms
+                    {
+                        return Ok(());
+                    }
+                    return Err(original_err);
+                }
+                // Drain stale frames (e.g. a late ACK,PWR_OFF) and retry PWR_STATUS.
+                Err(retry_err) if retry_err.is_unexpected_response() => {}
+                Err(retry_err) if retry_err.is_timeout() => return Err(original_err),
+                Err(fatal) => return Err(fatal),
+            }
+        }
+        Err(original_err)
     }
 
     /// Aborts any armed shutdown countdown (`PWR_ABORT`, idempotent).

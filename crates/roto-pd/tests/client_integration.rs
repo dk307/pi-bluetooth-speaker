@@ -136,8 +136,12 @@ fn power_off_happy_path_remote_busy_mismatched_ack_and_reconcile() {
         .power_off(delay)
         .expect("late ACK drained during reconcile should succeed");
 
-    // Inconsistent ARMED remaining_ms (0 or > delay_s * 1000) fails with timeout.
-    for bad_status in ["PWR_STATUS,ARMED,0", "PWR_STATUS,ARMED,60000"] {
+    // Inconsistent ARMED remaining_ms (0, too short vs elapsed, or > delay_s * 1000) fails with timeout.
+    for bad_status in [
+        "PWR_STATUS,ARMED,0",
+        "PWR_STATUS,ARMED,5000",
+        "PWR_STATUS,ARMED,60000",
+    ] {
         let mut mock = MockTransport::new();
         mock.push_timeout();
         mock.push_line(format_frame(bad_status));
@@ -152,6 +156,15 @@ fn power_off_happy_path_remote_busy_mismatched_ack_and_reconcile() {
     let mut client = RotoPdClient::with_transport(mock);
     assert!(client.power_off(delay).unwrap_err().is_io());
 
+    // Mismatched ACK delay reconciles via PWR_STATUS and succeeds if countdown matches.
+    let mut mock = MockTransport::new();
+    mock.push_line(format_frame("ACK,PWR_OFF,60"));
+    mock.push_line(format_frame("PWR_STATUS,ARMED,29500"));
+    let mut client = RotoPdClient::with_transport(mock);
+    client
+        .power_off(delay)
+        .expect("mismatched ack reconciled against armed countdown");
+
     // Remote BUSY.
     let mut mock = MockTransport::new();
     mock.push_line(format_frame("ERR,BUSY"));
@@ -161,9 +174,10 @@ fn power_off_happy_path_remote_busy_mismatched_ack_and_reconcile() {
     assert!(err.is_remote_busy());
     assert!(err.summary().contains("BUSY"));
 
-    // Mismatched ACK delay.
+    // Mismatched ACK delay when PWR_STATUS is IDLE returns unexpected_response.
     let mut mock = MockTransport::new();
     mock.push_line(format_frame("ACK,PWR_OFF,60"));
+    mock.push_line("$PWR_STATUS,IDLE,0*0B\n");
     let mut client = RotoPdClient::with_transport(mock);
     let err = client.power_off(delay).expect_err("mismatched delay");
     assert!(err.is_unexpected_response());
