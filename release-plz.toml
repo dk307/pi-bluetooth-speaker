@@ -107,9 +107,11 @@ git_tag_name = "speaker-hostname-v{{ version }}"
 name = "speaker-mpd"
 version_group = "appliance"
 
+# Temporary tag override until a shared vX.Y.Z tag includes speaker-roto-pd (see docs/releasing.md).
 [[package]]
 name = "speaker-roto-pd"
 version_group = "appliance"
+git_tag_name = "speaker-roto-pd-v{{ version }}"
 
 [[package]]
 name = "speaker-title-breaker"
