@@ -287,7 +287,7 @@ fn run_power_off<T: SerialTransport>(
                 "delay_s": delay_s,
                 "ok": true,
             }),
-            format!("ACK,PWR_OFF,{delay_s} — safe to run: sudo shutdown -h now"),
+            format!("PWR_OFF armed for {delay_s}s — safe to run: sudo shutdown -h now"),
         )
     });
     emit_action_result(format, port, "PWR_OFF", res)

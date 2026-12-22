@@ -353,9 +353,11 @@ impl<T: SerialTransport> RotoPdClient<T> {
     /// Arms the ESP32-S3 shutdown countdown (`PWR_OFF,<delay_s>,CONFIRM`).
     ///
     /// Because `PWR_OFF` is non-idempotent, it is sent once (never blindly retried).
-    /// If the attempt times out or reads a stale/unexpected frame, `PWR_STATUS` is
-    /// queried to reconcile whether the countdown was actually armed before returning
-    /// an error.
+    /// Contradictory `ACK,PWR_OFF,<d>` replies are rejected immediately after a
+    /// best-effort `PWR_ABORT`. Ambiguous timeouts, unexpected non-ACK frames, or
+    /// post-transmission transport errors are reconciled via `PWR_STATUS`; if
+    /// reconciliation fails, a best-effort `PWR_ABORT` is issued before returning
+    /// the error so an armed countdown cannot cause an unclean 24V cut.
     ///
     /// Wait for `Ok(())` before calling `shutdown -h now`.
     ///
@@ -369,13 +371,16 @@ impl<T: SerialTransport> RotoPdClient<T> {
         let sent_at = Instant::now();
         match self.request_attempts(&cmd, 1) {
             Ok(Response::AckPwrOff(d)) if d == delay_s => Ok(()),
+            Ok(Response::AckPwrOff(d)) => {
+                let _ = self.power_abort();
+                Err(RotoPdError::unexpected_response(Response::AckPwrOff(d)))
+            }
             Ok(Response::Err(code)) => Err(RotoPdError::remote(code)),
             Ok(other) => {
                 let err = RotoPdError::unexpected_response(other);
                 self.reconcile_power_off(delay_s, sent_at, err)
             }
-            Err(err) if err.is_timeout() => self.reconcile_power_off(delay_s, sent_at, err),
-            Err(err) => Err(err),
+            Err(err) => self.reconcile_power_off(delay_s, sent_at, err),
         }
     }
 
@@ -400,14 +405,20 @@ impl<T: SerialTransport> RotoPdClient<T> {
                     {
                         return Ok(());
                     }
+                    // The countdown may still be armed; PWR_ABORT is idempotent.
+                    let _ = self.power_abort();
                     return Err(original_err);
                 }
                 // Drain stale frames (e.g. a late ACK,PWR_OFF) and retry PWR_STATUS.
                 Err(retry_err) if retry_err.is_unexpected_response() => {}
-                Err(retry_err) if retry_err.is_timeout() => return Err(original_err),
+                Err(retry_err) if retry_err.is_timeout() => {
+                    let _ = self.power_abort();
+                    return Err(original_err);
+                }
                 Err(fatal) => return Err(fatal),
             }
         }
+        let _ = self.power_abort();
         Err(original_err)
     }
 

@@ -156,14 +156,14 @@ fn power_off_happy_path_remote_busy_mismatched_ack_and_reconcile() {
     let mut client = RotoPdClient::with_transport(mock);
     assert!(client.power_off(delay).unwrap_err().is_io());
 
-    // Mismatched ACK delay reconciles via PWR_STATUS and succeeds if countdown matches.
+    // Unexpected non-ACK frame reconciles via PWR_STATUS and succeeds if countdown matches.
     let mut mock = MockTransport::new();
-    mock.push_line(format_frame("ACK,PWR_OFF,60"));
+    mock.push_line(format_frame("TEL,1000,24000,50,1200,25"));
     mock.push_line(format_frame("PWR_STATUS,ARMED,29500"));
     let mut client = RotoPdClient::with_transport(mock);
     client
         .power_off(delay)
-        .expect("mismatched ack reconciled against armed countdown");
+        .expect("stale non-ACK frame reconciled against armed countdown");
 
     // Remote BUSY.
     let mut mock = MockTransport::new();
@@ -174,13 +174,19 @@ fn power_off_happy_path_remote_busy_mismatched_ack_and_reconcile() {
     assert!(err.is_remote_busy());
     assert!(err.summary().contains("BUSY"));
 
-    // Mismatched ACK delay when PWR_STATUS is IDLE returns unexpected_response.
+    // Contradictory ACK delay is rejected immediately with best-effort PWR_ABORT.
     let mut mock = MockTransport::new();
     mock.push_line(format_frame("ACK,PWR_OFF,60"));
-    mock.push_line("$PWR_STATUS,IDLE,0*0B\n");
+    mock.push_line(format_frame("ACK,PWR_ABORT"));
     let mut client = RotoPdClient::with_transport(mock);
     let err = client.power_off(delay).expect_err("mismatched delay");
     assert!(err.is_unexpected_response());
+    assert!(
+        client
+            .transport()
+            .written_utf8()
+            .contains("$PWR_ABORT*0B\n")
+    );
 }
 
 #[test]
