@@ -180,6 +180,10 @@ impl Write for MockTransport {
     }
 }
 
+/// Minimum remaining countdown time accepted during `power_off` reconciliation
+/// so the host always retains headroom to complete OS shutdown.
+const MIN_RECONCILE_REMAINING_MS: u32 = 5_000;
+
 /// Allowance for clock/scheduling jitter when checking `PWR_STATUS` remaining time
 /// against elapsed time since `PWR_OFF` was transmitted.
 const RECONCILE_JITTER_MS: u32 = 2_000;
@@ -285,11 +289,9 @@ impl<T: SerialTransport> RotoPdClient<T> {
 
     /// Sends a command payload and retries up to `max_retries` on timeout, EOF, or `BAD_CRC`.
     ///
-    /// # Errors
-    ///
-    /// Returns [`RotoPdError::Timeout`] if all retry attempts fail without a valid response,
-    /// or [`RotoPdError`] (`Io`) on fatal transport errors.
-    pub fn request(&mut self, payload: &str) -> Result<Response, RotoPdError> {
+    /// Kept private so external callers must use the typed methods that enforce
+    /// command-specific retry and reconciliation policy.
+    fn request(&mut self, payload: &str) -> Result<Response, RotoPdError> {
         self.request_attempts(payload, self.max_retries)
     }
 
@@ -392,7 +394,7 @@ impl<T: SerialTransport> RotoPdClient<T> {
                     let min_remaining_ms = max_remaining_ms
                         .saturating_sub(elapsed_ms.saturating_add(RECONCILE_JITTER_MS));
                     if status.state == PowerState::Armed
-                        && status.remaining_ms > 0
+                        && status.remaining_ms >= MIN_RECONCILE_REMAINING_MS
                         && status.remaining_ms >= min_remaining_ms
                         && status.remaining_ms <= max_remaining_ms
                     {
