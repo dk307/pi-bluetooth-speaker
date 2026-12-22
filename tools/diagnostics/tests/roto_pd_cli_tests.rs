@@ -9,7 +9,7 @@ use speaker_diagnostics::cli::roto_pd::{
     Action, CliOptions, handle_telemetry_iteration, parse_cli_args_from, print_session_summary,
     run_app,
 };
-use speaker_roto_pd::{MockTransport, PowerOffDelay, RotoPdClient, format_frame};
+use speaker_roto_pd::{MockTransport, PowerCycleOff, PowerOffDelay, RotoPdClient, format_frame};
 
 const CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -65,6 +65,13 @@ fn parse_cli_args_happy_paths() {
         Action::PowerOff(PowerOffDelay::new(45).unwrap())
     );
     assert_eq!(
+        parse_opts(&["--power-cycle", "30", "5"]).action,
+        Action::PowerCycle {
+            delay: PowerOffDelay::new(30).unwrap(),
+            off: PowerCycleOff::new(5).unwrap(),
+        }
+    );
+    assert_eq!(
         parse_opts(&["--power-off-abort"]).action,
         Action::PowerAbort
     );
@@ -92,6 +99,13 @@ fn parse_cli_args_rejects_invalid_inputs() {
         &["--power-off", "+30"],
         &["--power-off", "abc"],
         &["--power-off", "30", "--power-off-abort"],
+        &["--power-cycle"],
+        &["--power-cycle", "30"],
+        &["--power-cycle", "9", "5"],
+        &["--power-cycle", "30", "0"],
+        &["--power-cycle", "30", "301"],
+        &["--power-cycle", "30", "+5"],
+        &["--power-cycle", "30", "5", "--power-off", "30"],
         &["--power-off-abort", "--power-off", "30"],
         &["--power-off-status", "--power-off", "30"],
         &["--power-off-abort", "--power-off-status"],
@@ -169,6 +183,26 @@ fn run_app_power_actions_paths() {
         ),
         (
             &["--power-off", "30"][..],
+            Some(format_frame("ERR,BUSY")),
+            ExitCode::FAILURE,
+        ),
+        (
+            &["--power-cycle", "30", "5"][..],
+            Some("$ACK,PWR_CYCLE,30,5*55\n".to_string()),
+            ExitCode::SUCCESS,
+        ),
+        (
+            &["--power-cycle", "30", "5", "-j"][..],
+            Some("$ACK,PWR_CYCLE,30,5*55\n".to_string()),
+            ExitCode::SUCCESS,
+        ),
+        (
+            &["--power-cycle", "30", "5", "-j"][..],
+            Some(format_frame("ERR,BUSY")),
+            ExitCode::FAILURE,
+        ),
+        (
+            &["--power-cycle", "30", "5"][..],
             Some(format_frame("ERR,BUSY")),
             ExitCode::FAILURE,
         ),

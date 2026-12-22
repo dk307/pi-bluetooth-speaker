@@ -15,12 +15,38 @@ pub const MIN_POWER_OFF_DELAY_S: u32 = 10;
 /// Maximum allowed shutdown countdown delay in seconds.
 pub const MAX_POWER_OFF_DELAY_S: u32 = 300;
 
+/// Minimum allowed hold-off duration for `PWR_CYCLE` in seconds.
+pub const MIN_POWER_CYCLE_OFF_S: u32 = 1;
+
+/// Maximum allowed hold-off duration for `PWR_CYCLE` in seconds.
+pub const MAX_POWER_CYCLE_OFF_S: u32 = 300;
+
 const _: () = {
     assert!(MIN_POWER_OFF_DELAY_S < MAX_POWER_OFF_DELAY_S);
+    assert!(MIN_POWER_CYCLE_OFF_S < MAX_POWER_CYCLE_OFF_S);
     assert!(MAX_LINE_LEN >= 32);
 };
 
-/// Validated shutdown countdown delay for `PWR_OFF,<delay_s>,CONFIRM` (`10..=300` s).
+fn parse_bounded_u32(s: &str, label: &str, min: u32, max: u32) -> Result<u32, String> {
+    let trimmed = s.trim();
+    if trimmed.starts_with(['+', '-']) {
+        return Err(format!(
+            "invalid {label} '{trimmed}': sign characters are not allowed"
+        ));
+    }
+    let value = trimmed
+        .parse::<u32>()
+        .map_err(|err| format!("invalid {label} '{trimmed}': {err}"))?;
+    if (min..=max).contains(&value) {
+        Ok(value)
+    } else {
+        Err(format!(
+            "invalid {label} '{value}': must be in {min}..={max} seconds"
+        ))
+    }
+}
+
+/// Validated shutdown countdown delay for `PWR_OFF` / `PWR_CYCLE` (`10..=300` s).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct PowerOffDelay(u32);
 
@@ -54,24 +80,7 @@ impl PowerOffDelay {
     ///
     /// Returns an error message if `s` is not a valid integer in `10..=300`.
     pub fn parse_str(s: &str) -> Result<Self, String> {
-        let trimmed = s.trim();
-        if trimmed.starts_with(['+', '-']) {
-            return Err(format!(
-                "invalid power-off delay '{trimmed}': sign characters are not allowed"
-            ));
-        }
-        let value = trimmed
-            .parse::<u32>()
-            .map_err(|err| format!("invalid power-off delay '{trimmed}': {err}"))?;
-        if (Self::MIN_SECONDS..=Self::MAX_SECONDS).contains(&value) {
-            Ok(Self(value))
-        } else {
-            Err(format!(
-                "invalid power-off delay '{value}': must be in {}..={} seconds",
-                Self::MIN_SECONDS,
-                Self::MAX_SECONDS
-            ))
-        }
+        parse_bounded_u32(s, "power-off delay", Self::MIN_SECONDS, Self::MAX_SECONDS).map(Self)
     }
 
     /// Returns the delay in seconds.
@@ -90,6 +99,68 @@ impl TryFrom<u32> for PowerOffDelay {
 }
 
 impl Display for PowerOffDelay {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}s", self.0)
+    }
+}
+
+/// Validated hold-off duration for `PWR_CYCLE,<delay_s>,<off_s>,CONFIRM` (`1..=300` s).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub struct PowerCycleOff(u32);
+
+impl PowerCycleOff {
+    /// Minimum allowed hold-off duration (`1` s).
+    pub const MIN_SECONDS: u32 = MIN_POWER_CYCLE_OFF_S;
+
+    /// Maximum allowed hold-off duration (`300` s).
+    pub const MAX_SECONDS: u32 = MAX_POWER_CYCLE_OFF_S;
+
+    /// Validates that `seconds` is within `1..=300`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RotoPdError`] (`InvalidArg`) if `seconds` is outside `1..=300`.
+    pub fn new(seconds: u32) -> Result<Self, RotoPdError> {
+        if (Self::MIN_SECONDS..=Self::MAX_SECONDS).contains(&seconds) {
+            Ok(Self(seconds))
+        } else {
+            Err(RotoPdError::invalid_arg("off_s must be in 1..=300 seconds"))
+        }
+    }
+
+    /// Parses a user-supplied decimal string into a validated [`PowerCycleOff`].
+    ///
+    /// Returns a soft user-facing error string without capturing a backtrace.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if `s` is not a valid integer in `1..=300`.
+    pub fn parse_str(s: &str) -> Result<Self, String> {
+        parse_bounded_u32(
+            s,
+            "power-cycle off duration",
+            Self::MIN_SECONDS,
+            Self::MAX_SECONDS,
+        )
+        .map(Self)
+    }
+
+    /// Returns the hold-off duration in seconds.
+    #[must_use]
+    pub const fn as_u32(self) -> u32 {
+        self.0
+    }
+}
+
+impl TryFrom<u32> for PowerCycleOff {
+    type Error = RotoPdError;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl Display for PowerCycleOff {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}s", self.0)
     }
@@ -159,23 +230,26 @@ impl Display for RemoteError {
 
 /// Shutdown countdown state reported by `$PWR_STATUS,<state>,<remaining_ms>*<CRC>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PowerState {
     /// No countdown is armed (`remaining_ms` = `0`).
     Idle,
     /// Countdown is active; `remaining_ms` decreases toward `0`.
     Armed,
+    /// `PWR_CYCLE` has cut VOUT and is holding power OFF for `off_s` (`remaining_ms` = `0`).
+    HoldingOff,
     /// Isolation sequence completed and VOUT is latched OFF (`remaining_ms` = `0`).
     Executed,
 }
 
 impl PowerState {
-    /// Parses a firmware state token (`IDLE`, `ARMED`, `EXECUTED`).
+    /// Parses a firmware state token (`IDLE`, `ARMED`, `HOLDING_OFF`, `EXECUTED`).
     #[must_use]
     pub fn parse(token: &str) -> Option<Self> {
         match token {
             "IDLE" => Some(Self::Idle),
             "ARMED" => Some(Self::Armed),
+            "HOLDING_OFF" => Some(Self::HoldingOff),
             "EXECUTED" => Some(Self::Executed),
             _ => None,
         }
@@ -187,6 +261,7 @@ impl PowerState {
         match self {
             Self::Idle => "IDLE",
             Self::Armed => "ARMED",
+            Self::HoldingOff => "HOLDING_OFF",
             Self::Executed => "EXECUTED",
         }
     }
@@ -203,7 +278,7 @@ impl Display for PowerState {
 pub struct PowerStatus {
     /// Current shutdown state machine state.
     pub state: PowerState,
-    /// Remaining milliseconds until the 24V cut (`0` when `IDLE` or `EXECUTED`).
+    /// Remaining milliseconds until the 24V cut (`0` when `IDLE`, `HOLDING_OFF`, or `EXECUTED`).
     pub remaining_ms: u32,
 }
 
@@ -220,6 +295,13 @@ pub enum Response {
     Tel(Telemetry),
     /// Shutdown countdown acknowledged with delay in seconds (`$ACK,PWR_OFF,<delay_s>`).
     AckPwrOff(u32),
+    /// Hard power-cycle acknowledged (`$ACK,PWR_CYCLE,<delay_s>,<off_s>`).
+    AckPwrCycle {
+        /// Countdown delay before cutting VOUT in seconds.
+        delay_s: u32,
+        /// Hold-off duration before restoring VOUT in seconds.
+        off_s: u32,
+    },
     /// Shutdown abort acknowledged (`$ACK,PWR_ABORT`).
     AckPwrAbort,
     /// Shutdown status reading (`$PWR_STATUS,<state>,<remaining_ms>`).
@@ -237,6 +319,9 @@ impl Display for Response {
                 t.uptime_ms, t.vbus_mv, t.load_ma, t.pwr_mw, t.temp_c
             ),
             Self::AckPwrOff(d) => write!(f, "ACK,PWR_OFF,{d}"),
+            Self::AckPwrCycle { delay_s, off_s } => {
+                write!(f, "ACK,PWR_CYCLE,{delay_s},{off_s}")
+            }
             Self::AckPwrAbort => f.write_str("ACK,PWR_ABORT"),
             Self::PowerStatus(s) => write!(f, "{s}"),
             Self::Err(e) => write!(f, "ERR,{e}"),
@@ -315,6 +400,15 @@ fn parse_payload(payload: &str) -> Option<Response> {
     }
     if let Some(delay) = payload.strip_prefix("ACK,PWR_OFF,") {
         return Some(Response::AckPwrOff(delay.parse().ok()?));
+    }
+    if let Some(rest) = payload.strip_prefix("ACK,PWR_CYCLE,") {
+        let mut it = rest.split(',');
+        let delay_s = it.next()?.parse().ok()?;
+        let off_s = it.next()?.parse().ok()?;
+        return it
+            .next()
+            .is_none()
+            .then_some(Response::AckPwrCycle { delay_s, off_s });
     }
     if let Some(code) = payload.strip_prefix("ERR,") {
         return Some(Response::Err(RemoteError::parse(code)));

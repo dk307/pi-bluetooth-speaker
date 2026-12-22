@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use crate::error::RotoPdError;
 use crate::protocol::{
-    MAX_LINE_LEN, PowerOffDelay, PowerState, PowerStatus, RemoteError, Response, Telemetry,
-    format_frame, parse_frame,
+    MAX_LINE_LEN, PowerCycleOff, PowerOffDelay, PowerState, PowerStatus, RemoteError, Response,
+    Telemetry, format_frame, parse_frame,
 };
 use crate::{DEFAULT_BAUD_RATE, DEFAULT_TIMEOUT, MAX_RETRIES};
 
@@ -374,6 +374,47 @@ impl<T: SerialTransport> RotoPdClient<T> {
             Ok(Response::AckPwrOff(d)) => {
                 let _ = self.power_abort();
                 Err(RotoPdError::unexpected_response(Response::AckPwrOff(d)))
+            }
+            Ok(Response::Err(code)) => Err(RotoPdError::remote(code)),
+            Ok(other) => {
+                let err = RotoPdError::unexpected_response(other);
+                self.reconcile_power_off(delay_s, sent_at, err)
+            }
+            Err(err) => self.reconcile_power_off(delay_s, sent_at, err),
+        }
+    }
+
+    /// Arms the ESP32-S3 hard power-cycle (`PWR_CYCLE,<delay_s>,<off_s>,CONFIRM`).
+    ///
+    /// Like [`Self::power_off`], `PWR_CYCLE` is non-idempotent and is sent once.
+    /// Contradictory `ACK,PWR_CYCLE,<delay_s>,<off_s>` replies are rejected immediately
+    /// after a best-effort `PWR_ABORT`. Ambiguous timeouts, unexpected non-ACK frames, or
+    /// post-transmission transport errors are reconciled via `PWR_STATUS`; if
+    /// reconciliation fails, a best-effort `PWR_ABORT` is issued before returning the error.
+    ///
+    /// Wait for `Ok(())` before calling `shutdown -h now`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RotoPdError`] on I/O, timeout (when not armed), remote error (`BAD_ARG`/`BUSY`),
+    /// or mismatched ack.
+    pub fn power_cycle(
+        &mut self,
+        delay: PowerOffDelay,
+        off: PowerCycleOff,
+    ) -> Result<(), RotoPdError> {
+        let delay_s = delay.as_u32();
+        let off_s = off.as_u32();
+        let cmd = format!("PWR_CYCLE,{delay_s},{off_s},CONFIRM");
+        let sent_at = Instant::now();
+        match self.request_attempts(&cmd, 1) {
+            Ok(Response::AckPwrCycle {
+                delay_s: d,
+                off_s: o,
+            }) if d == delay_s && o == off_s => Ok(()),
+            Ok(resp @ Response::AckPwrCycle { .. }) => {
+                let _ = self.power_abort();
+                Err(RotoPdError::unexpected_response(resp))
             }
             Ok(Response::Err(code)) => Err(RotoPdError::remote(code)),
             Ok(other) => {
