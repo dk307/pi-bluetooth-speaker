@@ -27,6 +27,10 @@ name = "light-read"
 path = "src/bin/light-read.rs"
 
 [[bin]]
+name = "roto-pd"
+path = "src/bin/roto-pd.rs"
+
+[[bin]]
 name = "temp-read"
 path = "src/bin/temp-read.rs"
 
@@ -35,6 +39,7 @@ speaker-common = { workspace = true }
 speaker-hardware = { workspace = true }
 speaker-bluetooth = { workspace = true }
 speaker-dsp = { workspace = true }
+speaker-roto-pd = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

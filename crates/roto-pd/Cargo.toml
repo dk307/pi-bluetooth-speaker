@@ -1,0 +1,15 @@
+[package]
+name = "speaker-roto-pd"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "UART protocol, commands, and client for the ESP32-S3 Roto-PD power & telemetry controller"
+
+[dependencies]
+speaker-common = { workspace = true }
+serialport = { workspace = true }
+serde = { workspace = true }
+
+[lints]
+workspace = true
