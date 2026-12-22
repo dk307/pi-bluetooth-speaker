@@ -269,10 +269,10 @@ impl<T: SerialTransport> RotoPdClient<T> {
         }
     }
 
-    /// Overrides the maximum retry count (clamped to at least `1`).
+    /// Overrides the maximum retry count (clamped to `1..=MAX_RETRIES`).
     #[must_use]
     pub fn with_max_retries(mut self, max_retries: usize) -> Self {
-        self.max_retries = max_retries.max(1);
+        self.max_retries = max_retries.clamp(1, MAX_RETRIES);
         self
     }
 

@@ -12,8 +12,8 @@ use speaker_common::diag::{
     run_poll_loop, should_print_summary,
 };
 use speaker_roto_pd::{
-    DEFAULT_BAUD_RATE, DEFAULT_UART_PORT, MIN_POLL_INTERVAL, PowerOffDelay, RotoPdClient,
-    RotoPdError, SerialTransport, Telemetry,
+    DEFAULT_BAUD_RATE, DEFAULT_TIMEOUT, DEFAULT_UART_PORT, MAX_RETRIES, MIN_POLL_INTERVAL,
+    PowerOffDelay, RotoPdClient, RotoPdError, SerialTransport, Telemetry,
 };
 
 /// Command action to execute against the Roto-PD controller.
@@ -147,7 +147,12 @@ pub fn print_header(port: &str, verbose: bool) {
     println!("UART Port : {port} ({DEFAULT_BAUD_RATE} baud, 8N1)");
     if verbose {
         println!("Protocol  : $<PAYLOAD>*<CRC8>\\n (CRC-8-CCITT poly=0x07)");
-        println!("Timeout   : 500 ms | Max retries: 3 | Min poll: 1.0 s");
+        println!(
+            "Timeout   : {} ms | Max retries: {} | Min poll: {:.1} s",
+            DEFAULT_TIMEOUT.as_millis(),
+            MAX_RETRIES,
+            MIN_POLL_INTERVAL.as_secs_f64()
+        );
     }
     println!("--------------------------------------------------");
 }
