@@ -9,9 +9,10 @@ use speaker_roto_pd::{
 };
 
 #[test]
-fn get_telemetry_discards_noise_and_oversized_lines() {
+fn get_telemetry_discards_noise_non_ascii_and_oversized_lines() {
     let mut mock = MockTransport::new();
     mock.push_line("ESP-ROM:esp32s3-20210327\r\n");
+    mock.push_line(b"$TEL,\xFF\xFE,1*00\n");
     mock.push_line(format!("{}\n", "X".repeat(MAX_LINE_LEN + 20)));
     mock.push_line("corrupt$TEL,1,2*FF\n");
     mock.push_line(format_frame("TEL,330467,24160,70,1740,28"));
@@ -124,6 +125,32 @@ fn power_off_happy_path_remote_busy_mismatched_ack_and_reconcile() {
         .power_off(delay)
         .expect_err("idle reconcile should fail");
     assert!(err.is_timeout());
+
+    // Lost ACK with late ACK,PWR_OFF drained before PWR_STATUS,ARMED succeeds.
+    let mut mock = MockTransport::new();
+    mock.push_timeout();
+    mock.push_line(format_frame("ACK,PWR_OFF,30"));
+    mock.push_line(format_frame("PWR_STATUS,ARMED,29000"));
+    let mut client = RotoPdClient::with_transport(mock);
+    client
+        .power_off(delay)
+        .expect("late ACK drained during reconcile should succeed");
+
+    // Inconsistent ARMED remaining_ms (0 or > delay_s * 1000) fails with timeout.
+    for bad_status in ["PWR_STATUS,ARMED,0", "PWR_STATUS,ARMED,60000"] {
+        let mut mock = MockTransport::new();
+        mock.push_timeout();
+        mock.push_line(format_frame(bad_status));
+        let mut client = RotoPdClient::with_transport(mock);
+        assert!(client.power_off(delay).unwrap_err().is_timeout());
+    }
+
+    // Fatal I/O error during reconcile propagates is_io() instead of masking as timeout.
+    let mut mock = MockTransport::new();
+    mock.push_timeout();
+    mock.push_error(io::Error::new(io::ErrorKind::BrokenPipe, "UART unplugged"));
+    let mut client = RotoPdClient::with_transport(mock);
+    assert!(client.power_off(delay).unwrap_err().is_io());
 
     // Remote BUSY.
     let mut mock = MockTransport::new();

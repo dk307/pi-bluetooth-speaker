@@ -8,9 +8,9 @@
 //! - CRC: CRC-8-CCITT / `SMBus` (`poly=0x07`, `init=0x00`, unreflected, `xorout=0x00`).
 //! - Request–response only: `TEL_REQ`, `PWR_OFF,<delay_s>,CONFIRM`, `PWR_ABORT`.
 
-pub mod client;
-pub mod error;
-pub mod protocol;
+pub(crate) mod client;
+pub(crate) mod error;
+pub(crate) mod protocol;
 
 #[doc(inline)]
 pub use client::{MockTransport, RotoPdClient, SerialPortTransport, SerialTransport};

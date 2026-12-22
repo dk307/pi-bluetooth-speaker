@@ -46,9 +46,8 @@ This plan defines the Raspberry Pi 4 Rust implementation matching the ESP32-S3 R
 
 - **Dependencies:**
   - `serialport = { version = "=4.10.1", default-features = false }` — disables the default `libudev` feature so cross-compilation for `aarch64-unknown-linux-gnu` uses pure termios `ioctl`s without requiring `libudev-dev:arm64`.
-  - `speaker-common = { workspace = true }` — shared `impl_canonical_error_display!` and `runtime::run_blocking` helpers.
-  - `serde = { workspace = true }` — `Serialize` (and `Deserialize` where useful) on `Telemetry` and response/error DTOs for NDJSON and future UI state.
-  - `tokio = { workspace = true }` — optional/lightweight async convenience wrappers via `run_blocking` for UI consumers.
+  - `speaker-common = { workspace = true }` — shared `impl_canonical_error_display!` macro.
+  - `serde = { workspace = true }` — `Serialize` (and `Deserialize` where invariant-safe) on `Telemetry` and response/error DTOs for NDJSON and future UI state.
 - **Module Layout (`crates/roto-pd/src/`):**
   - `lib.rs`: Constants (`DEFAULT_UART_PORT = "/dev/ttyAMA4"`, `DEFAULT_BAUD_RATE = 19_200`, `DEFAULT_TIMEOUT = Duration::from_millis(500)`, `MAX_RETRIES = 3`, `MIN_POLL_INTERVAL = Duration::from_secs(1)`), module declarations, and doc-inlined public re-exports.
   - `protocol.rs`:
@@ -59,18 +58,18 @@ This plan defines the Raspberry Pi 4 Rust implementation matching the ESP32-S3 R
     - `Response` enum (`Tel(Telemetry)`, `AckPwrOff(u32)`, `AckPwrAbort`, `Err(RemoteError)`).
     - `crc8_ccitt(&[u8]) -> u8`, `format_frame(&str) -> String`, `parse_frame(&str) -> Option<Response>`.
   - `error.rs`:
-    - Canonical `RotoPdError` + `RotoPdErrorKind` struct with `Backtrace` and `speaker_common::impl_canonical_error_display!(RotoPdError)` so `summary()` emits single-line errors for NDJSON/tracing while `Display` includes backtraces for `stderr`.
-    - Variants: `Io`, `Serial`, `InvalidArg`, `Remote(RemoteError)`, `UnexpectedResponse(Response)`, `Timeout`, `Cancelled`.
-    - Predicate helpers: `is_timeout(&self) -> bool`, `is_cancelled(&self) -> bool`, `is_remote_busy(&self) -> bool`.
+    - Canonical `RotoPdError` struct (private `pub(crate) enum RotoPdErrorKind`) with `Backtrace` and `speaker_common::impl_canonical_error_display!(RotoPdError)` so `summary()` emits single-line errors for NDJSON/tracing while `Display` includes backtraces for `stderr`.
+    - Variants: `Io`, `Serial`, `InvalidArg`, `Remote(RemoteError)`, `UnexpectedResponse(Response)`, `Timeout`.
+    - Predicate helpers: `is_io`, `is_serial`, `is_invalid_arg`, `is_remote`, `is_remote_busy`, `is_unexpected_response`, `is_timeout`.
   - `client.rs`:
-    - `SerialTransport` trait (`BufRead + Write + Send`) implemented for a `SerialPortTransport` wrapper (`BufReader<Box<dyn serialport::SerialPort>>` + cloned writer) and for `MockTransport` (exposed for tests and `test-util`).
+    - `SerialTransport` trait (`BufRead + Write + Send`) implemented for a `SerialPortTransport` wrapper (`BufReader<Box<dyn serialport::SerialPort>>` + cloned writer) and for `MockTransport` (scriptable queue of responses, timeouts, `BAD_CRC` retries, and boot-noise lines).
     - `RotoPdClient<T: SerialTransport = SerialPortTransport>`:
       - `RotoPdClient::open(port_path: &str) -> Result<Self, RotoPdError>` (configures `19_200`, `8N1`, no flow control, `500 ms` timeout).
       - `RotoPdClient::with_transport(transport: T) -> Self` (deterministic unit/integration testing without hardware).
       - `get_telemetry(&mut self) -> Result<Telemetry, RotoPdError>`
-      - `power_off(&mut self, delay: PowerOffDelay) -> Result<(), RotoPdError>`
+      - `power_off(&mut self, delay: PowerOffDelay) -> Result<(), RotoPdError>` (sends once; reconciles timeouts via `PWR_STATUS`)
       - `power_abort(&mut self) -> Result<(), RotoPdError>`
-    - `RotoPdClientMock` (or `MockTransport` scriptable queue of responses, timeouts, `BAD_CRC` retries, and boot-noise lines) so both CLI `run_app` tests and future `screen-manager` tests run hermetically on any host.
+      - `power_status(&mut self) -> Result<PowerStatus, RotoPdError>`
 
 ### 3.2 Engineering Standards Compliance (`AGENTS.md`)
 

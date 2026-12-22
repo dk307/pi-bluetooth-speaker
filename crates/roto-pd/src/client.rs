@@ -180,38 +180,41 @@ impl Write for MockTransport {
     }
 }
 
-/// Reads a single line up to `max_len` bytes, returning `Ok(None)` if the line
-/// exceeded `max_len` (discarding remaining bytes up to the next `\n` or EOF).
+/// Reads a single ASCII line up to `max_len` bytes into `out`.
+///
+/// Returns `Ok(None)` if the line exceeded `max_len` (draining remaining bytes
+/// up to the next `\n` or EOF) or contained non-ASCII bytes, preventing lossy
+/// UTF-8 normalization before CRC verification.
 fn read_bounded_line<R: BufRead>(
     reader: &mut R,
-    out: &mut String,
+    out: &mut Vec<u8>,
     max_len: usize,
 ) -> io::Result<Option<usize>> {
     out.clear();
     let mut total = 0usize;
-    let mut overflow = false;
+    let mut invalid = false;
 
     loop {
         let buf = reader.fill_buf()?;
         if buf.is_empty() {
-            return Ok(if overflow { None } else { Some(total) });
+            return Ok(if invalid { None } else { Some(total) });
         }
         let nl_pos = buf.iter().position(|&b| b == b'\n');
         let take = nl_pos.map_or(buf.len(), |i| i + 1);
         total += take;
 
-        if !overflow {
-            if total <= max_len {
-                out.push_str(&String::from_utf8_lossy(&buf[..take]));
+        if !invalid {
+            if total <= max_len && buf[..take].is_ascii() {
+                out.extend_from_slice(&buf[..take]);
             } else {
-                overflow = true;
+                invalid = true;
                 out.clear();
             }
         }
         reader.consume(take);
 
         if nl_pos.is_some() {
-            return Ok(if overflow { None } else { Some(total) });
+            return Ok(if invalid { None } else { Some(total) });
         }
     }
 }
@@ -285,7 +288,7 @@ impl<T: SerialTransport> RotoPdClient<T> {
         attempts: usize,
     ) -> Result<Response, RotoPdError> {
         let frame = format_frame(payload);
-        let mut line = String::with_capacity(MAX_LINE_LEN);
+        let mut raw_line = Vec::with_capacity(MAX_LINE_LEN);
 
         for _ in 0..attempts {
             self.transport.write_all(frame.as_bytes())?;
@@ -296,10 +299,12 @@ impl<T: SerialTransport> RotoPdClient<T> {
                 if Instant::now() >= deadline {
                     break; // per-attempt deadline exceeded: retry
                 }
-                match read_bounded_line(&mut self.transport, &mut line, MAX_LINE_LEN) {
+                match read_bounded_line(&mut self.transport, &mut raw_line, MAX_LINE_LEN) {
                     Ok(Some(0)) => break, // EOF: retry
                     Ok(Some(_)) => {
-                        if let Some(resp) = parse_frame(&line) {
+                        if let Ok(line) = std::str::from_utf8(&raw_line)
+                            && let Some(resp) = parse_frame(line)
+                        {
                             if matches!(resp, Response::Err(RemoteError::BadCrc)) {
                                 break; // retry
                             }
@@ -308,7 +313,7 @@ impl<T: SerialTransport> RotoPdClient<T> {
                         // Discard boot noise / malformed lines and keep waiting.
                     }
                     Ok(None) => {
-                        // Oversized line drained up to newline; keep waiting until deadline.
+                        // Oversized or non-ASCII line discarded; keep waiting until deadline.
                     }
                     Err(err) if err.kind() == io::ErrorKind::TimedOut => break, // retry
                     Err(err) => return Err(RotoPdError::from(err)),
@@ -351,10 +356,22 @@ impl<T: SerialTransport> RotoPdClient<T> {
             Ok(Response::Err(code)) => Err(RotoPdError::remote(code)),
             Ok(other) => Err(RotoPdError::unexpected_response(other)),
             Err(err) if err.is_timeout() => {
-                if let Ok(status) = self.power_status()
-                    && status.state == PowerState::Armed
-                {
-                    return Ok(());
+                let max_remaining_ms = delay_s.saturating_mul(1_000);
+                for _ in 0..MAX_RETRIES {
+                    match self.power_status() {
+                        Ok(status)
+                            if status.state == PowerState::Armed
+                                && status.remaining_ms > 0
+                                && status.remaining_ms <= max_remaining_ms =>
+                        {
+                            return Ok(());
+                        }
+                        Ok(_) => return Err(err),
+                        // Drain stale frames (e.g. a late ACK,PWR_OFF) and retry PWR_STATUS.
+                        Err(retry_err) if retry_err.is_unexpected_response() => {}
+                        Err(retry_err) if retry_err.is_timeout() => return Err(err),
+                        Err(fatal) => return Err(fatal),
+                    }
                 }
                 Err(err)
             }
