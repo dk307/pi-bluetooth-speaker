@@ -391,6 +391,7 @@ impl<T: SerialTransport> RotoPdClient<T> {
         original_err: RotoPdError,
     ) -> Result<(), RotoPdError> {
         let max_remaining_ms = delay_s.saturating_mul(1_000);
+        let mut final_err = original_err;
         for _ in 0..self.max_retries {
             match self.power_status() {
                 Ok(status) => {
@@ -405,21 +406,20 @@ impl<T: SerialTransport> RotoPdClient<T> {
                     {
                         return Ok(());
                     }
-                    // The countdown may still be armed; PWR_ABORT is idempotent.
-                    let _ = self.power_abort();
-                    return Err(original_err);
+                    break;
                 }
                 // Drain stale frames (e.g. a late ACK,PWR_OFF) and retry PWR_STATUS.
                 Err(retry_err) if retry_err.is_unexpected_response() => {}
-                Err(retry_err) if retry_err.is_timeout() => {
-                    let _ = self.power_abort();
-                    return Err(original_err);
+                Err(retry_err) if retry_err.is_timeout() => break,
+                Err(fatal) => {
+                    final_err = fatal;
+                    break;
                 }
-                Err(fatal) => return Err(fatal),
             }
         }
+        // The countdown may still be armed; PWR_ABORT is idempotent.
         let _ = self.power_abort();
-        Err(original_err)
+        Err(final_err)
     }
 
     /// Aborts any armed shutdown countdown (`PWR_ABORT`, idempotent).

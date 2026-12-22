@@ -77,6 +77,13 @@ fn parse_rejects_malformed_frames() {
     let oversized_payload = "A".repeat(MAX_LINE_LEN);
     let oversized = format_frame(&oversized_payload);
     assert_eq!(parse_frame(&oversized), None);
+    // Oversized noise prefix before an otherwise valid frame must also be rejected.
+    let noisy_oversized = format!(
+        "{}{}",
+        "N".repeat(MAX_LINE_LEN),
+        format_frame("ACK,PWR_ABORT")
+    );
+    assert_eq!(parse_frame(&noisy_oversized), None);
     // Truncated TEL payload.
     let short_tel = format_frame("TEL,1,2,3,4");
     assert_eq!(parse_frame(&short_tel), None);

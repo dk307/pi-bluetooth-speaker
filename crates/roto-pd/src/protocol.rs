@@ -281,10 +281,13 @@ pub fn parse_frame(line: &str) -> Option<Response> {
 }
 
 fn extract_verified_payload(line: &str) -> Option<&str> {
+    if line.len() > MAX_LINE_LEN {
+        return None;
+    }
     let line = line.trim_end_matches(['\r', '\n']);
     let start = line.rfind('$')?;
     let body = &line[start + 1..];
-    if body.len() + 2 > MAX_LINE_LEN || body.len() < 3 {
+    if body.len() < 3 {
         return None;
     }
 
