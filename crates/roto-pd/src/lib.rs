@@ -6,7 +6,7 @@
 //!   the MA12070P amp `/ENABLE` & `/MUTE` on GPIO 14/15, and avoid mini-UART `/dev/ttyS0`).
 //! - Framing: `$<PAYLOAD>*<CRC8>\n` (ASCII, max 128 bytes; tolerates `\r\n`).
 //! - CRC: CRC-8-CCITT / `SMBus` (`poly=0x07`, `init=0x00`, unreflected, `xorout=0x00`).
-//! - Request–response only: `TEL_REQ`, `PWR_OFF,<delay_s>,CONFIRM`, `PWR_ABORT`.
+//! - Request–response only: `TEL_REQ`, `PWR_OFF,<delay_s>,CONFIRM`, `PWR_ABORT`, `PWR_STATUS`.
 
 pub(crate) mod client;
 pub(crate) mod error;

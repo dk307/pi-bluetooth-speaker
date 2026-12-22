@@ -399,10 +399,12 @@ impl<T: SerialTransport> RotoPdClient<T> {
                         u32::try_from(sent_at.elapsed().as_millis()).unwrap_or(u32::MAX);
                     let min_remaining_ms = max_remaining_ms
                         .saturating_sub(elapsed_ms.saturating_add(RECONCILE_JITTER_MS));
+                    let max_plausible_remaining_ms = max_remaining_ms
+                        .saturating_sub(elapsed_ms.saturating_sub(RECONCILE_JITTER_MS));
                     if status.state == PowerState::Armed
                         && status.remaining_ms >= MIN_RECONCILE_REMAINING_MS
                         && status.remaining_ms >= min_remaining_ms
-                        && status.remaining_ms <= max_remaining_ms
+                        && status.remaining_ms <= max_plausible_remaining_ms
                     {
                         return Ok(());
                     }

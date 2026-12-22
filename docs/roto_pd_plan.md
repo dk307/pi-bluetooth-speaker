@@ -55,7 +55,7 @@ This plan defines the Raspberry Pi 4 Rust implementation matching the ESP32-S3 R
     - `PowerOffDelay` validated newtype (`10..=300` s) with `const MIN_SECONDS: u32 = 10`, `const MAX_SECONDS: u32 = 300`, `new(u32) -> Result<Self, RotoPdError>`, `parse_str(&str) -> Result<Self, String>` (soft user-facing parser for CLI, no backtrace), and `as_u32(self) -> u32`.
     - `Telemetry` struct (`uptime_ms: u32`, `vbus_mv: i32`, `load_ma: i32`, `pwr_mw: i32`, `temp_c: i16`) with `#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]`.
     - `RemoteError` enum (`BadCrc`, `BadCmd`, `BadArg`, `Busy`, `Other(Box<str>)`) with `parse(&str)` and `Display`.
-    - `Response` enum (`Tel(Telemetry)`, `AckPwrOff(u32)`, `AckPwrAbort`, `Err(RemoteError)`).
+    - `Response` enum (`Tel(Telemetry)`, `AckPwrOff(u32)`, `AckPwrAbort`, `PowerStatus(PowerStatus)`, `Err(RemoteError)`).
     - `crc8_ccitt(&[u8]) -> u8`, `format_frame(&str) -> String`, `parse_frame(&str) -> Option<Response>`.
   - `error.rs`:
     - Canonical `RotoPdError` struct (private `pub(crate) enum RotoPdErrorKind`) with `Backtrace` and `speaker_common::impl_canonical_error_display!(RotoPdError)` so `summary()` emits single-line errors for NDJSON/tracing while `Display` includes backtraces for `stderr`.
