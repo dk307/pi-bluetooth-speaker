@@ -204,7 +204,7 @@ fn power_cycle_happy_path_remote_busy_mismatched_ack_and_reconcile() {
         "$PWR_CYCLE,30,5,CONFIRM*27\n"
     );
 
-    // Lost ACK is reconciled via PWR_STATUS.
+    // Lost ACK is reconciled via PWR_STATUS (ARMED).
     let mut mock = MockTransport::new();
     mock.push_timeout();
     mock.push_line(format_frame("PWR_STATUS,ARMED,29500"));
@@ -216,6 +216,22 @@ fn power_cycle_happy_path_remote_busy_mismatched_ack_and_reconcile() {
         client.transport().written_utf8(),
         "$PWR_CYCLE,30,5,CONFIRM*27\n$PWR_STATUS*96\n"
     );
+
+    // Lost ACK is reconciled via PWR_STATUS (HOLDING_OFF,0).
+    let mut mock = MockTransport::new();
+    mock.push_timeout();
+    mock.push_line("$PWR_STATUS,HOLDING_OFF,0*8B\n");
+    let mut client = RotoPdClient::with_transport(mock);
+    client
+        .power_cycle(delay, off)
+        .expect("reconciled holding_off status succeeds");
+
+    // Lost ACK on power_off does NOT accept HOLDING_OFF.
+    let mut mock = MockTransport::new();
+    mock.push_timeout();
+    mock.push_line("$PWR_STATUS,HOLDING_OFF,0*8B\n");
+    let mut client = RotoPdClient::with_transport(mock);
+    assert!(client.power_off(delay).unwrap_err().is_timeout());
 
     // Unexpected non-ACK frame reconciles via PWR_STATUS.
     let mut mock = MockTransport::new();

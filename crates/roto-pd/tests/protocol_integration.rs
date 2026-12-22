@@ -114,6 +114,11 @@ fn parse_rejects_malformed_frames() {
         "ACK,PWR_CYCLE,30",
         "ACK,PWR_CYCLE,30,abc",
         "ACK,PWR_CYCLE,abc,5",
+        "ACK,PWR_CYCLE,0,0",
+        "ACK,PWR_CYCLE,9,5",
+        "ACK,PWR_CYCLE,301,5",
+        "ACK,PWR_CYCLE,30,0",
+        "ACK,PWR_CYCLE,30,301",
         "ACK,PWR_CYCLE,30,5,extra",
     ] {
         assert_eq!(parse_frame(&format_frame(bad)), None, "reject {bad}");

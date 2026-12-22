@@ -9,24 +9,6 @@ use crate::error::RotoPdError;
 /// Maximum ASCII frame length in bytes (including `$`, `*`, 2 hex CRC digits, and `\n`).
 pub const MAX_LINE_LEN: usize = 128;
 
-/// Minimum allowed shutdown countdown delay in seconds.
-pub const MIN_POWER_OFF_DELAY_S: u32 = 10;
-
-/// Maximum allowed shutdown countdown delay in seconds.
-pub const MAX_POWER_OFF_DELAY_S: u32 = 300;
-
-/// Minimum allowed hold-off duration for `PWR_CYCLE` in seconds.
-pub const MIN_POWER_CYCLE_OFF_S: u32 = 1;
-
-/// Maximum allowed hold-off duration for `PWR_CYCLE` in seconds.
-pub const MAX_POWER_CYCLE_OFF_S: u32 = 300;
-
-const _: () = {
-    assert!(MIN_POWER_OFF_DELAY_S < MAX_POWER_OFF_DELAY_S);
-    assert!(MIN_POWER_CYCLE_OFF_S < MAX_POWER_CYCLE_OFF_S);
-    assert!(MAX_LINE_LEN >= 32);
-};
-
 fn parse_bounded_u32(s: &str, label: &str, min: u32, max: u32) -> Result<u32, String> {
     let trimmed = s.trim();
     if trimmed.starts_with(['+', '-']) {
@@ -46,125 +28,121 @@ fn parse_bounded_u32(s: &str, label: &str, min: u32, max: u32) -> Result<u32, St
     }
 }
 
-/// Validated shutdown countdown delay for `PWR_OFF` / `PWR_CYCLE` (`10..=300` s).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-pub struct PowerOffDelay(u32);
+macro_rules! define_bounded_seconds {
+    (
+        $(#[$doc:meta])*
+        $name:ident,
+        min = $min:literal,
+        max = $max:literal,
+        field = $field:literal,
+        label = $label:literal
+    ) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+        pub struct $name(u32);
 
-impl PowerOffDelay {
-    /// Minimum allowed delay (`10` s).
-    pub const MIN_SECONDS: u32 = MIN_POWER_OFF_DELAY_S;
+        impl $name {
+            /// Minimum allowed duration in seconds.
+            pub const MIN_SECONDS: u32 = $min;
 
-    /// Maximum allowed delay (`300` s).
-    pub const MAX_SECONDS: u32 = MAX_POWER_OFF_DELAY_S;
+            /// Maximum allowed duration in seconds.
+            pub const MAX_SECONDS: u32 = $max;
 
-    /// Validates that `seconds` is within `10..=300`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RotoPdError`] (`InvalidArg`) if `seconds` is outside `10..=300`.
-    pub fn new(seconds: u32) -> Result<Self, RotoPdError> {
-        if (Self::MIN_SECONDS..=Self::MAX_SECONDS).contains(&seconds) {
-            Ok(Self(seconds))
-        } else {
-            Err(RotoPdError::invalid_arg(
-                "delay_s must be in 10..=300 seconds",
-            ))
+            /// Returns `true` if `seconds` is within `MIN_SECONDS..=MAX_SECONDS`.
+            #[must_use]
+            pub const fn is_valid(seconds: u32) -> bool {
+                seconds >= Self::MIN_SECONDS && seconds <= Self::MAX_SECONDS
+            }
+
+            /// Validates that `seconds` is within `MIN_SECONDS..=MAX_SECONDS`.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`RotoPdError`] (`InvalidArg`) if `seconds` is out of range.
+            pub fn new(seconds: u32) -> Result<Self, RotoPdError> {
+                if Self::is_valid(seconds) {
+                    Ok(Self(seconds))
+                } else {
+                    Err(RotoPdError::invalid_arg(concat!(
+                        $field,
+                        " must be in ",
+                        stringify!($min),
+                        "..=",
+                        stringify!($max),
+                        " seconds"
+                    )))
+                }
+            }
+
+            /// Parses a user-supplied decimal string into a validated duration.
+            ///
+            /// Returns a soft user-facing error string without capturing a backtrace.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error message if `s` is not a valid integer in range.
+            pub fn parse_str(s: &str) -> Result<Self, String> {
+                parse_bounded_u32(s, $label, Self::MIN_SECONDS, Self::MAX_SECONDS).map(Self)
+            }
+
+            /// Returns the duration in seconds.
+            #[must_use]
+            pub const fn as_u32(self) -> u32 {
+                self.0
+            }
         }
-    }
 
-    /// Parses a user-supplied decimal string into a validated [`PowerOffDelay`].
-    ///
-    /// Returns a soft user-facing error string without capturing a backtrace.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error message if `s` is not a valid integer in `10..=300`.
-    pub fn parse_str(s: &str) -> Result<Self, String> {
-        parse_bounded_u32(s, "power-off delay", Self::MIN_SECONDS, Self::MAX_SECONDS).map(Self)
-    }
+        impl TryFrom<u32> for $name {
+            type Error = RotoPdError;
 
-    /// Returns the delay in seconds.
-    #[must_use]
-    pub const fn as_u32(self) -> u32 {
-        self.0
-    }
-}
-
-impl TryFrom<u32> for PowerOffDelay {
-    type Error = RotoPdError;
-
-    fn try_from(value: u32) -> Result<Self, Self::Error> {
-        Self::new(value)
-    }
-}
-
-impl Display for PowerOffDelay {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}s", self.0)
-    }
-}
-
-/// Validated hold-off duration for `PWR_CYCLE,<delay_s>,<off_s>,CONFIRM` (`1..=300` s).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-pub struct PowerCycleOff(u32);
-
-impl PowerCycleOff {
-    /// Minimum allowed hold-off duration (`1` s).
-    pub const MIN_SECONDS: u32 = MIN_POWER_CYCLE_OFF_S;
-
-    /// Maximum allowed hold-off duration (`300` s).
-    pub const MAX_SECONDS: u32 = MAX_POWER_CYCLE_OFF_S;
-
-    /// Validates that `seconds` is within `1..=300`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RotoPdError`] (`InvalidArg`) if `seconds` is outside `1..=300`.
-    pub fn new(seconds: u32) -> Result<Self, RotoPdError> {
-        if (Self::MIN_SECONDS..=Self::MAX_SECONDS).contains(&seconds) {
-            Ok(Self(seconds))
-        } else {
-            Err(RotoPdError::invalid_arg("off_s must be in 1..=300 seconds"))
+            fn try_from(value: u32) -> Result<Self, Self::Error> {
+                Self::new(value)
+            }
         }
-    }
 
-    /// Parses a user-supplied decimal string into a validated [`PowerCycleOff`].
-    ///
-    /// Returns a soft user-facing error string without capturing a backtrace.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error message if `s` is not a valid integer in `1..=300`.
-    pub fn parse_str(s: &str) -> Result<Self, String> {
-        parse_bounded_u32(
-            s,
-            "power-cycle off duration",
-            Self::MIN_SECONDS,
-            Self::MAX_SECONDS,
-        )
-        .map(Self)
-    }
-
-    /// Returns the hold-off duration in seconds.
-    #[must_use]
-    pub const fn as_u32(self) -> u32 {
-        self.0
-    }
+        impl Display for $name {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                write!(f, "{}s", self.0)
+            }
+        }
+    };
 }
 
-impl TryFrom<u32> for PowerCycleOff {
-    type Error = RotoPdError;
+define_bounded_seconds!(
+    /// Validated shutdown countdown delay for `PWR_OFF` / `PWR_CYCLE` (`10..=300` s).
+    PowerOffDelay,
+    min = 10,
+    max = 300,
+    field = "delay_s",
+    label = "power-off delay"
+);
 
-    fn try_from(value: u32) -> Result<Self, Self::Error> {
-        Self::new(value)
-    }
-}
+define_bounded_seconds!(
+    /// Validated hold-off duration for `PWR_CYCLE,<delay_s>,<off_s>,CONFIRM` (`1..=300` s).
+    PowerCycleOff,
+    min = 1,
+    max = 300,
+    field = "off_s",
+    label = "power-cycle off duration"
+);
 
-impl Display for PowerCycleOff {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}s", self.0)
-    }
-}
+/// Minimum allowed shutdown countdown delay in seconds.
+pub const MIN_POWER_OFF_DELAY_S: u32 = PowerOffDelay::MIN_SECONDS;
+
+/// Maximum allowed shutdown countdown delay in seconds.
+pub const MAX_POWER_OFF_DELAY_S: u32 = PowerOffDelay::MAX_SECONDS;
+
+/// Minimum allowed hold-off duration for `PWR_CYCLE` in seconds.
+pub const MIN_POWER_CYCLE_OFF_S: u32 = PowerCycleOff::MIN_SECONDS;
+
+/// Maximum allowed hold-off duration for `PWR_CYCLE` in seconds.
+pub const MAX_POWER_CYCLE_OFF_S: u32 = PowerCycleOff::MAX_SECONDS;
+
+const _: () = {
+    assert!(MIN_POWER_OFF_DELAY_S < MAX_POWER_OFF_DELAY_S);
+    assert!(MIN_POWER_CYCLE_OFF_S < MAX_POWER_CYCLE_OFF_S);
+    assert!(MAX_LINE_LEN >= 32);
+};
 
 /// Telemetry sample returned by `$TEL,<ms>,<vbus_mV>,<load_mA>,<pwr_mW>,<temp_C>*<CRC>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -403,8 +381,11 @@ fn parse_payload(payload: &str) -> Option<Response> {
     }
     if let Some(rest) = payload.strip_prefix("ACK,PWR_CYCLE,") {
         let mut it = rest.split(',');
-        let delay_s = it.next()?.parse().ok()?;
-        let off_s = it.next()?.parse().ok()?;
+        let delay_s = it.next()?.parse::<u32>().ok()?;
+        let off_s = it.next()?.parse::<u32>().ok()?;
+        if !PowerOffDelay::is_valid(delay_s) || !PowerCycleOff::is_valid(off_s) {
+            return None;
+        }
         return it
             .next()
             .is_none()

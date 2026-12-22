@@ -299,6 +299,31 @@ fn emit_action_result(
     }
 }
 
+fn armed_result(
+    action: &str,
+    delay_s: u32,
+    off_s: Option<u32>,
+    label: &str,
+) -> (serde_json::Value, String) {
+    let mut json = serde_json::json!({
+        "action": action,
+        "delay_s": delay_s,
+        "ok": true,
+    });
+    let detail = if let Some(off) = off_s {
+        if let Some(obj) = json.as_object_mut() {
+            obj.insert("off_s".to_string(), serde_json::json!(off));
+        }
+        format!("{label} armed for {delay_s}s (hold off {off}s)")
+    } else {
+        format!("{label} armed for {delay_s}s")
+    };
+    (
+        json,
+        format!("{detail} — safe to run: sudo shutdown -h now"),
+    )
+}
+
 fn run_power_off<T: SerialTransport>(
     client: &mut RotoPdClient<T>,
     port: &str,
@@ -306,16 +331,9 @@ fn run_power_off<T: SerialTransport>(
     format: OutputFormat,
 ) -> ExitCode {
     let delay_s = delay.as_u32();
-    let res = client.power_off(delay).map(|()| {
-        (
-            serde_json::json!({
-                "action": "power_off",
-                "delay_s": delay_s,
-                "ok": true,
-            }),
-            format!("PWR_OFF armed for {delay_s}s — safe to run: sudo shutdown -h now"),
-        )
-    });
+    let res = client
+        .power_off(delay)
+        .map(|()| armed_result("power_off", delay_s, None, "PWR_OFF"));
     emit_action_result(format, port, "PWR_OFF", res)
 }
 
@@ -328,19 +346,9 @@ fn run_power_cycle<T: SerialTransport>(
 ) -> ExitCode {
     let delay_s = delay.as_u32();
     let off_s = off.as_u32();
-    let res = client.power_cycle(delay, off).map(|()| {
-        (
-            serde_json::json!({
-                "action": "power_cycle",
-                "delay_s": delay_s,
-                "off_s": off_s,
-                "ok": true,
-            }),
-            format!(
-                "PWR_CYCLE armed for {delay_s}s (hold off {off_s}s) — safe to run: sudo shutdown -h now"
-            ),
-        )
-    });
+    let res = client
+        .power_cycle(delay, off)
+        .map(|()| armed_result("power_cycle", delay_s, Some(off_s), "PWR_CYCLE"));
     emit_action_result(format, port, "PWR_CYCLE", res)
 }
 

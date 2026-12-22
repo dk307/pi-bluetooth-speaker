@@ -378,9 +378,9 @@ impl<T: SerialTransport> RotoPdClient<T> {
             Ok(Response::Err(code)) => Err(RotoPdError::remote(code)),
             Ok(other) => {
                 let err = RotoPdError::unexpected_response(other);
-                self.reconcile_power_off(delay_s, sent_at, err)
+                self.reconcile_power_cmd(delay_s, false, sent_at, err)
             }
-            Err(err) => self.reconcile_power_off(delay_s, sent_at, err),
+            Err(err) => self.reconcile_power_cmd(delay_s, false, sent_at, err),
         }
     }
 
@@ -389,7 +389,8 @@ impl<T: SerialTransport> RotoPdClient<T> {
     /// Like [`Self::power_off`], `PWR_CYCLE` is non-idempotent and is sent once.
     /// Contradictory `ACK,PWR_CYCLE,<delay_s>,<off_s>` replies are rejected immediately
     /// after a best-effort `PWR_ABORT`. Ambiguous timeouts, unexpected non-ACK frames, or
-    /// post-transmission transport errors are reconciled via `PWR_STATUS`; if
+    /// post-transmission transport errors are reconciled via `PWR_STATUS` (accepting
+    /// `ARMED` within countdown bounds or `HOLDING_OFF` with `remaining_ms == 0`); if
     /// reconciliation fails, a best-effort `PWR_ABORT` is issued before returning the error.
     ///
     /// Wait for `Ok(())` before calling `shutdown -h now`.
@@ -419,15 +420,16 @@ impl<T: SerialTransport> RotoPdClient<T> {
             Ok(Response::Err(code)) => Err(RotoPdError::remote(code)),
             Ok(other) => {
                 let err = RotoPdError::unexpected_response(other);
-                self.reconcile_power_off(delay_s, sent_at, err)
+                self.reconcile_power_cmd(delay_s, true, sent_at, err)
             }
-            Err(err) => self.reconcile_power_off(delay_s, sent_at, err),
+            Err(err) => self.reconcile_power_cmd(delay_s, true, sent_at, err),
         }
     }
 
-    fn reconcile_power_off(
+    fn reconcile_power_cmd(
         &mut self,
         delay_s: u32,
+        allow_holding_off: bool,
         sent_at: Instant,
         original_err: RotoPdError,
     ) -> Result<(), RotoPdError> {
@@ -436,6 +438,12 @@ impl<T: SerialTransport> RotoPdClient<T> {
         for _ in 0..self.max_retries {
             match self.power_status() {
                 Ok(status) => {
+                    if allow_holding_off
+                        && status.state == PowerState::HoldingOff
+                        && status.remaining_ms == 0
+                    {
+                        return Ok(());
+                    }
                     let elapsed_ms =
                         u32::try_from(sent_at.elapsed().as_millis()).unwrap_or(u32::MAX);
                     let min_remaining_ms = max_remaining_ms
