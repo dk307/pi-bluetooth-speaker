@@ -323,6 +323,28 @@ fn reconcile_rejects_contradictory_late_acks_and_drains_matching() {
             .written_utf8()
             .contains("$PWR_ABORT*0B\n")
     );
+
+    // Cross-command late ACKs must fail closed with PWR_ABORT.
+    for (is_cycle, cross_ack) in [(true, "ACK,PWR_OFF,30"), (false, "ACK,PWR_CYCLE,30,5")] {
+        let mut mock = MockTransport::new();
+        mock.push_timeout();
+        mock.push_line(format_frame(cross_ack));
+        mock.push_line(format_frame("PWR_STATUS,ARMED,29500"));
+        mock.push_line(format_frame("ACK,PWR_ABORT"));
+        let mut client = RotoPdClient::with_transport(mock);
+        let res = if is_cycle {
+            client.power_cycle(delay, off)
+        } else {
+            client.power_off(delay)
+        };
+        assert!(res.unwrap_err().is_unexpected_response());
+        assert!(
+            client
+                .transport()
+                .written_utf8()
+                .contains("$PWR_ABORT*0B\n")
+        );
+    }
 }
 
 #[test]

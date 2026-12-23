@@ -215,6 +215,8 @@ impl ReconcileTarget {
                     off_s: o,
                 },
             ) => *d != delay_s || *o != off_s,
+            (Self::PowerOff { .. }, Response::AckPwrCycle { .. })
+            | (Self::PowerCycle { .. }, Response::AckPwrOff(_)) => true,
             _ => false,
         }
     }
