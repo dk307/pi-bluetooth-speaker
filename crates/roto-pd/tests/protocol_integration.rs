@@ -109,19 +109,28 @@ fn parse_rejects_malformed_frames() {
     // Non-numeric ACK delay.
     let bad_ack = format_frame("ACK,PWR_OFF,abc");
     assert_eq!(parse_frame(&bad_ack), None);
-    // Malformed ACK,PWR_CYCLE frames.
+    // Malformed ACK,PWR_CYCLE frames (syntax/field count only; out-of-range
+    // values parse as AckPwrCycle so the client rejects them with PWR_ABORT).
     for bad in [
         "ACK,PWR_CYCLE,30",
         "ACK,PWR_CYCLE,30,abc",
         "ACK,PWR_CYCLE,abc,5",
-        "ACK,PWR_CYCLE,0,0",
-        "ACK,PWR_CYCLE,9,5",
-        "ACK,PWR_CYCLE,301,5",
-        "ACK,PWR_CYCLE,30,0",
-        "ACK,PWR_CYCLE,30,301",
         "ACK,PWR_CYCLE,30,5,extra",
     ] {
         assert_eq!(parse_frame(&format_frame(bad)), None, "reject {bad}");
+    }
+    for (raw, delay_s, off_s) in [
+        ("ACK,PWR_CYCLE,0,0", 0, 0),
+        ("ACK,PWR_CYCLE,9,5", 9, 5),
+        ("ACK,PWR_CYCLE,301,5", 301, 5),
+        ("ACK,PWR_CYCLE,30,0", 30, 0),
+        ("ACK,PWR_CYCLE,30,301", 30, 301),
+    ] {
+        assert_eq!(
+            parse_frame(&format_frame(raw)),
+            Some(Response::AckPwrCycle { delay_s, off_s }),
+            "raw parse {raw}"
+        );
     }
 }
 

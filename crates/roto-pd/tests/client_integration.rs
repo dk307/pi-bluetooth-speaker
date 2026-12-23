@@ -250,8 +250,12 @@ fn power_cycle_happy_path_remote_busy_mismatched_ack_and_reconcile() {
     assert!(err.is_remote());
     assert!(err.is_remote_busy());
 
-    // Mismatched ACK delay or off_s is rejected with best-effort PWR_ABORT.
-    for bad_ack in ["ACK,PWR_CYCLE,60,5", "ACK,PWR_CYCLE,30,10"] {
+    // Mismatched ACK delay, off_s, or out-of-range echo is rejected with best-effort PWR_ABORT.
+    for bad_ack in [
+        "ACK,PWR_CYCLE,60,5",
+        "ACK,PWR_CYCLE,30,10",
+        "ACK,PWR_CYCLE,30,301",
+    ] {
         let mut mock = MockTransport::new();
         mock.push_line(format_frame(bad_ack));
         mock.push_line(format_frame("ACK,PWR_ABORT"));
@@ -267,6 +271,58 @@ fn power_cycle_happy_path_remote_busy_mismatched_ack_and_reconcile() {
                 .contains("$PWR_ABORT*0B\n")
         );
     }
+}
+
+#[test]
+fn reconcile_rejects_contradictory_late_acks_and_drains_matching() {
+    let delay = PowerOffDelay::new(30).unwrap();
+    let off = PowerCycleOff::new(5).unwrap();
+
+    // Late contradictory ACK during PWR_STATUS reconciliation is rejected with PWR_ABORT.
+    let mut mock = MockTransport::new();
+    mock.push_timeout();
+    mock.push_line(format_frame("ACK,PWR_CYCLE,30,300"));
+    mock.push_line(format_frame("PWR_STATUS,ARMED,29500"));
+    mock.push_line(format_frame("ACK,PWR_ABORT"));
+    let mut client = RotoPdClient::with_transport(mock);
+    let err = client
+        .power_cycle(delay, off)
+        .expect_err("late contradictory cycle ACK must fail");
+    assert!(err.is_unexpected_response());
+    assert!(
+        client
+            .transport()
+            .written_utf8()
+            .contains("$PWR_ABORT*0B\n")
+    );
+
+    // Late matching ACK during PWR_STATUS reconciliation is drained and succeeds.
+    let mut mock = MockTransport::new();
+    mock.push_timeout();
+    mock.push_line(format_frame("ACK,PWR_CYCLE,30,5"));
+    mock.push_line(format_frame("PWR_STATUS,ARMED,29000"));
+    let mut client = RotoPdClient::with_transport(mock);
+    client
+        .power_cycle(delay, off)
+        .expect("late matching cycle ACK drained during reconcile should succeed");
+
+    // Late contradictory ACK during power_off reconciliation is also rejected with PWR_ABORT.
+    let mut mock = MockTransport::new();
+    mock.push_timeout();
+    mock.push_line(format_frame("ACK,PWR_OFF,60"));
+    mock.push_line(format_frame("PWR_STATUS,ARMED,29500"));
+    mock.push_line(format_frame("ACK,PWR_ABORT"));
+    let mut client = RotoPdClient::with_transport(mock);
+    let err = client
+        .power_off(delay)
+        .expect_err("late contradictory power_off ACK must fail");
+    assert!(err.is_unexpected_response());
+    assert!(
+        client
+            .transport()
+            .written_utf8()
+            .contains("$PWR_ABORT*0B\n")
+    );
 }
 
 #[test]

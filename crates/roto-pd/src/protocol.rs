@@ -383,9 +383,6 @@ fn parse_payload(payload: &str) -> Option<Response> {
         let mut it = rest.split(',');
         let delay_s = it.next()?.parse::<u32>().ok()?;
         let off_s = it.next()?.parse::<u32>().ok()?;
-        if !PowerOffDelay::is_valid(delay_s) || !PowerCycleOff::is_valid(off_s) {
-            return None;
-        }
         return it
             .next()
             .is_none()

@@ -314,9 +314,9 @@ fn armed_result(
         if let Some(obj) = json.as_object_mut() {
             obj.insert("off_s".to_string(), serde_json::json!(off));
         }
-        format!("{label} armed for {delay_s}s (hold off {off}s)")
+        format!("{label} accepted: {delay_s}s countdown (hold off {off}s)")
     } else {
-        format!("{label} armed for {delay_s}s")
+        format!("{label} accepted: {delay_s}s countdown")
     };
     (
         json,
