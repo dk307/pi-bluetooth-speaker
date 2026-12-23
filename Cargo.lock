@@ -365,7 +365,7 @@ checksum = "1254ebf6529f3763c491acfb5ab6e960809e3c75a38584cc664f8c5667fb7107"
 
 [[package]]
 name = "audio-manager"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "alsa",
  "anyhow",
@@ -603,7 +603,7 @@ dependencies = [
 
 [[package]]
 name = "boot-splash"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "libc",
 ]
@@ -620,7 +620,7 @@ dependencies = [
 
 [[package]]
 name = "bt-manager"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "async-trait",
  "bluer",
@@ -1275,7 +1275,7 @@ checksum = "abd57806937c9cc163efc8ea3910e00a62e2aeb0b8119f1793a978088f8f6b04"
 
 [[package]]
 name = "diagnostics"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -5204,7 +5204,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "screen-manager"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5718,7 +5718,7 @@ dependencies = [
 
 [[package]]
 name = "speaker-bluetooth"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "futures-util",
  "serde",
@@ -5733,7 +5733,7 @@ dependencies = [
 
 [[package]]
 name = "speaker-common"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "futures-util",
  "serde",
@@ -5747,7 +5747,7 @@ dependencies = [
 
 [[package]]
 name = "speaker-cover-art"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "deunicode",
  "hickory-resolver",
@@ -5769,7 +5769,7 @@ dependencies = [
 
 [[package]]
 name = "speaker-diagnostics"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5783,7 +5783,7 @@ dependencies = [
 
 [[package]]
 name = "speaker-dsp"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "camilladsp-schema",
  "futures-util",
@@ -5798,7 +5798,7 @@ dependencies = [
 
 [[package]]
 name = "speaker-hardware"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "anyhow",
  "bh1750-embedded",
@@ -5815,7 +5815,7 @@ dependencies = [
 
 [[package]]
 name = "speaker-hostname"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "speaker-bluetooth",
  "speaker-common",
@@ -5826,7 +5826,7 @@ dependencies = [
 
 [[package]]
 name = "speaker-mpd"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "image",
  "lofty",
@@ -5847,7 +5847,7 @@ dependencies = [
 
 [[package]]
 name = "speaker-roto-pd"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "serde",
  "serialport",
@@ -5856,7 +5856,7 @@ dependencies = [
 
 [[package]]
 name = "speaker-title-breaker"
-version = "2.5.0"
+version = "2.6.0"
 
 [[package]]
 name = "spin_on"
