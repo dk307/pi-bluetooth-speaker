@@ -7,6 +7,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.6.0](https://github.com/dk307/pi-bluetooth-speaker/compare/v2.5.0...v2.6.0) - 2026-12-23
+
+### Added
+
+- *(roto-pd)* add PWR_CYCLE command and HOLDING_OFF status ([#152](https://github.com/dk307/pi-bluetooth-speaker/pull/152))
+- *(boot)* silent appliance console, early boot-splash, and live BootProbe progress ([#132](https://github.com/dk307/pi-bluetooth-speaker/pull/132))
+- *(amp)* add amplifier settings, listening profiles, and updated diagnostics ([#146](https://github.com/dk307/pi-bluetooth-speaker/pull/146))
+- *(screen-manager)* add live device diagnostics settings screen and shared diagnostics crate ([#144](https://github.com/dk307/pi-bluetooth-speaker/pull/144))
+- *(screen-manager)* Cover Art Settings, Settings hub cleanup, and cover-art cleanups ([#126](https://github.com/dk307/pi-bluetooth-speaker/pull/126))
+- *(cover-art)* add speaker-cover-art crate for MPD and Bluetooth ([#125](https://github.com/dk307/pi-bluetooth-speaker/pull/125))
+- *(roto-pd)* add UART4 protocol crate, CLI, PWR_STATUS, and GPIO pinout docs ([#151](https://github.com/dk307/pi-bluetooth-speaker/pull/151))
+- *(usb-otg)* add 192 kHz UAC2 audio source, HID media keys, and UI ([#141](https://github.com/dk307/pi-bluetooth-speaker/pull/141))
+- *(screen-manager)* add General Setup screen and speaker-hostname D-Bus sync ([#130](https://github.com/dk307/pi-bluetooth-speaker/pull/130))
+
+### Other
+
+- *(quality)* eliminate CRAP > 30 hotspots and expand test coverage ([#149](https://github.com/dk307/pi-bluetooth-speaker/pull/149))
+- cover CRAP >30 offenders (30 → 5 entries) ([#139](https://github.com/dk307/pi-bluetooth-speaker/pull/139))
+
 ## [2.5.0](https://github.com/dk307/pi-bluetooth-speaker/compare/v2.4.0...v2.5.0) - 2026-12-18
 
 ### Added
