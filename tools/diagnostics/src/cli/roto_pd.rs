@@ -13,7 +13,7 @@ use speaker_common::diag::{
 };
 use speaker_roto_pd::{
     DEFAULT_BAUD_RATE, DEFAULT_TIMEOUT, DEFAULT_UART_PORT, MAX_RETRIES, MIN_POLL_INTERVAL,
-    PowerOffDelay, RotoPdClient, RotoPdError, SerialTransport, Telemetry,
+    PowerCycleOff, PowerOffDelay, RotoPdClient, RotoPdError, SerialTransport, Telemetry,
 };
 
 /// Command action to execute against the Roto-PD controller.
@@ -24,6 +24,13 @@ pub enum Action {
     Telemetry,
     /// Arm the shutdown countdown (`PWR_OFF,<delay_s>,CONFIRM`).
     PowerOff(PowerOffDelay),
+    /// Arm a hard power-cycle (`PWR_CYCLE,<delay_s>,<off_s>,CONFIRM`).
+    PowerCycle {
+        /// Countdown delay before cutting VOUT.
+        delay: PowerOffDelay,
+        /// Hold-off duration before restoring VOUT.
+        off: PowerCycleOff,
+    },
     /// Abort any armed shutdown countdown (`PWR_ABORT`).
     PowerAbort,
     /// Query current shutdown countdown state (`PWR_STATUS`).
@@ -58,24 +65,30 @@ pub fn print_usage(bin_name: &str) {
     println!("Usage: {bin_name} [OPTIONS]");
     println!();
     println!("Options:");
-    println!("  -p, --port <PATH>        UART device path (default: {DEFAULT_UART_PORT})");
-    println!("      --power-off <SECS>   Arm shutdown countdown (10..=300 seconds)");
-    println!("      --power-off-abort    Abort any armed shutdown countdown");
-    println!("      --power-off-status   Query current shutdown countdown state");
-    println!("  -1, --once               Read telemetry once and exit (default)");
-    println!("  -R, --repeat             Poll telemetry repeatedly until Ctrl+C");
-    println!("  -n, --count <COUNT>      Read telemetry COUNT times and exit");
-    println!("  -i, --interval <SECS>    Polling interval in seconds (default: 1.0, min: 1.0)");
-    println!("  -v, --verbose            Display UART protocol settings (human format only)");
-    println!("  -j, --json               Emit newline-delimited JSON output");
-    println!("  -V, --version            Print semantic version and exit");
-    println!("  -h, --help               Display this help text");
+    println!("  -p, --port <PATH>              UART device path (default: {DEFAULT_UART_PORT})");
+    println!("      --power-off <SECS>         Arm shutdown countdown (10..=300 seconds)");
+    println!("      --power-cycle <DELAY> <OFF>");
+    println!(
+        "                                 Arm hard power-cycle (delay 10..=300s, off 1..=300s)"
+    );
+    println!("      --power-off-abort          Abort any armed shutdown countdown");
+    println!("      --power-off-status         Query current shutdown countdown state");
+    println!("  -1, --once                     Read telemetry once and exit (default)");
+    println!("  -R, --repeat                   Poll telemetry repeatedly until Ctrl+C");
+    println!("  -n, --count <COUNT>            Read telemetry COUNT times and exit");
+    println!(
+        "  -i, --interval <SECS>          Polling interval in seconds (default: 1.0, min: 1.0)"
+    );
+    println!("  -v, --verbose                  Display UART protocol settings (human format only)");
+    println!("  -j, --json                     Emit newline-delimited JSON output");
+    println!("  -V, --version                  Print semantic version and exit");
+    println!("  -h, --help                     Display this help text");
 }
 
 fn set_action(opts: &mut CliOptions, action: Action) -> Result<bool, String> {
     if opts.action != Action::Telemetry {
         return Err(
-            "conflicting options: specify only one of --power-off, --power-off-abort, or --power-off-status"
+            "conflicting options: specify only one of --power-off, --power-cycle, --power-off-abort, or --power-off-status"
                 .to_string(),
         );
     }
@@ -109,6 +122,11 @@ where
             "--power-off" => {
                 let delay = PowerOffDelay::parse_str(&next_arg_value(args, "--power-off")?)?;
                 set_action(opts, Action::PowerOff(delay))
+            }
+            "--power-cycle" => {
+                let delay = PowerOffDelay::parse_str(&next_arg_value(args, "--power-cycle")?)?;
+                let off = PowerCycleOff::parse_str(&next_arg_value(args, "--power-cycle")?)?;
+                set_action(opts, Action::PowerCycle { delay, off })
             }
             "--power-off-abort" => set_action(opts, Action::PowerAbort),
             "--power-off-status" => set_action(opts, Action::PowerStatus),
@@ -240,6 +258,9 @@ pub fn run_app<T: SerialTransport>(
 ) -> ExitCode {
     match opts.action {
         Action::PowerOff(delay) => run_power_off(client, port, delay, opts.common.format),
+        Action::PowerCycle { delay, off } => {
+            run_power_cycle(client, port, delay, off, opts.common.format)
+        }
         Action::PowerAbort => run_power_abort(client, port, opts.common.format),
         Action::PowerStatus => run_power_status(client, port, opts.common.format),
         Action::Telemetry => run_telemetry(client, port, opts),
@@ -278,6 +299,31 @@ fn emit_action_result(
     }
 }
 
+fn armed_result(
+    action: &str,
+    delay_s: u32,
+    off_s: Option<u32>,
+    label: &str,
+) -> (serde_json::Value, String) {
+    let mut json = serde_json::json!({
+        "action": action,
+        "delay_s": delay_s,
+        "ok": true,
+    });
+    let detail = if let Some(off) = off_s {
+        if let Some(obj) = json.as_object_mut() {
+            obj.insert("off_s".to_string(), serde_json::json!(off));
+        }
+        format!("{label} accepted: {delay_s}s countdown (hold off {off}s)")
+    } else {
+        format!("{label} accepted: {delay_s}s countdown")
+    };
+    (
+        json,
+        format!("{detail} — safe to run: sudo shutdown -h now"),
+    )
+}
+
 fn run_power_off<T: SerialTransport>(
     client: &mut RotoPdClient<T>,
     port: &str,
@@ -285,17 +331,25 @@ fn run_power_off<T: SerialTransport>(
     format: OutputFormat,
 ) -> ExitCode {
     let delay_s = delay.as_u32();
-    let res = client.power_off(delay).map(|()| {
-        (
-            serde_json::json!({
-                "action": "power_off",
-                "delay_s": delay_s,
-                "ok": true,
-            }),
-            format!("PWR_OFF armed for {delay_s}s — safe to run: sudo shutdown -h now"),
-        )
-    });
+    let res = client
+        .power_off(delay)
+        .map(|()| armed_result("power_off", delay_s, None, "PWR_OFF"));
     emit_action_result(format, port, "PWR_OFF", res)
+}
+
+fn run_power_cycle<T: SerialTransport>(
+    client: &mut RotoPdClient<T>,
+    port: &str,
+    delay: PowerOffDelay,
+    off: PowerCycleOff,
+    format: OutputFormat,
+) -> ExitCode {
+    let delay_s = delay.as_u32();
+    let off_s = off.as_u32();
+    let res = client
+        .power_cycle(delay, off)
+        .map(|()| armed_result("power_cycle", delay_s, Some(off_s), "PWR_CYCLE"));
+    emit_action_result(format, port, "PWR_CYCLE", res)
 }
 
 fn run_power_abort<T: SerialTransport>(

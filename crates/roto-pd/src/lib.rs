@@ -6,7 +6,8 @@
 //!   the MA12070P amp `/ENABLE` & `/MUTE` on GPIO 14/15, and avoid mini-UART `/dev/ttyS0`).
 //! - Framing: `$<PAYLOAD>*<CRC8>\n` (ASCII, max 128 bytes; tolerates `\r\n`).
 //! - CRC: CRC-8-CCITT / `SMBus` (`poly=0x07`, `init=0x00`, unreflected, `xorout=0x00`).
-//! - Request–response only: `TEL_REQ`, `PWR_OFF,<delay_s>,CONFIRM`, `PWR_ABORT`, `PWR_STATUS`.
+//! - Request–response only: `TEL_REQ`, `PWR_OFF,<delay_s>,CONFIRM`,
+//!   `PWR_CYCLE,<delay_s>,<off_s>,CONFIRM`, `PWR_ABORT`, `PWR_STATUS`.
 
 pub(crate) mod client;
 pub(crate) mod error;
@@ -20,8 +21,8 @@ pub use error::RotoPdError;
 
 #[doc(inline)]
 pub use protocol::{
-    MAX_LINE_LEN, PowerOffDelay, PowerState, PowerStatus, RemoteError, Response, Telemetry,
-    crc8_ccitt, format_frame, parse_frame,
+    MAX_LINE_LEN, PowerCycleOff, PowerOffDelay, PowerState, PowerStatus, RemoteError, Response,
+    Telemetry, crc8_ccitt, format_frame, parse_frame,
 };
 
 use std::time::Duration;

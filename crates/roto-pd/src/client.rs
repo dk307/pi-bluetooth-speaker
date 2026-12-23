@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use crate::error::RotoPdError;
 use crate::protocol::{
-    MAX_LINE_LEN, PowerOffDelay, PowerState, PowerStatus, RemoteError, Response, Telemetry,
-    format_frame, parse_frame,
+    MAX_LINE_LEN, PowerCycleOff, PowerOffDelay, PowerState, PowerStatus, RemoteError, Response,
+    Telemetry, format_frame, parse_frame,
 };
 use crate::{DEFAULT_BAUD_RATE, DEFAULT_TIMEOUT, MAX_RETRIES};
 
@@ -187,6 +187,56 @@ const MIN_RECONCILE_REMAINING_MS: u32 = 5_000;
 /// Allowance for clock/scheduling jitter when checking `PWR_STATUS` remaining time
 /// against elapsed time since `PWR_OFF` was transmitted.
 const RECONCILE_JITTER_MS: u32 = 2_000;
+
+#[derive(Debug, Clone, Copy)]
+enum ReconcileTarget {
+    PowerOff { delay_s: u32 },
+    PowerCycle { delay_s: u32, off_s: u32 },
+}
+
+impl ReconcileTarget {
+    const fn delay_s(self) -> u32 {
+        match self {
+            Self::PowerOff { delay_s } | Self::PowerCycle { delay_s, .. } => delay_s,
+        }
+    }
+
+    const fn allow_holding_off(self) -> bool {
+        matches!(self, Self::PowerCycle { .. })
+    }
+
+    const fn matches_ack(self, resp: &Response) -> bool {
+        matches!(
+            (self, resp),
+            (Self::PowerOff { delay_s }, Response::AckPwrOff(d)) if *d == delay_s
+        ) || matches!(
+            (self, resp),
+            (
+                Self::PowerCycle { delay_s, off_s },
+                Response::AckPwrCycle {
+                    delay_s: d,
+                    off_s: o,
+                },
+            ) if *d == delay_s && *o == off_s
+        )
+    }
+
+    const fn is_contradictory_ack(self, resp: &Response) -> bool {
+        match (self, resp) {
+            (Self::PowerOff { delay_s }, Response::AckPwrOff(d)) => *d != delay_s,
+            (
+                Self::PowerCycle { delay_s, off_s },
+                Response::AckPwrCycle {
+                    delay_s: d,
+                    off_s: o,
+                },
+            ) => *d != delay_s || *o != off_s,
+            (Self::PowerOff { .. }, Response::AckPwrCycle { .. })
+            | (Self::PowerCycle { .. }, Response::AckPwrOff(_)) => true,
+            _ => false,
+        }
+    }
+}
 
 /// Reads a single ASCII line up to `max_len` bytes into `out`, enforcing `deadline`.
 ///
@@ -368,33 +418,72 @@ impl<T: SerialTransport> RotoPdClient<T> {
     pub fn power_off(&mut self, delay: PowerOffDelay) -> Result<(), RotoPdError> {
         let delay_s = delay.as_u32();
         let cmd = format!("PWR_OFF,{delay_s},CONFIRM");
+        self.arm_power(&cmd, ReconcileTarget::PowerOff { delay_s })
+    }
+
+    /// Arms the ESP32-S3 hard power-cycle (`PWR_CYCLE,<delay_s>,<off_s>,CONFIRM`).
+    ///
+    /// Like [`Self::power_off`], `PWR_CYCLE` is non-idempotent and is sent once.
+    /// Contradictory `ACK,PWR_CYCLE,<delay_s>,<off_s>` replies are rejected immediately
+    /// after a best-effort `PWR_ABORT`. Ambiguous timeouts, unexpected non-ACK frames, or
+    /// post-transmission transport errors are reconciled via `PWR_STATUS` (accepting
+    /// `ARMED` within countdown bounds or `HOLDING_OFF` with `remaining_ms == 0`, while
+    /// still rejecting contradictory late ACKs with `PWR_ABORT`); if reconciliation fails,
+    /// a best-effort `PWR_ABORT` is issued before returning the error.
+    ///
+    /// Wait for `Ok(())` before calling `shutdown -h now`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RotoPdError`] on I/O, timeout (when not armed), remote error (`BAD_ARG`/`BUSY`),
+    /// or mismatched ack.
+    pub fn power_cycle(
+        &mut self,
+        delay: PowerOffDelay,
+        off: PowerCycleOff,
+    ) -> Result<(), RotoPdError> {
+        let delay_s = delay.as_u32();
+        let off_s = off.as_u32();
+        let cmd = format!("PWR_CYCLE,{delay_s},{off_s},CONFIRM");
+        self.arm_power(&cmd, ReconcileTarget::PowerCycle { delay_s, off_s })
+    }
+
+    fn arm_power(&mut self, cmd: &str, target: ReconcileTarget) -> Result<(), RotoPdError> {
         let sent_at = Instant::now();
-        match self.request_attempts(&cmd, 1) {
-            Ok(Response::AckPwrOff(d)) if d == delay_s => Ok(()),
-            Ok(Response::AckPwrOff(d)) => {
-                let _ = self.power_abort();
-                Err(RotoPdError::unexpected_response(Response::AckPwrOff(d)))
-            }
+        match self.request_attempts(cmd, 1) {
+            Ok(resp) if target.matches_ack(&resp) => Ok(()),
+            Ok(resp) if target.is_contradictory_ack(&resp) => Err(self.reject_with_abort(resp)),
             Ok(Response::Err(code)) => Err(RotoPdError::remote(code)),
             Ok(other) => {
                 let err = RotoPdError::unexpected_response(other);
-                self.reconcile_power_off(delay_s, sent_at, err)
+                self.reconcile_power_cmd(target, sent_at, err)
             }
-            Err(err) => self.reconcile_power_off(delay_s, sent_at, err),
+            Err(err) => self.reconcile_power_cmd(target, sent_at, err),
         }
     }
 
-    fn reconcile_power_off(
+    fn reject_with_abort(&mut self, resp: Response) -> RotoPdError {
+        let _ = self.power_abort();
+        RotoPdError::unexpected_response(resp)
+    }
+
+    fn reconcile_power_cmd(
         &mut self,
-        delay_s: u32,
+        target: ReconcileTarget,
         sent_at: Instant,
         original_err: RotoPdError,
     ) -> Result<(), RotoPdError> {
-        let max_remaining_ms = delay_s.saturating_mul(1_000);
+        let max_remaining_ms = target.delay_s().saturating_mul(1_000);
         let mut final_err = original_err;
         for _ in 0..self.max_retries {
             match self.power_status() {
                 Ok(status) => {
+                    if target.allow_holding_off()
+                        && status.state == PowerState::HoldingOff
+                        && status.remaining_ms == 0
+                    {
+                        return Ok(());
+                    }
                     let elapsed_ms =
                         u32::try_from(sent_at.elapsed().as_millis()).unwrap_or(u32::MAX);
                     let min_remaining_ms = max_remaining_ms
@@ -410,8 +499,16 @@ impl<T: SerialTransport> RotoPdClient<T> {
                     }
                     break;
                 }
-                // Drain stale frames (e.g. a late ACK,PWR_OFF) and retry PWR_STATUS.
-                Err(retry_err) if retry_err.is_unexpected_response() => {}
+                // Reject contradictory late ACKs immediately; drain matching ACKs and stale frames.
+                Err(retry_err) if retry_err.is_unexpected_response() => {
+                    if retry_err
+                        .unexpected_response_ref()
+                        .is_some_and(|resp| target.is_contradictory_ack(resp))
+                    {
+                        final_err = retry_err;
+                        break;
+                    }
+                }
                 Err(retry_err) if retry_err.is_timeout() => break,
                 Err(fatal) => {
                     final_err = fatal;

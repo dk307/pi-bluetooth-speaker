@@ -118,6 +118,13 @@ impl RotoPdError {
         matches!(self.kind, RotoPdErrorKind::UnexpectedResponse { .. })
     }
 
+    pub(crate) const fn unexpected_response_ref(&self) -> Option<&Response> {
+        match &self.kind {
+            RotoPdErrorKind::UnexpectedResponse { response } => Some(response),
+            _ => None,
+        }
+    }
+
     /// Returns `true` if this error represents a retry timeout.
     #[must_use]
     pub const fn is_timeout(&self) -> bool {

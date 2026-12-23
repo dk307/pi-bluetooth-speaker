@@ -4,8 +4,8 @@ use std::error::Error;
 use std::io::{self, Read};
 
 use speaker_roto_pd::{
-    MAX_LINE_LEN, MockTransport, PowerOffDelay, PowerState, PowerStatus, RotoPdClient, RotoPdError,
-    Telemetry, format_frame,
+    MAX_LINE_LEN, MockTransport, PowerCycleOff, PowerOffDelay, PowerState, PowerStatus,
+    RotoPdClient, RotoPdError, Telemetry, format_frame,
 };
 
 #[test]
@@ -187,6 +187,173 @@ fn power_off_happy_path_remote_busy_mismatched_ack_and_reconcile() {
             .written_utf8()
             .contains("$PWR_ABORT*0B\n")
     );
+}
+
+#[test]
+fn power_cycle_happy_path_remote_busy_mismatched_ack_and_reconcile() {
+    let delay = PowerOffDelay::new(30).unwrap();
+    let off = PowerCycleOff::new(5).unwrap();
+
+    // Happy path.
+    let mut mock = MockTransport::new();
+    mock.push_line("$ACK,PWR_CYCLE,30,5*55\n");
+    let mut client = RotoPdClient::with_transport(mock);
+    client.power_cycle(delay, off).expect("matching ack");
+    assert_eq!(
+        client.transport().written_utf8(),
+        "$PWR_CYCLE,30,5,CONFIRM*27\n"
+    );
+
+    // Lost ACK is reconciled via PWR_STATUS (ARMED).
+    let mut mock = MockTransport::new();
+    mock.push_timeout();
+    mock.push_line(format_frame("PWR_STATUS,ARMED,29500"));
+    let mut client = RotoPdClient::with_transport(mock);
+    client
+        .power_cycle(delay, off)
+        .expect("reconciled armed status succeeds");
+    assert_eq!(
+        client.transport().written_utf8(),
+        "$PWR_CYCLE,30,5,CONFIRM*27\n$PWR_STATUS*96\n"
+    );
+
+    // Lost ACK is reconciled via PWR_STATUS (HOLDING_OFF,0).
+    let mut mock = MockTransport::new();
+    mock.push_timeout();
+    mock.push_line("$PWR_STATUS,HOLDING_OFF,0*8B\n");
+    let mut client = RotoPdClient::with_transport(mock);
+    client
+        .power_cycle(delay, off)
+        .expect("reconciled holding_off status succeeds");
+
+    // Lost ACK on power_off does NOT accept HOLDING_OFF.
+    let mut mock = MockTransport::new();
+    mock.push_timeout();
+    mock.push_line("$PWR_STATUS,HOLDING_OFF,0*8B\n");
+    let mut client = RotoPdClient::with_transport(mock);
+    assert!(client.power_off(delay).unwrap_err().is_timeout());
+
+    // Unexpected non-ACK frame reconciles via PWR_STATUS.
+    let mut mock = MockTransport::new();
+    mock.push_line(format_frame("TEL,1000,24000,50,1200,25"));
+    mock.push_line(format_frame("PWR_STATUS,ARMED,29500"));
+    let mut client = RotoPdClient::with_transport(mock);
+    client
+        .power_cycle(delay, off)
+        .expect("stale non-ACK frame reconciled");
+
+    // Remote BUSY.
+    let mut mock = MockTransport::new();
+    mock.push_line(format_frame("ERR,BUSY"));
+    let mut client = RotoPdClient::with_transport(mock);
+    let err = client.power_cycle(delay, off).expect_err("remote BUSY");
+    assert!(err.is_remote());
+    assert!(err.is_remote_busy());
+
+    // Mismatched ACK delay, off_s, or out-of-range echo is rejected with best-effort PWR_ABORT.
+    for bad_ack in [
+        "ACK,PWR_CYCLE,60,5",
+        "ACK,PWR_CYCLE,30,10",
+        "ACK,PWR_CYCLE,30,301",
+    ] {
+        let mut mock = MockTransport::new();
+        mock.push_line(format_frame(bad_ack));
+        mock.push_line(format_frame("ACK,PWR_ABORT"));
+        let mut client = RotoPdClient::with_transport(mock);
+        let err = client
+            .power_cycle(delay, off)
+            .expect_err("mismatched power_cycle ack");
+        assert!(err.is_unexpected_response());
+        assert!(
+            client
+                .transport()
+                .written_utf8()
+                .contains("$PWR_ABORT*0B\n")
+        );
+    }
+}
+
+#[test]
+fn reconcile_rejects_contradictory_late_acks_and_drains_matching() {
+    let delay = PowerOffDelay::new(30).unwrap();
+    let off = PowerCycleOff::new(5).unwrap();
+
+    // Late contradictory ACK during PWR_STATUS reconciliation is rejected with PWR_ABORT.
+    let mut mock = MockTransport::new();
+    mock.push_timeout();
+    mock.push_line(format_frame("ACK,PWR_CYCLE,30,300"));
+    mock.push_line(format_frame("PWR_STATUS,ARMED,29500"));
+    mock.push_line(format_frame("ACK,PWR_ABORT"));
+    let mut client = RotoPdClient::with_transport(mock);
+    let err = client
+        .power_cycle(delay, off)
+        .expect_err("late contradictory cycle ACK must fail");
+    assert!(err.is_unexpected_response());
+    assert!(
+        client
+            .transport()
+            .written_utf8()
+            .contains("$PWR_ABORT*0B\n")
+    );
+
+    // Late matching ACK during PWR_STATUS reconciliation is drained and succeeds.
+    let mut mock = MockTransport::new();
+    mock.push_timeout();
+    mock.push_line(format_frame("ACK,PWR_CYCLE,30,5"));
+    mock.push_line(format_frame("PWR_STATUS,ARMED,29000"));
+    let mut client = RotoPdClient::with_transport(mock);
+    client
+        .power_cycle(delay, off)
+        .expect("late matching cycle ACK drained during reconcile should succeed");
+
+    // Late contradictory ACK during power_off reconciliation is also rejected with PWR_ABORT.
+    let mut mock = MockTransport::new();
+    mock.push_timeout();
+    mock.push_line(format_frame("ACK,PWR_OFF,60"));
+    mock.push_line(format_frame("PWR_STATUS,ARMED,29500"));
+    mock.push_line(format_frame("ACK,PWR_ABORT"));
+    let mut client = RotoPdClient::with_transport(mock);
+    let err = client
+        .power_off(delay)
+        .expect_err("late contradictory power_off ACK must fail");
+    assert!(err.is_unexpected_response());
+    assert!(
+        client
+            .transport()
+            .written_utf8()
+            .contains("$PWR_ABORT*0B\n")
+    );
+
+    // Cross-command ACKs (both immediate and late during reconciliation) fail closed with PWR_ABORT.
+    for (is_cycle, immediate, cross_ack) in [
+        (true, false, "ACK,PWR_OFF,30"),
+        (false, false, "ACK,PWR_CYCLE,30,5"),
+        (true, true, "ACK,PWR_OFF,30"),
+        (false, true, "ACK,PWR_CYCLE,30,5"),
+    ] {
+        let mut mock = MockTransport::new();
+        if !immediate {
+            mock.push_timeout();
+        }
+        mock.push_line(format_frame(cross_ack));
+        if !immediate {
+            mock.push_line(format_frame("PWR_STATUS,ARMED,29500"));
+        }
+        mock.push_line(format_frame("ACK,PWR_ABORT"));
+        let mut client = RotoPdClient::with_transport(mock);
+        let res = if is_cycle {
+            client.power_cycle(delay, off)
+        } else {
+            client.power_off(delay)
+        };
+        assert!(res.unwrap_err().is_unexpected_response());
+        assert!(
+            client
+                .transport()
+                .written_utf8()
+                .contains("$PWR_ABORT*0B\n")
+        );
+    }
 }
 
 #[test]
