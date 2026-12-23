@@ -352,7 +352,9 @@ async fn source_manager_routes_seeded_usb_192k_to_camilladsp() {
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
-        if let Some(cfg_json) = dsp_mock.last_set_config_json() {
+        if let Some(cfg_json) = dsp_mock.last_set_config_json()
+            && snapshot.active_source_str() == "usb"
+        {
             let cfg: Value = serde_json::from_str(&cfg_json).expect("cfg json");
             assert_eq!(cfg["devices"]["capture"]["device"], "hw:2,0");
             assert_eq!(cfg["devices"]["samplerate"], 192_000);
@@ -361,11 +363,10 @@ async fn source_manager_routes_seeded_usb_192k_to_camilladsp() {
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "timed out waiting for SetConfigJson"
+            "timed out waiting for SetConfigJson and usb active_source snapshot"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(snapshot.active_source_str(), "usb");
 
     drop(cmd_tx);
     drop(evt_tx);

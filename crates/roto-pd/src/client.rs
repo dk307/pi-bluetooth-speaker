@@ -205,6 +205,22 @@ impl ReconcileTarget {
         matches!(self, Self::PowerCycle { .. })
     }
 
+    const fn matches_ack(self, resp: &Response) -> bool {
+        matches!(
+            (self, resp),
+            (Self::PowerOff { delay_s }, Response::AckPwrOff(d)) if *d == delay_s
+        ) || matches!(
+            (self, resp),
+            (
+                Self::PowerCycle { delay_s, off_s },
+                Response::AckPwrCycle {
+                    delay_s: d,
+                    off_s: o,
+                },
+            ) if *d == delay_s && *o == off_s
+        )
+    }
+
     const fn is_contradictory_ack(self, resp: &Response) -> bool {
         match (self, resp) {
             (Self::PowerOff { delay_s }, Response::AckPwrOff(d)) => *d != delay_s,
@@ -402,18 +418,7 @@ impl<T: SerialTransport> RotoPdClient<T> {
     pub fn power_off(&mut self, delay: PowerOffDelay) -> Result<(), RotoPdError> {
         let delay_s = delay.as_u32();
         let cmd = format!("PWR_OFF,{delay_s},CONFIRM");
-        let sent_at = Instant::now();
-        let target = ReconcileTarget::PowerOff { delay_s };
-        match self.request_attempts(&cmd, 1) {
-            Ok(Response::AckPwrOff(d)) if d == delay_s => Ok(()),
-            Ok(resp @ Response::AckPwrOff(_)) => Err(self.reject_with_abort(resp)),
-            Ok(Response::Err(code)) => Err(RotoPdError::remote(code)),
-            Ok(other) => {
-                let err = RotoPdError::unexpected_response(other);
-                self.reconcile_power_cmd(target, sent_at, err)
-            }
-            Err(err) => self.reconcile_power_cmd(target, sent_at, err),
-        }
+        self.arm_power(&cmd, ReconcileTarget::PowerOff { delay_s })
     }
 
     /// Arms the ESP32-S3 hard power-cycle (`PWR_CYCLE,<delay_s>,<off_s>,CONFIRM`).
@@ -440,14 +445,14 @@ impl<T: SerialTransport> RotoPdClient<T> {
         let delay_s = delay.as_u32();
         let off_s = off.as_u32();
         let cmd = format!("PWR_CYCLE,{delay_s},{off_s},CONFIRM");
+        self.arm_power(&cmd, ReconcileTarget::PowerCycle { delay_s, off_s })
+    }
+
+    fn arm_power(&mut self, cmd: &str, target: ReconcileTarget) -> Result<(), RotoPdError> {
         let sent_at = Instant::now();
-        let target = ReconcileTarget::PowerCycle { delay_s, off_s };
-        match self.request_attempts(&cmd, 1) {
-            Ok(Response::AckPwrCycle {
-                delay_s: d,
-                off_s: o,
-            }) if d == delay_s && o == off_s => Ok(()),
-            Ok(resp @ Response::AckPwrCycle { .. }) => Err(self.reject_with_abort(resp)),
+        match self.request_attempts(cmd, 1) {
+            Ok(resp) if target.matches_ack(&resp) => Ok(()),
+            Ok(resp) if target.is_contradictory_ack(&resp) => Err(self.reject_with_abort(resp)),
             Ok(Response::Err(code)) => Err(RotoPdError::remote(code)),
             Ok(other) => {
                 let err = RotoPdError::unexpected_response(other);
